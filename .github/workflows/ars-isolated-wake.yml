@@ -23,7 +23,12 @@ jobs:
         shell: powershell
         run: ./tests/credit-review-routing.ps1
       - name: Verify authorization and closure boundaries
-        run: node --test tests/credit-authorization.test.mjs tests/writer-loss-native-review.test.mjs tests/writer-loss-closure.test.mjs tests/writer-loss-authenticated-handoff.test.mjs tests/writer-loss-review-decision.test.mjs tests/writer-loss-approval-workflow.test.mjs tests/writer-loss-closure-binding.test.mjs
+        shell: pwsh
+        run: |
+          $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('closure-'+[guid]::NewGuid().ToString('N')))
+          $env:TEMP=$sandbox.FullName
+          $env:TMP=$sandbox.FullName
+          node --test tests/credit-authorization.test.mjs tests/writer-loss-native-review.test.mjs tests/writer-loss-closure.test.mjs tests/writer-loss-authenticated-handoff.test.mjs tests/writer-loss-review-decision.test.mjs tests/writer-loss-approval-workflow.test.mjs tests/writer-loss-closure-binding.test.mjs
       - name: Type-check project
         run: npm run lint
       - name: Read original TEST server for the paired regression
