@@ -77,7 +77,7 @@ import {captureManagedDesktopSessionBinding} from './scripts/windows-managed-des
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
 import {createDesktopCommitEvidence} from './scripts/windows-desktop-commit-evidence.mjs';
 import { writerCommitReadDeadlineMs, classifyWriterFailure } from './scripts/writer-startup-probe.mjs';
-import { confirmIdleWriterHeartbeat, confirmRegisteredIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
+import { createBackgroundCompletion, waitForBackgroundCompletion, confirmIdleWriterHeartbeat, confirmRegisteredIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import {classifyWriterLossObservation,retainWriterLossObservation} from './scripts/writer-loss-activity-observation.mjs';
 import {verifyReadinessDatabase} from './scripts/desktop-readiness-database.mjs';
@@ -440,6 +440,7 @@ let pendingMutationRequests=0;
 let backgroundMutationActive=false;
 // A receipt for one completed scheduler cycle. Never a recovery credential.
 let settledBackgroundEpoch:bigint|undefined;
+let backgroundCompletion:ReturnType<typeof createBackgroundCompletion>|undefined;
 // A completed operation must not disappear from an in-flight timeout check.
 let writerActivityEpoch=0n;
 const invalidateDesktopCheckpoint=()=>{continuityStartupRetry?.stop();continuityIncident=null;try{desktopCheckpoint?.invalidate();}catch(error){console.error('Desktop checkpoint could not be invalidated.',error);}};
@@ -862,20 +863,30 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
       const backgroundOnly=()=>!!session&&session===desktopCheckpoint&&singleWriterLease===client&&
         databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld&&
         pendingMutationRequests===0&&!manualBackupRunning&&writerActivityEpoch===epoch;
-      // On resume the scheduler can be unwinding its last stage. Pause new
-      // admissions before the first probe. Never cancel the task, force idle,
-      // clear a fault, or interpret elapsed time as proof of settlement.
+      // Freeze new admissions and wait for the specific in-flight task.
+      // Neither the task's completion nor a stale reply proves ownership.
+      const cycle=backgroundCompletion;
+      const settledDigest=()=>{
+        if(!session||!backgroundOnly()||backgroundMutationActive||cycle!==backgroundCompletion||
+           cycle?.epoch!==epoch||settledBackgroundEpoch!==epoch)return undefined;
+        const r=session.observeBeforeWriterLoss();
+        return r.activity==='idle-observed'&&typeof r.checkpointDigest==='string'&&
+          /^[a-f0-9]{64}$/.test(r.checkpointDigest)?r.checkpointDigest:undefined;
+      };
       const settleBackground=async()=>{
         writerHeartbeatRetrying=true;
-        for(let i=0;i<40&&backgroundMutationActive&&backgroundOnly();i++)
-          await new Promise<void>(resolve=>setTimeout(resolve,50));
+        const result=await waitForBackgroundCompletion(cycle,epoch);
+        if(result==='expired')throw Error('Wake background deadline');
+        if(result!=='finished'||!settledDigest())throw Error('Wake background unverified');
       };
-      if(backgroundMutationActive&&backgroundOnly()&&registeredDesktopNeedsWriterCheck()){
+      let preWakeDigest:string|undefined;
+      if(backgroundMutationActive&&backgroundOnly()&&cycle?.epoch===epoch&&registeredDesktopNeedsWriterCheck()){
         await settleBackground();
-        if(!backgroundOnly())return false;
+        preWakeDigest=settledDigest();
+        if(!preWakeDigest)throw Error('Wake background unverified');
       }
-      const beganDuringBackground=!!session&&backgroundMutationActive&&backgroundOnly();
-      let reads=0,stalePositive=false,firstReadAt=0;
+      const beganDuringBackground=!!session&&backgroundMutationActive&&backgroundOnly()&&cycle?.epoch===epoch;
+      let reads=0,stalePositive=false,firstReadAt=0,ownershipDenied=false;
       let suspendedTimeout:unknown;
       const probe=async()=>{
         const started=Date.now();
@@ -883,6 +894,7 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]);
         const affirmative=result.rows.length===1&&result.rows[0]?.owned===true;
         const finished=Date.now();
+        ownershipDenied=result.rows.length===1&&result.rows[0]?.owned===false;
         stalePositive=affirmative&&finished>started&&desktopWriterCheckDue(started,finished);
         return affirmative;
       };
@@ -920,19 +932,14 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
       // Never repeat a commit, denial, transport failure or business request.
       if(!owned&&beganDuringBackground&&reads===1&&(stalePositive||suspendedTimeout)&&backgroundOnly()){
         await settleBackground();
-        const settledDigest=()=>{
-          if(!session||!backgroundOnly()||backgroundMutationActive)return undefined;
-          const r=session.observeBeforeWriterLoss();
-          return r.activity==='idle-observed'?r.checkpointDigest:undefined;
-        };
         const digest=settledDigest();
-        if(typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)){
-          const freshStart=Date.now();
-          owned=await probe()&&settledDigest()===digest&&!desktopWriterCheckDue(freshStart,Date.now());
-        }
+        if(!digest)throw Error('Wake background unverified');
+        const freshStart=Date.now();
+        owned=await probe()&&settledDigest()===digest&&!desktopWriterCheckDue(freshStart,Date.now());
       }
-      if(!owned&&suspendedTimeout)throw suspendedTimeout;
-      if(!owned){flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'),'heartbeat');return false;}
+      if(preWakeDigest&&settledDigest()!==preWakeDigest)throw Error('Wake background unverified');
+      if(!owned&&suspendedTimeout&&reads===1)throw suspendedTimeout;
+      if(!owned){flagWriterLeaseLoss(client,Error(ownershipDenied?'Writer lock absent':stalePositive?'Wake stale reply':'Writer heartbeat ownership not verified.'),'heartbeat');return false;}
       if(singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)return false;
       lastWriterVerificationAt=Date.now();
       return true;
@@ -11290,6 +11297,8 @@ async function startServer() {
     writerActivityEpoch++;backgroundMutationActive=true;
     const cycleEpoch=writerActivityEpoch;
     settledBackgroundEpoch=undefined;
+    const completion=desktopCheckpoint?createBackgroundCompletion(cycleEpoch):undefined;
+    backgroundCompletion=completion;
     reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('system-notifications',queueSystemNotifications),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail),observedBackgroundStage('customer-email-delivery',deliverCustomerEmail),observedBackgroundStage('owner-proof',refreshOwnerProof)],quietBetweenStages)
       .then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);})
       .finally(()=>{
@@ -11297,6 +11306,7 @@ async function startServer() {
         if(finish&&settled&&cycleEpoch===writerActivityEpoch&&databaseWriteHealthy&&
            !interruptedWriteRequiresReview&&!shutdownRequested)
           settledBackgroundEpoch=cycleEpoch;
+        completion?.finish(settledBackgroundEpoch===cycleEpoch);
         // Settle the previous stage before checking a stale writer, so a
         // completed background task does not masquerade as an active write.
         if(!settled||shutdownRequested||interruptedWriteRequiresReview)return;

@@ -48,3 +48,16 @@ test('a managed session still uses its original cause record',t=>{
 test('missing local evidence cannot throw into writer protection',t=>{
  const f=fixture(t,{readDesktopEvidence(){throw Error('missing');}});f.save();assert.deepEqual(f.files(),[]);
 });
+test('recovery distinguishes background delay, unsettled activity, stale and negative replies',t=>{
+ for(const [message,classification] of [
+  ['Wake background deadline','background-settlement-expired'],
+  ['Wake background unverified','background-settlement-unverified'],
+  ['Writer lock absent','writer-lock-absent'],
+  ['Wake stale reply','writer-reply-stale']
+ ]){
+  const f=fixture(t);f.save(Error(message));
+  assert.equal(f.read().classification,classification);
+  assert.equal(f.read().recoveryAllowed,false);
+  assert.equal(f.read().startupAllowed,false);
+ }
+});

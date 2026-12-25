@@ -129,3 +129,30 @@ export async function confirmRegisteredIdleWriterHeartbeat(probe,{
  }
  return false;
 }
+
+// A scheduler cycle is a notification, never a credential. A timeout ends
+// only the wait. The underlying operation must run to its own conclusion.
+export function createBackgroundCompletion(epoch){
+ let finish;
+ const done=new Promise(resolve=>{finish=resolve;});
+ return Object.freeze({epoch,done,finish:ok=>finish(ok===true)});
+}
+
+// One wait per coalesced check. Bound it independently of the writer reads.
+// Success still requires a durable idle checkpoint and fresh lock verification.
+export async function waitForBackgroundCompletion(cycle,epoch,{
+ now=Date.now,schedule=setTimeout,cancel=clearTimeout
+}={}){
+ if(!cycle||cycle.epoch!==epoch||typeof epoch!=='bigint'||!cycle.done)return 'unverified';
+ const start=now(),limit=15000;
+ let timer;
+ try{
+  const result=await Promise.race([
+   cycle.done,
+   new Promise(resolve=>{timer=schedule(()=>resolve('expired'),limit);})
+  ]);
+  const elapsed=now()-start;
+  if(result==='expired'||!Number.isFinite(elapsed)||elapsed<0||elapsed>=limit)return 'expired';
+  return result===true?'finished':'unverified';
+ }finally{cancel(timer);}
+}

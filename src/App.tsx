@@ -599,7 +599,11 @@ export default function App() {
           if (current===null||current==='ready')return current;
           return desktopConnectionStatus(response.ok,data,current);
         });
-      } catch { /* no credentials, replay, or protection changes */ }
+      } catch {
+        // Restore manual status checks after a failed poll, preserving any hold.
+        if(!controller.signal.aborted)setLoginDatabaseStatus(current=>
+          current==='checking'?desktopConnectionStatus(false,null,current):current);
+      }
       finally { pending = false; }
     };
     const timer = window.setInterval(() => void poll(), 3000);
@@ -1396,9 +1400,9 @@ export default function App() {
           </div>
 
           {loginDatabaseStatus ? <section role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-slate-800 space-y-2">
-            <p className="font-bold">{loginDatabaseStatus==='ready'?'Connection verified':loginDatabaseStatus==='checking'?'Checking database connection':loginDatabaseStatus==='recovery-checking'?'Checking recovery automatically':loginDatabaseStatus==='recovery-required'?'Billing paused for review':loginDatabaseStatus==='protected'?'Maintenance in progress':'Service temporarily unavailable'}</p>
-            <p>{loginDatabaseStatus==='ready'?'You can try signing in again.':loginDatabaseStatus==='checking'?'The system is checking its connection. Do not repeat any unconfirmed sale or payment.':loginDatabaseStatus==='recovery-checking'?'Billing is paused while the system checks the database. Keep the application open. Do not repeat an unconfirmed transaction. If checks continue for a long time, open Maintenance Center.':loginDatabaseStatus==='recovery-required'?'Open Maintenance Center → Database Recovery Center. Follow the step shown. No form is needed. Do not reinstall or repeat an unconfirmed sale or payment.':'Check the service again. If unavailable, contact RS Nextward support.'}</p>
-            <button type="button" disabled={checkingLoginDatabase||isLoggingIn} onClick={checkLoginDatabase} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">{checkingLoginDatabase?'Checking…':'Check connection'}</button>
+            <p className="font-bold">{loginDatabaseStatus==='ready'?'Connection verified':loginDatabaseStatus==='checking'?'Reconnecting to your business data':loginDatabaseStatus==='recovery-checking'?'Checking recovery automatically':loginDatabaseStatus==='recovery-required'?'Billing paused for review':loginDatabaseStatus==='protected'?'Maintenance in progress':'Service temporarily unavailable'}</p>
+            <p>{loginDatabaseStatus==='ready'?'You can try signing in again.':loginDatabaseStatus==='checking'?'Keep ARS open. We’re checking automatically. Do not repeat an unconfirmed sale or payment.':loginDatabaseStatus==='recovery-checking'?'Billing is paused while the system checks the database. Keep the application open. Do not repeat an unconfirmed transaction. If checks continue for a long time, open Maintenance Center.':loginDatabaseStatus==='recovery-required'?'Open Maintenance Center → Database Recovery Center. Follow the step shown. No form is needed to check status. Do not reinstall or repeat an unconfirmed sale or payment.':'Check the service again. If unavailable, contact RS Nextward support.'}</p>
+            {loginDatabaseStatus!=='checking'&&loginDatabaseStatus!=='recovery-checking'&&<button type="button" disabled={checkingLoginDatabase||isLoggingIn} onClick={checkLoginDatabase} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">{checkingLoginDatabase?'Checking…':'Check connection'}</button>}
           </section> : loginError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{loginError}</p>}
 
           <button
@@ -1701,12 +1705,12 @@ export default function App() {
             </div>
           </div>
           {desktopConnection!=='unknown'&&desktopConnection!=='ready'&&<div role="status" className="mx-auto mt-2 max-w-[1800px] rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-slate-800">
-            <strong>{desktopConnection==='recovery-checking'?'Automatic recovery checks in progress':desktopConnection==='recovery-required'?'Billing paused for review':desktopConnection==='checking'?'Reconnecting to the database':desktopConnection==='protected'?'Maintenance in progress':'Connection temporarily unavailable'}</strong>
-            <span className="ml-2">{desktopConnection==='recovery-checking'?'Keep ARS open. Billing will resume if the checks pass. No form is needed.':desktopConnection==='recovery-required'?'Open Maintenance Center for recovery. Choose Database Recovery Center and follow the step shown. No form is needed. Do not reinstall.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'Billing is paused. Keep ARS open while it checks the connection automatically.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
-            <button type="button" disabled={checkingBilling} onClick={()=>void checkBillingNow.current?.()}
+            <strong>{desktopConnection==='recovery-checking'?'Automatic recovery checks in progress':desktopConnection==='recovery-required'?'Billing paused for review':desktopConnection==='checking'?'Reconnecting to your business data':desktopConnection==='protected'?'Maintenance in progress':'Connection temporarily unavailable'}</strong>
+            <span className="ml-2">{desktopConnection==='recovery-checking'?'Keep ARS open. Billing will resume if the checks pass. No form is needed.':desktopConnection==='recovery-required'?'Open Maintenance Center → Database Recovery Center. Follow the step shown. No form is needed to check status. Do not reinstall.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'Keep ARS open. We’re checking automatically.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
+            {desktopConnection!=='checking'&&desktopConnection!=='recovery-checking'&&<button type="button" disabled={checkingBilling} onClick={()=>void checkBillingNow.current?.()}
               className="ml-2 rounded-md border border-amber-400 bg-white px-3 py-1 font-semibold disabled:opacity-60">
               {checkingBilling?'Checking…':'Check billing status'}
-            </button>
+            </button>}
           </div>}
         </header>
         <div className="p-2 sm:px-3">

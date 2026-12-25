@@ -26,10 +26,19 @@ function setup({due=true,busy=true}={}){
   desktopCheckpoint:{observeBeforeWriterLoss:()=>c.backgroundMutationActive||c.fault?{activity:'unsettled-or-unknown'}:{activity:'idle-observed',checkpointDigest:digest}},
   databaseWriteHealthy:true,interruptedWriteRequiresReview:false,shutdownRequested:false,
   startupGateHeld:false,manualBackupRunning:false,pendingMutationRequests:0,backgroundMutationActive:busy,
-  settledBackgroundEpoch:undefined,writerActivityEpoch:3n,writerHeartbeatRetrying:false,lastWriterVerificationAt:due?1000:99000,
+  backgroundCompletion:heartbeat.createBackgroundCompletion(3n),settledBackgroundEpoch:undefined,writerActivityEpoch:3n,writerHeartbeatRetrying:false,lastWriterVerificationAt:due?1000:99000,
   SINGLE_WRITER_LOCK_CLASS:1642958133,SINGLE_WRITER_LOCK_ID:1,
-  flagWriterLeaseLoss(client){if(c.singleWriterLease===client){losses++;c.interruptedWriteRequiresReview=true;c.databaseWriteHealthy=false;}},
-  setTimeout(fn,ms){time+=ms;onTick();queueMicrotask(fn);},
+  flagWriterLeaseLoss(client,error){c.failure=error.message;if(c.singleWriterLease===client){losses++;c.interruptedWriteRequiresReview=true;c.databaseWriteHealthy=false;}},
+  waitForBackgroundCompletion:async(cycle,epoch)=>{
+   // Drive the actual completion signal and deadline without sleeping.
+   for(let i=0;i<2&&c.backgroundMutationActive;i++)onTick();
+   if(!c.backgroundMutationActive){
+    c.settledBackgroundEpoch??=3n;
+    cycle.finish(!c.fault);
+   }
+   return heartbeat.waitForBackgroundCompletion(cycle,epoch,{
+    now:()=>time,schedule:fn=>queueMicrotask(fn),cancel(){}});
+  },
   confirmRegisteredIdleWriterHeartbeat:(p,o)=>heartbeat.confirmRegisteredIdleWriterHeartbeat(p,{...o,now:()=>time,wait:async ms=>{time+=ms;}})
  };
  const run=vm.runInNewContext(js,c);
@@ -69,7 +78,8 @@ test('an actual failed read during background work never gets retried as idle',a
 });
 test('no unbounded wait and no extra tries for a stuck background job',async()=>{
  const f=setup();let ticks=0;f.setTick(()=>assert.ok(++ticks<=40));f.setRead(timeout);
- assert.equal(await f.check(),false);assert.equal(f.reads.length,1);assert.equal(f.losses(),1);
+ assert.equal(await f.check(),false);assert.equal(f.reads.length,0);assert.equal(f.losses(),1);
+ assert.equal(f.c.failure,'Wake background deadline');
 });
 test('a changed session or unsafe state blocks the fresh read during settlement',async()=>{
  for(const state of [{shutdownRequested:true},{desktopCheckpoint:null},{singleWriterLease:null},{databaseWriteHealthy:false},{interruptedWriteRequiresReview:true},{pendingMutationRequests:1},{manualBackupRunning:true},{startupGateHeld:true}]){
@@ -133,4 +143,53 @@ test('settlement before overdue timer needs the same cycle receipt and fresh own
   assert.equal(await f.check(),mode==='success',mode);
   assert.equal(f.reads.length,['success','denial'].includes(mode)?2:1,mode);
  }
+});
+
+test('completed work without the exact receipt cannot authorize a stale positive',async()=>{
+ for(const mode of ['replaced','mismatch','missing','failed']){
+  const f=setup({due:false});
+  f.setRead(()=>{f.advance(27179735);return true;});
+  f.c.waitForBackgroundCompletion=async(cycle,epoch)=>{
+   assert.equal(f.c.writerHeartbeatRetrying,true);
+   f.c.backgroundMutationActive=false;
+   if(mode==='replaced')f.c.backgroundCompletion=heartbeat.createBackgroundCompletion(epoch);
+   if(mode!=='missing')f.c.settledBackgroundEpoch=mode==='mismatch'?epoch-1n:epoch;
+   cycle.finish(mode!=='failed');
+   return heartbeat.waitForBackgroundCompletion(cycle,epoch);
+  };
+  assert.equal(await f.check(),false,mode);
+  assert.equal(f.reads.length,1);
+  assert.equal(f.c.failure,'Wake background unverified');
+ }
+});
+test('a fresh negative reply is identified even after a suspended timeout',async()=>{
+ const f=setup({due:false});
+ f.setRead(n=>{if(n===1){f.advance(27179735);timeout();}return false;});
+ f.setTick(()=>{f.c.backgroundMutationActive=false;});
+ assert.equal(await f.check(),false);
+ assert.equal(f.c.failure,'Writer lock absent');
+ assert.equal(f.reads.length,2);
+});
+test('same-cycle completion has one deadline and does not cancel or replay late work',async()=>{
+ const create=()=>heartbeat.createBackgroundCompletion(5n);
+ for(const elapsed of [0,3200,14999,15000,27179735,-5]){
+  let t=100,clears=0;
+  const c=create();
+  const result=heartbeat.waitForBackgroundCompletion(c,5n,{now:()=>t,
+   schedule:(_,ms)=>{assert.equal(ms,15000);return 4;},
+   cancel:id=>{assert.equal(id,4);clears++;}});
+  t+=elapsed;
+  c.finish(true);
+  assert.equal(await result,elapsed>=0&&elapsed<15000?'finished':'expired');
+  assert.equal(clears,1);
+ }
+ const c=create();
+ let fire;
+ const overdue=heartbeat.waitForBackgroundCompletion(c,5n,{schedule:fn=>{fire=fn;},cancel(){}});
+ fire();
+ assert.equal(await overdue,'expired');
+ c.finish(false);c.finish(true);
+ assert.equal(await c.done,false);
+ assert.equal(await overdue,'expired');
+ assert.equal(await heartbeat.waitForBackgroundCompletion(c,7n),'unverified');
 });

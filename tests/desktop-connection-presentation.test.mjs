@@ -288,6 +288,10 @@ test('sign-in and checkout distinguish automatic waiting from administrator help
   return runInNewContext(expression.slice(1),{[variable]:value});
  };
  for(const [start,variable] of [["<p>{loginDatabaseStatus===",'loginDatabaseStatus'],['<span className="ml-2">{desktopConnection===','desktopConnection']]){
+  const transient=textFor(start,variable,'checking');
+  assert.match(transient,/Keep ARS open.*automatically/);
+  assert.doesNotMatch(transient,/reinstall|support|Recovery Center|form/);
+  assert.ok(app.includes(variable+"!=='checking'&&"+variable+"!=='recovery-checking'&&<button"));
   const automatic=textFor(start,variable,'recovery-checking');
   assert.match(automatic,/Keep (ARS|the application) open/);
   assert.doesNotMatch(automatic,/Database Recovery Center|Copy support/);
