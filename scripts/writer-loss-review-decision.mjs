@@ -1,4 +1,5 @@
 // Local reviewer attestation only. No authenticated reviewer identity or live clearance.
+import {creditProfile} from './writer-loss-credit-review.mjs';
 import {open,lstat,realpath} from 'node:fs/promises';
 import {resolve,join,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -14,7 +15,7 @@ async function canonicalRoot(input){
  return root;
 }
 export function matchesReviewDecision(record,evidence){
- return record?.schema===1&&record.kind==='recovery-review-decision'&&evidence?.state==='evidence-matched'&&hex(evidence.evidenceDigest)&&record.evidenceDigest===evidence.evidenceDigest&&validText(record.reviewer,160)&&validText(record.reference,240)&&decisions.includes(record.decision)&&typeof record.recordedAt==='string'&&Number.isFinite(Date.parse(record.recordedAt))&&record.attestationOnly===true&&Object.keys(blocked).every(k=>record[k]===false)&&(record.decision!=='Review accepted'||(evidence.allSectionsAvailable===true&&Object.values(evidence.sections??{}).length===8&&Object.values(evidence.sections).every(s=>['selected-checks-match','estimate-review'].includes(s))));
+ return record?.schema===1&&record.kind==='recovery-review-decision'&&evidence?.state==='evidence-matched'&&hex(evidence.evidenceDigest)&&record.evidenceDigest===evidence.evidenceDigest&&validText(record.reviewer,160)&&validText(record.reference,240)&&decisions.includes(record.decision)&&typeof record.recordedAt==='string'&&Number.isFinite(Date.parse(record.recordedAt))&&record.attestationOnly===true&&Object.keys(blocked).every(k=>record[k]===false)&&(record.decision!=='Review accepted'||(evidence.allSectionsAvailable===true&&Object.values(evidence.sections??{}).length===8&&(creditProfile(evidence.sections)||Object.values(evidence.sections).every(s=>['selected-checks-match','estimate-review'].includes(s)))));
 }
 export async function recordReviewDecision(runtimeRoot,input,confirmation){
  if(confirmation!=='RECORD RECOVERY REVIEW DECISION'||!hex(input?.evidenceDigest)||!validText(input.reviewer,160)||!validText(input.reference,240)||!decisions.includes(input.decision))throw Error('Explicit review decision and evidence fingerprint required.');

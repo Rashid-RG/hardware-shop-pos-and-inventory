@@ -47,6 +47,8 @@ jobs:
             $env:ARS_WAKE_ISOLATED_PG = '1'
             node --test --test-concurrency=1 tests/wake-scheduler.test.mjs tests/postgres-wake-heartbeat.integration.mjs
             if ($LASTEXITCODE) { throw 'Windows PostgreSQL regression failed' }
+            $preview = & "$bin\psql.exe" -h 127.0.0.1 -p 55438 -U postgres -d hardware_pos_ci -X -w -v ON_ERROR_STOP=1 -v cluster=0 -v oid=0 -f tests/dell-credit-preview.sql
+            if ($LASTEXITCODE -or $preview -notcontains 'identity-mismatch') { throw 'Preview failed to reject another cluster' }
             node --test tests/credit-review.integration.mjs
             if ($LASTEXITCODE) { throw "Recovery review regression failed" }
             $null = [scriptblock]::Create((Get-Content -Raw scripts/show-windows-recovery-center.ps1))

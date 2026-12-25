@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import {matchesReviewDecision} from '../scripts/writer-loss-review-decision.mjs';
 import {summarizeEvidence} from '../scripts/writer-loss-reconciliation-evidence.mjs';
 import {readFileSync} from 'node:fs';
 import {creditSql,reviewCredit,creditProfile,reviewSectionMatches} from '../scripts/writer-loss-credit-review.mjs';
@@ -68,6 +69,16 @@ test('unposted credit sale requires a complete same-snapshot review',async t=>{
    reconciliation:{sections:good,consistentAcrossSections:true,accountingVerified:false,startupAllowed:false,recoveryAllowed:false}};
   assert.deepEqual(summarizeEvidence(ready).sections,good);
   assert.equal(acceptableEvidence(e,ready),true);
+  const attestation={schema:1,kind:'recovery-review-decision',evidenceDigest:e.evidenceDigest,
+   reviewer:'fixture reviewer',reference:'fixture',decision:'Review accepted',recordedAt:new Date().toISOString(),
+   attestationOnly:true,startupAllowed:false,recoveryAllowed:false,accountingVerified:false,
+   continuousExclusionVerified:false,reviewerIdentityVerified:false,independenceVerified:false};
+  assert.equal(matchesReviewDecision(attestation,e),true);
+  assert.equal(matchesReviewDecision({...attestation,startupAllowed:true},e),false);
+  assert.equal(matchesReviewDecision({...attestation,evidenceDigest:'b'.repeat(64)},e),false);
+  for(const k of Object.keys(good)){
+   assert.equal(matchesReviewDecision(attestation,{...e,sections:{...good,[k]:'no-coverage'}}),false);
+  }
   assert.equal(acceptableEvidence(e,{...ready,unresolvedFindings:['payments']}),false);
   for(const key of Object.keys(ready.checks)){
    assert.equal(acceptableEvidence(e,{...ready,checks:{...ready.checks,[key]:false}}),false);
