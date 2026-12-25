@@ -19,6 +19,9 @@ jobs:
       - name: Exercise writer checks and scheduler in temporary folders
         run: node --test tests/wake-background.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/writer-observation.test.mjs tests/wake-scheduler.test.mjs tests/desktop-idle-rearm.test.mjs tests/operational-background-guard.test.mjs tests/server-writer-lease-loss.test.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check recovery routing in Windows PowerShell 5.1
+        shell: powershell
+        run: ./tests/credit-review-routing.ps1
       - name: Type-check project
         run: npm run lint
       - name: Read original TEST server for the paired regression

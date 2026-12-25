@@ -1,0 +1,37 @@
+$ErrorActionPreference='Stop'
+if ($PSVersionTable.PSVersion.Major -ne 5) {throw 'Use Windows PowerShell'}
+$path=(Resolve-Path 'scripts/show-windows-recovery-center.ps1').Path
+$tokens=$null
+$errors=$null
+$tree=[System.Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
+if ($errors.Count) {throw 'Recovery Center parse failure'}
+foreach ($name in @('Test-ArsCreditReviewProfile','Get-ArsSupportSummary','Get-ArsReviewGuidance','Get-ArsRetainedStep')) {
+ $fn=$tree.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$true)
+ if (!$fn) {throw 'Missing routing function'}
+ . ([scriptblock]::Create($fn.Extent.Text))
+}
+$d=[pscustomobject]@{
+ state='preflight-blocked';reviewIncident=('a'*64);reviewEntry='new';startupAllowed=$false;recoveryAllowed=$false
+ checks=[pscustomobject]@{incidentRetained=$true;databaseIdentityMatched=$true;noDatabaseActivityObserved=$true;evidenceIntegrityMatched=$false;restoreReceiptMatched=$false}
+ reconciliation=[pscustomobject]@{consistentAcrossSections=$true;allSectionsAvailable=$true
+ reviewHints=[pscustomobject]@{recentInvoice='credit-linked'}
+ sections=[pscustomobject]@{business='selected-checks-match';financial='credit-review';stockPayables='estimate-review';partnerPayroll='selected-checks-match';partner='inactive-verified';imports='inactive-verified';payroll='inactive-verified';inventory='stock-link-review'}}
+}
+if (!(Test-ArsCreditReviewProfile $d) -or (Get-ArsReviewGuidance $d) -or (Get-ArsSupportSummary $d)) {throw 'Review incorrectly hidden'}
+foreach ($key in @($d.reconciliation.sections.PSObject.Properties.Name)) {
+ $old=$d.reconciliation.sections.$key
+ $d.reconciliation.sections.$key='no-coverage'
+ if ((Test-ArsCreditReviewProfile $d) -or !(Get-ArsSupportSummary $d)) {throw "Missing coverage overlooked for $key"}
+ $d.reconciliation.sections.$key=$old
+}
+$d.checks.noDatabaseActivityObserved=$false
+if (!(Get-ArsReviewGuidance $d)) {throw 'Active session must block'}
+$d.checks.noDatabaseActivityObserved=$true
+$d.reviewEntry='retained'
+$d.checks.evidenceIntegrityMatched=$true
+$d.checks.restoreReceiptMatched=$true
+$d.state='preflight-matched-review-required'
+if ((Get-ArsReviewGuidance $d) -notlike 'A review is already*') {throw 'Repeated review'}
+$details=@{reviewIncident=$d.reviewIncident;state='approval-preflight-matched';progress='closure-disabled';startupAllowed=$false;recoveryAllowed=$false}
+if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-HOLD*') {throw 'Closure gate lost'}
+Write-Output 'Recovery routing passed. Session and live closure gates retained.'

@@ -235,6 +235,19 @@ function Read-ArsIncidentReviewNotes([Windows.Forms.Form]$Owner,[string]$Archive
 }
 # Never send someone through a second review for the same incident.
 # These are display choices only. No result here releases the billing hold.
+# Match only the full eight-section profile. Display only, never clearance.
+function Test-ArsCreditReviewProfile($Data) {
+ $r=$Data.reconciliation
+ $expected=@{business='selected-checks-match';financial='credit-review';stockPayables='estimate-review';partnerPayroll='selected-checks-match';partner='inactive-verified';imports='inactive-verified';payroll='inactive-verified';inventory='stock-link-review'}
+ if ($null -eq $r.sections -or @($r.sections.PSObject.Properties).Count -ne 8 -or
+     $r.allSectionsAvailable -isnot [bool] -or -not $r.allSectionsAvailable -or
+     $r.consistentAcrossSections -isnot [bool] -or -not $r.consistentAcrossSections -or
+     $r.reviewHints.recentInvoice -cne 'credit-linked' -or $Data.unresolvedFindings) {return $false}
+ foreach ($key in $expected.Keys) {
+  if ($r.sections.$key -isnot [string] -or $r.sections.$key -cne $expected[$key]) {return $false}
+ }
+ return $true
+}
 function Get-ArsReviewGuidance($Data) {
  if ($Data.state -cnotin @('preflight-blocked','preflight-matched-review-required') -or
      $Data.startupAllowed -ne $false -or $Data.recoveryAllowed -ne $false -or
@@ -243,6 +256,7 @@ function Get-ArsReviewGuidance($Data) {
   return 'Run diagnostics before continuing. Billing remains paused.'
  }
  if ($Data.checks.evidenceIntegrityMatched -eq $true) {
+  if (Test-ArsCreditReviewProfile $Data) {return 'A review is already on file. Run diagnostics to check its status. Keep the backup.'}
   foreach ($key in @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')) {
    if ($Data.reconciliation.sections.$key -cnotin @('selected-checks-match','estimate-review')) {
     return 'Contact RS Nextward support (ARS-REVIEW). An existing review has unresolved checks. Keep the backup. No new form or backup is needed.'
@@ -282,6 +296,9 @@ $review.Add_Click({
    Set-ArsRecoveryRecommendation
    $status.Text=$guidance
    return
+  }
+  if (Test-ArsCreditReviewProfile $diagnostic) {
+   if ([Windows.Forms.MessageBox]::Show('Compare the unpaid credit sale, customer balance and stock issue with the original records. No ledger valuation was verified. Continue to the incident review? Billing stays paused.','ARS credit sale review','YesNo','Question') -ne 'Yes') {return}
   }
   $picker=New-Object Windows.Forms.OpenFileDialog
   try {
@@ -740,6 +757,9 @@ function Get-ArsSupportSummary($Data) {
   'import-documents'='check obligations, allocations and settlements'
   salary='salary';advances='advances';epf='EPF';etf='ETF'
  }
+ # The caller treats any nonempty summary as a hard stop. The verified
+ # credit profile still needs the normal human review and isolated receipt.
+ if ($first -and (Test-ArsCreditReviewProfile $Data)) {return ''}
  $rows=@();$empty=@();$missing=@()
  foreach ($key in $names.Keys) {
   $state=$Data.reconciliation.sections.$key
