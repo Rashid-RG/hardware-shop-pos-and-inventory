@@ -78,8 +78,8 @@ test('an actual failed read during background work never gets retried as idle',a
 });
 test('no unbounded wait and no extra tries for a stuck background job',async()=>{
  const f=setup();let ticks=0;f.setTick(()=>assert.ok(++ticks<=40));f.setRead(timeout);
- assert.equal(await f.check(),false);assert.equal(f.reads.length,0);assert.equal(f.losses(),1);
- assert.equal(f.c.failure,'Wake background deadline');
+ assert.equal(await f.check(),false);assert.equal(f.reads.length,1);assert.equal(f.losses(),1);
+ assert.equal(f.c.failure,'Query read timeout');
 });
 test('a changed session or unsafe state blocks the fresh read during settlement',async()=>{
  for(const state of [{shutdownRequested:true},{desktopCheckpoint:null},{singleWriterLease:null},{databaseWriteHealthy:false},{interruptedWriteRequiresReview:true},{pendingMutationRequests:1},{manualBackupRunning:true},{startupGateHeld:true}]){
@@ -192,4 +192,39 @@ test('same-cycle completion has one deadline and does not cancel or replay late 
  assert.equal(await c.done,false);
  assert.equal(await overdue,'expired');
  assert.equal(await heartbeat.waitForBackgroundCompletion(c,7n),'unverified');
+});
+test('a slow task alone keeps billing paused without a writer-loss incident',async()=>{
+ for(const mode of ['success','missing-receipt','wrong-cycle','fault','denied','stale','replaced']){
+  const f=setup();
+  for(let i=0;i<3;i++){
+   assert.equal(await f.check(),false);
+   assert.equal(f.c.writerHeartbeatRetrying,true);
+   assert.equal(f.c.lastWriterVerificationAt,1000);
+   assert.equal(f.losses(),0);
+   assert.equal(f.reads.length,i+1);
+  }
+  assert.ok(f.reads.every(r=>r.active&&r.paused));
+  f.c.backgroundMutationActive=false;
+  if(mode!=='missing-receipt')f.c.settledBackgroundEpoch=mode==='wrong-cycle'?2n:3n;
+  if(mode==='fault')f.c.fault=true;
+  f.c.backgroundCompletion.finish(mode!=='fault');
+  f.setRead(()=>{
+   if(mode==='replaced')f.c.backgroundCompletion=heartbeat.createBackgroundCompletion(3n);
+   if(mode==='stale')f.c.writerActivityEpoch++;
+   return mode!=='denied';
+  });
+  assert.equal(await f.check(),mode==='success',mode);
+  assert.equal(f.losses(),mode==='success'?0:1,mode);
+  assert.equal(f.c.writerHeartbeatRetrying,false);
+  if(mode==='success'){
+   assert.deepEqual(f.reads[3],{active:false,paused:true});
+   assert.equal(f.c.backgroundCompletion.waitingForWake,false);
+  }
+ }
+});
+test('shutdown before the first read does not fabricate a writer loss',async()=>{
+ const f=setup();f.setTick(()=>{f.c.shutdownRequested=true;f.c.backgroundMutationActive=false;});
+ assert.equal(await f.check(),false);
+ assert.equal(f.losses(),0);
+ assert.equal(f.reads.length,0);
 });

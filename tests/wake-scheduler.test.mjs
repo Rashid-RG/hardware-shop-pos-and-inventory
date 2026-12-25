@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 const candidate=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
-for(const order of ['slow-completion','timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied',...(process.env.ARS_WAKE_ISOLATED_PG==='1'?['previous-slow','baseline-stall','event-loop-stall']:[])]){
+for(const order of ['late-precheck','slow-completion','timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied',...(process.env.ARS_WAKE_ISOLATED_PG==='1'?['previous-slow','baseline-stall','event-loop-stall']:[])]){
 test('scheduler checks durable settlement and ownership for '+order,async testContext=>{
  const baseline=order==='baseline-stall';
  const previous=order==='previous-slow';
@@ -52,6 +52,11 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  const ctx={...hb,confirmRegisteredIdleWriterHeartbeat:(p,o)=>hb.confirmRegisteredIdleWriterHeartbeat(p,{...o,now:()=>t}),Error,console:{...console,error(...args){if(order!=='failed-stage')throw Error(String(args[0]));}},Date:{now:()=>t},desktopWriterCheckDue:(a,b=t)=>hb.desktopWriterCheckDue(a,b),singleFlightWriterRead:hb.createWriterReadSingleFlight(),setTimeout,manualBackupRunning:false,pendingMutationRequests:0,startupGateHeld:false,shutdownRequested:false,writerHeartbeatRetrying:false,lastWriterVerificationAt:t,writerActivityEpoch:1n,backgroundMutationActive:true,databaseWriteHealthy:true,interruptedWriteRequiresReview:false,SINGLE_WRITER_LOCK_CLASS:1642958133,SINGLE_WRITER_LOCK_ID:1,
  singleWriterLease:{async query(sql,args){
    reads++;
+   if(order==='late-precheck'){
+    assert.equal(ctx.writerHeartbeatRetrying,true);
+    assert.equal(ctx.backgroundMutationActive,reads===1);
+    return db?db.query(sql,args):{rows:[{owned:true}]};
+   }
    if(reads===1){
     if(previous||order==='slow-completion'){
      // A stale affirmative reply, then a stage taking longer than 40 x 50ms.
@@ -100,6 +105,27 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  const work=vm.runInNewContext(stripTypeScriptTypes(report)+'\nreportTick();reportWork',ctx);
  if(!work||!ctx.backgroundMutationActive)throw Error('background cycle missing');
  const verify=vm.runInNewContext(stripTypeScriptTypes(code.slice(code.indexOf('const registeredDesktopNeedsWriterCheck='),code.indexOf('const stopWriterLeaseWatchdog=')))+'\nverifyWriterRead',ctx);
+ if(order==='late-precheck'){
+  t+=27179735;
+  // Simulate a deadline before any writer request. The next check is
+  // scheduled by the real cycle's finally block after durable settlement.
+  ctx.waitForBackgroundCompletion=(cycle,epoch)=>hb.waitForBackgroundCompletion(cycle,epoch,{
+   now:()=>t,schedule:(fn,ms)=>{t+=ms;queueMicrotask(fn);},cancel(){}});
+  assert.equal(await verify(ctx.singleWriterLease,true),false);
+  assert.equal(ctx.databaseWriteHealthy,true);
+  assert.equal(ctx.writerHeartbeatRetrying,true);
+  assert.equal(ctx.lastWriterVerificationAt,90000);
+  assert.equal(JSON.parse(fs.readFileSync(file)).phase,'busy');
+  release();
+  await work;
+  await ctx.singleFlightWriterRead.waitForPending(ctx.singleWriterLease);
+  assert.equal(ctx.databaseWriteHealthy,true);
+  assert.equal(ctx.writerHeartbeatRetrying,false);
+  assert.equal(ctx.lastWriterVerificationAt,t);
+  assert.equal(reads,2);
+  assert.equal(JSON.parse(fs.readFileSync(file)).phase,'idle');
+  return;
+ }
  const ok=await verify(ctx.singleWriterLease);await work;
  if(db&&(previous||order==='slow-completion')){
   const result=await db.query("SELECT pg_backend_pid() AS pid, EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory' AND classid=1642958133 AND objid=1 AND granted AND mode='ExclusiveLock') AS owned");

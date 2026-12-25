@@ -858,6 +858,7 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
   if(singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)return Promise.resolve(false);
   if(pause)writerHeartbeatRetrying=true;
   return singleFlightWriterRead(client,async()=>{
+    let keepPaused=false;
     try{
       const session=desktopCheckpoint,epoch=writerActivityEpoch;
       const backgroundOnly=()=>!!session&&session===desktopCheckpoint&&singleWriterLease===client&&
@@ -873,17 +874,32 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         return r.activity==='idle-observed'&&typeof r.checkpointDigest==='string'&&
           /^[a-f0-9]{64}$/.test(r.checkpointDigest)?r.checkpointDigest:undefined;
       };
-      const settleBackground=async()=>{
+      const settleBackground=async(beforeFirstProbe=false)=>{
         writerHeartbeatRetrying=true;
         const result=await waitForBackgroundCompletion(cycle,epoch);
-        if(result==='expired')throw Error('Wake background deadline');
+        if(beforeFirstProbe&&shutdownRequested)return;
+        if(result==='expired'){
+          // Nothing has failed yet if no probe has run. Keep the original
+          // session paused and monitor ownership until this exact job ends.
+          if(beforeFirstProbe&&cycle&&cycle===backgroundCompletion&&backgroundOnly()&&backgroundMutationActive){
+            cycle.deferWake();
+            return;
+          }
+          throw Error('Wake background deadline');
+        }
         if(result!=='finished'||!settledDigest())throw Error('Wake background unverified');
       };
       let preWakeDigest:string|undefined;
-      if(backgroundMutationActive&&backgroundOnly()&&cycle?.epoch===epoch&&registeredDesktopNeedsWriterCheck()){
-        await settleBackground();
-        preWakeDigest=settledDigest();
-        if(!preWakeDigest)throw Error('Wake background unverified');
+      if(cycle?.waitingForWake||
+         (backgroundMutationActive&&backgroundOnly()&&cycle?.epoch===epoch&&registeredDesktopNeedsWriterCheck())){
+        writerHeartbeatRetrying=true;
+        if(!cycle.waitingForWake)await settleBackground(true);
+        if(shutdownRequested)return false;
+        if(!backgroundOnly()||cycle!==backgroundCompletion||cycle.epoch!==epoch)throw Error('Wake background unverified');
+        if(!backgroundMutationActive){
+          preWakeDigest=settledDigest();
+          if(!preWakeDigest)throw Error('Wake background unverified');
+        }
       }
       const beganDuringBackground=!!session&&backgroundMutationActive&&backgroundOnly()&&cycle?.epoch===epoch;
       let reads=0,stalePositive=false,firstReadAt=0,ownershipDenied=false;
@@ -898,6 +914,16 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         stalePositive=affirmative&&finished>started&&desktopWriterCheckDue(started,finished);
         return affirmative;
       };
+      if(cycle?.waitingForWake&&backgroundMutationActive){
+        // A fresh affirmative reply proves ownership only. Never publish
+        // readiness or refresh the admission timestamp in this branch.
+        const start=Date.now();
+        if(!await probe())throw Error('Writer lock absent');
+        if(desktopWriterCheckDue(start,Date.now()))throw Error('Wake stale reply');
+        if(!backgroundOnly()||cycle!==backgroundCompletion)throw Error('Wake background unverified');
+        keepPaused=true;
+        return false;
+      }
       // Only an already-running read may finish during ordinary close.
       // Keep admission shut and require its exact original idle evidence.
       let observedIdle:string|undefined;
@@ -941,10 +967,11 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
       if(!owned&&suspendedTimeout&&reads===1)throw suspendedTimeout;
       if(!owned){flagWriterLeaseLoss(client,Error(ownershipDenied?'Writer lock absent':stalePositive?'Wake stale reply':'Writer heartbeat ownership not verified.'),'heartbeat');return false;}
       if(singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)return false;
+      if(preWakeDigest)cycle?.verifiedAfterWake();
       lastWriterVerificationAt=Date.now();
       return true;
     }catch(error){flagWriterLeaseLoss(client,error,'heartbeat');return false;}
-    finally{if(singleWriterLease===client)writerHeartbeatRetrying=false;}
+    finally{if(singleWriterLease===client&&!keepPaused)writerHeartbeatRetrying=false;}
   });
 };
 const stopWriterLeaseWatchdog=()=>{
