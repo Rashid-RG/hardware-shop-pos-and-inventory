@@ -156,3 +156,46 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  assert.equal(fs.readdirSync(root).some(n=>n.includes('diagnostic')),order==='failed-stage');
 });
 }
+
+// Exercise the on-disk fault latch as well as the watchdog return value.
+// A failed shutdown must never be hidden behind an apparent successful wake.
+for(const outcome of ['clean','failed-background','failed-request','failed-database','retained-intent','changed-file']){
+ test('registered checkpoint across delayed save, wake and shutdown: '+outcome,async t=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-recheck-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const identity={pid:process.pid,pipe:'ars-pos-'+'3'.repeat(32)},file=path.join(root,checkpointName(identity.pipe));
+  let clock=100000,calls=0;
+  const writer={async query(){
+   if(++calls===1){clock+=27179735;throw Error('Query read timeout');}
+   return {rows:[{owned:true}]};
+  }};
+  const ctx={...hb,Error,console,Date:{now:()=>clock},
+   desktopWriterCheckDue:(a,b=clock)=>hb.desktopWriterCheckDue(a,b),
+   confirmRegisteredIdleWriterHeartbeat:(p,o)=>hb.confirmRegisteredIdleWriterHeartbeat(p,{...o,now:()=>clock}),
+   singleFlightWriterRead:hb.createWriterReadSingleFlight(),manualBackupRunning:false,pendingMutationRequests:1,
+   startupGateHeld:false,shutdownRequested:false,writerHeartbeatRetrying:false,lastWriterVerificationAt:99000,
+   writerActivityEpoch:1n,backgroundMutationActive:false,backgroundCompletion:undefined,databaseWriteHealthy:true,
+   interruptedWriteRequiresReview:false,SINGLE_WRITER_LOCK_CLASS:1642958133,SINGLE_WRITER_LOCK_ID:1,
+   singleWriterLease:writer,flagWriterLeaseLoss(){ctx.databaseWriteHealthy=false;ctx.interruptedWriteRequiresReview=true;
+    if(outcome==='changed-file')assert.throws(()=>cp.invalidate(),/Desktop checkpoint changed/);
+    else cp.invalidate();}};
+  const cp=createDesktopSessionCheckpoint({file,identity,mayIdle:()=>ctx.databaseWriteHealthy});
+  cp.startupFinished();ctx.desktopCheckpoint=cp;
+  const verify=vm.runInNewContext(stripTypeScriptTypes(candidate.slice(candidate.indexOf('const registeredDesktopNeedsWriterCheck='),candidate.indexOf('const stopWriterLeaseWatchdog=')))+'\nverifyWriterRead',ctx);
+  const done=cp.enter(outcome.startsWith('failed-')?outcome.slice(7):'database');
+  assert.equal(await verify(writer),false);
+  assert.equal(ctx.writerHeartbeatRetrying,true);assert.equal(ctx.databaseWriteHealthy,true);
+  ctx.pendingMutationRequests=0;
+  assert.equal(await verify(writer),false,'Database work outlives the request');
+  assert.equal(ctx.writerHeartbeatRetrying,true);
+  done(!outcome.startsWith('failed-'));
+  if(outcome==='retained-intent')fs.writeFileSync(path.join(root,'commit-intent-test.json'),'{}');
+  if(outcome==='changed-file')fs.appendFileSync(file,' ');
+  const ok=outcome==='clean';
+  assert.equal(await verify(writer),ok);
+  assert.equal(ctx.databaseWriteHealthy,ok);
+  assert.equal(ctx.interruptedWriteRequiresReview,!ok);
+  assert.equal(cp.finishShutdown(ctx.databaseWriteHealthy),ok);
+  if(ok)assert.equal(JSON.parse(fs.readFileSync(file)).phase,'drained');
+ });
+}

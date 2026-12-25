@@ -263,6 +263,7 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
  Invoke-NativeChecked $node @((Join-Path $Project 'tests\windows-live-idle-publication.acceptance.mjs'),$build,$root)
  # Independently exercise actual pre-outage evidence and loss of both sessions.
  Invoke-NativeChecked $node @((Join-Path $Project 'tests\windows-live-idle-publication.acceptance.mjs'),$build,$root,'--full-outage-observation')
+ Invoke-NativeChecked $node @((Join-Path $Project 'tests\windows-wake-billing.acceptance.mjs'),$build,$root)
 
 } finally {
  if ($process) {

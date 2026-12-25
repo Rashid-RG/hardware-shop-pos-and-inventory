@@ -1,0 +1,208 @@
+// Compiled Windows server with an event-loop stall in a disposable test
+// bundle. Keep billing code, authorization and recovery policy unchanged.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createHash,randomUUID} from 'node:crypto';
+import {spawn} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
+import {build} from 'esbuild';
+import pg from 'pg';
+import bcrypt from 'bcryptjs';
+import {verifyInstalledRelease} from '../scripts/verify-installed-release-readiness.mjs';
+import {inspectDesktopRestartCheckpoint,checkpointName,readDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
+import {reviewDesktopRestartUnderProtection} from '../scripts/windows-desktop-restart-protection.mjs';
+import net from 'node:net';
+import * as productionPolicy from '../scripts/writer-loss-closure-policy.mjs';
+
+const env=process.env;
+assert.equal(process.platform,'win32');
+assert.equal(env.GITHUB_ACTIONS,'true');assert.equal(env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(env.RUNNER_OS,'Windows');
+assert.equal(process.argv.length,4);
+
+for(const flag of ['writerLossClosureEnabled','interruptedReadinessLaunchEnabled','interruptedOperationalReleaseEnabled'])assert.equal(productionPolicy[flag],false);
+assert.equal(productionPolicy.liveIdleOperationalPublicationEnabled,true);
+const root=fs.realpathSync(process.argv[3]),app=fs.realpathSync(process.argv[2]),temp=fs.realpathSync(env.RUNNER_TEMP);
+assert.equal(path.dirname(root).toLowerCase(),temp.toLowerCase());
+assert.match(path.basename(root),/^ars-native-smoke-[a-f0-9]{32}$/);
+assert.equal(path.relative(root,app),'app');
+const source=fs.realpathSync(fileURLToPath(new URL('../',import.meta.url)));
+const policyPath=path.join(source,'scripts','writer-loss-closure-policy.mjs');
+const digest=b=>createHash('sha256').update(b).digest('hex');
+const fileDigest=p=>digest(fs.readFileSync(p));
+const original=path.join(app,'dist','server.cjs'),originalDigest=fileDigest(original),policyDigest=fileDigest(policyPath);
+const conn='postgresql://restore_admin@127.0.0.1:55433/hardware_pos_ars';
+const createClient=(connectionString=conn)=>new pg.Client({connectionString,connectionTimeoutMillis:5000,query_timeout:15000});
+const local=path.join(root,'live-publication-'+randomUUID());
+const state=path.join(local,'RS Nextward','ARS Distributor'),control=path.join(state,'desktop-control'),runtime=path.join(state,'runtime'),loc={platform:'win32',state,control,runtime};
+const project=path.join(app,'ci-live-publication-'+randomUUID()),dist=path.join(project,'dist'),serverPath=path.join(dist,'server.cjs');
+const jwt=randomUUID()+randomUUID();
+let pipe='ars-pos-'+randomUUID().replaceAll('-',''),secret=randomUUID().replaceAll('-','')+randomUUID().replaceAll('-','');
+const record=path.join(control,'instance.json'),marker=path.join(runtime,'.ars-writer-loss.json');
+const write=(p,r)=>{const raw=JSON.stringify(r)+'\n';fs.writeFileSync(p,raw,{flag:'wx'});return digest(raw);};
+const email='live-recovery-'+randomUUID()+'@example.invalid',password=randomUUID(),shopId='shop-main';
+let child,exited,logs='',token;
+const until=async(check,message,ms=120000)=>{
+ const deadline=Date.now()+ms;
+ while(Date.now()<deadline){
+  if(child&&(child.exitCode!==null||child.signalCode!==null))throw Error('Fixture exited: '+logs);
+  if(await check())return;
+  await delay(250);
+ }
+ throw Error(message+': '+logs);
+};
+async function request(endpoint,method='GET',body,expected=200){
+ const headers={'Content-Type':'application/json'};
+ if(token)headers.Authorization='Bearer '+token;
+ const r=await fetch('http://127.0.0.1:3000'+endpoint+(endpoint.includes('?')?'&':'?')+'shopId='+shopId,{method,headers,body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(45000)});
+ const raw=await r.text();assert.equal(r.status,expected,endpoint+' '+raw.slice(0,200));return JSON.parse(raw);
+}
+try{
+ for(const p of [dist,control,path.join(runtime,'uploads','products'),path.join(runtime,'uploads','shops'),path.join(runtime,'backups')])fs.mkdirSync(p,{recursive:true});
+ fs.copyFileSync(path.join(app,'package.json'),path.join(project,'package.json'));
+ fs.copyFileSync(path.join(app,'dist','index.html'),path.join(dist,'index.html'));
+ const target=randomUUID();
+ const pauseFile=path.join(root,'paused-'+target),resumeFile=path.join(root,'continue-'+target);
+ // Freeze one real ownership reply for nine seconds while an admitted
+ // checkout is outstanding. No clock, SQL result or lock is fabricated.
+ const stall={name:'windows-wake-stall',setup(b){
+  b.onLoad({filter:/[/\\]server\.ts$/},args=>{
+   assert.equal(path.resolve(args.path).toLowerCase(),path.join(source,'server.ts').toLowerCase());
+   const original=fs.readFileSync(args.path,'utf8').replace(/\r\n/g,'\n');
+   const admit='    mutationAdmission.admitted(res);\n    next();';
+   const reply='        const affirmative=result.rows.length===1&&result.rows[0]?.owned===true;';
+   const state='const registeredDesktopNeedsWriterCheck=';
+   for(const key of [admit,reply,state])assert.equal(original.split(key).length,2,key);
+   const contents=original.replace(state,'let delayOneReply=false;\n'+state)
+    .replace(reply,`if(delayOneReply){
+      delayOneReply=false;
+      if(result.rows[0]?.owned!==true)throw Error('Expected the same PostgreSQL lock');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,9000);
+     }\n${reply}`)
+    .replace(admit,`    mutationAdmission.admitted(res);
+    if(req.body?.requestId===${JSON.stringify(target)}&&!fs.existsSync(${JSON.stringify(pauseFile)})){
+      return (async()=>{
+       await singleFlightWriterRead.waitForPending(singleWriterLease);
+       delayOneReply=true;
+       const ok=await verifyWriterRead(singleWriterLease);
+       if(ok||delayOneReply||!writerHeartbeatRetrying||interruptedWriteRequiresReview)
+         throw Error('Expected temporary pause during checkout');
+       fs.writeFileSync(${JSON.stringify(pauseFile)},'waiting',{flag:'wx'});
+       for(let i=0;i<300&&!fs.existsSync(${JSON.stringify(resumeFile)});i++)
+         await new Promise(resolve=>setTimeout(resolve,50));
+       if(!fs.existsSync(${JSON.stringify(resumeFile)}))throw Error('No pause acknowledgement');
+       next();
+      })();
+    }
+    next();`);
+   return {loader:'ts',resolveDir:source,contents};
+  });
+ }};
+ await build({absWorkingDir:source,entryPoints:['server.ts'],bundle:true,platform:'node',format:'cjs',packages:'external',plugins:[stall],outfile:serverPath,logLevel:'warning'});
+ assert.notEqual(fileDigest(serverPath),originalDigest);
+ const seed=createClient();let database;
+ try{
+  await seed.connect();
+  database=(await seed.query("SELECT current_database() AS database,system_identifier::text AS \"systemIdentifier\",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()")).rows[0];
+  assert.equal(database.database,'hardware_pos_ars');
+  assert.equal(Number((await seed.query("SELECT quantity FROM products WHERE id='writer-loss-ci-product'")).rows[0].quantity),8);
+  await seed.query("INSERT INTO users(id,email,name,role,password_hash) VALUES($1,$2,'Live recovery CI administrator','Super Admin',$3)",[randomUUID(),email,await bcrypt.hash(password,10)]);
+ }finally{await seed.end();}
+ const databaseBindingDigest=write(path.join(control,'database-binding.json'),{schema:1,activationAllowed:false,...database,port:5433,volume:'ars-windows-pilot_pilot_pgdata',project:'ars-windows-pilot',context:'ci-only',endpoint:'npipe://ci-only'});
+ const desktopSid='S-1-5-21-123';
+ const installationIdentityDigest=write(path.join(state,'installation-identity.json'),{schema:1,kind:'windows-installation-identity-observation',installation:project,desktopSid,runtimeExcluded:true,applicationRemovalAllowed:false,databaseDeletionAllowed:false});
+ write(path.join(state,'runtime-registration.json'),{schema:1,kind:'windows-fresh-runtime-registration',project,runtime,desktopSid,originalConfigurationRetained:true,activationAllowed:false,databaseBindingDigest,installationIdentityDigest});
+ fs.writeFileSync(path.join(runtime,'.env.local'),'DATABASE_URL='+conn+'\nJWT_SECRET='+jwt+'\n',{flag:'wx'});
+ const base=Object.fromEntries(Object.entries(env).filter(([k])=>/^(SYSTEMROOT|WINDIR|SYSTEMDRIVE|PATH|TEMP|TMP|USERPROFILE|HOME|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|GITHUB_ACTIONS|RUNNER_ENVIRONMENT|RUNNER_OS)$/i.test(k)));
+ const launchOptions={cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...base,LOCALAPPDATA:local,APPDATA:local,ARS_RUNTIME_ROOT:runtime,NODE_ENV:'production',PORT:'3000',ARS_LISTEN_HOST:'127.0.0.1',DATABASE_URL:conn,JWT_SECRET:jwt,ARS_DESKTOP_SHUTDOWN_PIPE:'\\\\.\\pipe\\'+pipe,ARS_DESKTOP_SHUTDOWN_SECRET:secret}};
+ const launch=()=>{
+  child=spawn(process.execPath,[serverPath],launchOptions);
+  exited=new Promise((resolve,reject)=>{child.once('exit',resolve);child.once('error',reject);});
+  for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{logs=(logs+b).slice(-16000);});
+ };
+ async function open(){
+ launch();
+ write(record,{schema:1,project,pid:child.pid,pipe,startedUtc:'638000000000000000',protectedSecret:'ci-only'});
+
+ await until(async()=>{try{await verifyInstalledRelease(version,child.pid,3000,{businessOnly:true});return true;}catch{return false;}},'Initial fixture readiness unavailable');
+ token=(await request('/api/auth/login','POST',{email,password,shopId})).token;assert.ok(token);
+ await until(()=>{try{return inspectDesktopRestartCheckpoint(loc,project,version).phase==='idle';}catch{return false;}},'Idle checkpoint unavailable');
+ }
+ const version=JSON.parse(fs.readFileSync(path.join(project,'package.json'),'utf8')).version;
+ await open();
+ const suffix=randomUUID(),product=await request('/api/products','POST',{name:'Live recovery product '+suffix,sku:'LR-'+suffix,barcode:'LR-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,quantity:10,reorderLevel:2});
+ const customer=await request('/api/customers','POST',{name:'Live recovery customer '+suffix,creditLimit:100000});
+ const rep=await request('/api/employees','POST',{name:'Live recovery rep '+suffix,role:'Cashier',salary:0},201);
+ const invoice={requestId:target,cartItems:[{product:{id:product.id,name:product.name},quantity:2,discount:0}],customerId:customer.id,salesRepId:rep.id,paymentMethod:'Credit Account',discountAmount:0};
+ const pending=request('/api/transactions','POST',invoice);
+ pending.catch(()=>{});
+ await until(()=>fs.existsSync(pauseFile),'No temporary checkout pause',30000);
+ assert.equal(fs.existsSync(marker),false);
+ const ready=await fetch('http://127.0.0.1:3000/api/ready',{signal:AbortSignal.timeout(5000)});
+ assert.equal(ready.status,503);
+ assert.equal((await ready.json()).database,'connection-checking');
+ const refused=await request('/api/transactions','POST',{...invoice,requestId:randomUUID()},503);
+ assert.equal(refused.code,'DATABASE_CONNECTION_CHECKING');
+ fs.writeFileSync(resumeFile,'continue',{flag:'wx'});
+ const prior=await pending;assert.ok(prior.id);
+ const idle=async()=>{
+  await until(async()=>{
+   try{
+    await verifyInstalledRelease(version,child.pid,3000,{businessOnly:true});
+    return inspectDesktopRestartCheckpoint(loc,project,version).phase==='idle';
+   }catch{return false;}
+  },'Wake failed to return to idle',30000);
+  assert.equal(fs.existsSync(marker),false);
+ };
+ await idle();
+ assert.equal((await request('/api/transactions','POST',invoice)).id,prior.id);
+ const next=await request('/api/transactions','POST',{...invoice,requestId:randomUUID()});
+ assert.notEqual(next.id,prior.id);
+ async function balances(){
+  const reader=createClient();
+  try{
+   await reader.connect();
+   assert.equal(Number((await reader.query('SELECT quantity FROM products WHERE id=$1',[product.id])).rows[0].quantity),6);
+   assert.equal(Number((await reader.query('SELECT credit_balance FROM customers WHERE id=$1',[customer.id])).rows[0].credit_balance),Number(prior.total)+Number(next.total));
+   const rows=await reader.query('SELECT id FROM sales_transactions WHERE customer_id=$1',[customer.id]);
+   assert.deepEqual(rows.rows.map(x=>x.id).sort(),[prior.id,next.id].sort());
+  }finally{await reader.end();}
+ }
+ async function close(){
+  await request('/api/auth/logout','POST');token=undefined;
+  await idle();
+  const result=await new Promise((resolve,reject)=>{
+   const socket=net.createConnection(launchOptions.env.ARS_DESKTOP_SHUTDOWN_PIPE);
+   let data='';
+   socket.on('error',reject);
+   socket.setTimeout(8000,()=>socket.destroy(Error('Close timed out')));
+   socket.on('connect',()=>socket.write(secret+'\n'));
+   socket.on('data',chunk=>{data+=chunk;});
+   socket.on('end',()=>resolve(data));
+  });
+  assert.equal(result,'SHUTDOWN_REQUESTED\n');
+  assert.equal(await Promise.race([exited,delay(30000,-1,{ref:false})]),0,logs);
+  assert.equal(JSON.parse(readDesktopEvidence(path.join(control,checkpointName(pipe))).raw).phase,'drained');
+  assert.equal((await reviewDesktopRestartUnderProtection(createClient(),loc,project,version)).phase,'drained');
+  assert.equal(fs.existsSync(marker),false);
+  fs.renameSync(record,path.join(control,'closed-instance-'+pipe+'.json'));
+ }
+ await balances();
+ await close();
+ pipe='ars-pos-'+randomUUID().replaceAll('-','');
+ secret=randomUUID().replaceAll('-','')+randomUUID().replaceAll('-','');
+ launchOptions.env.ARS_DESKTOP_SHUTDOWN_PIPE='\\\\.\\pipe\\'+pipe;
+ launchOptions.env.ARS_DESKTOP_SHUTDOWN_SECRET=secret;
+ await open();
+ await balances();
+ assert.equal((await request('/api/transactions','POST',invoice)).id,prior.id);
+ await balances();
+ await close();
+ console.log('Windows wake billing passed: delayed writer during checkout, temporary refusal, two invoices, duplicate prevention, stock and credit, two clean closes and one reopen.');
+}finally{
+ if(child){if(child.exitCode===null&&child.signalCode===null)child.kill();await exited;}
+ assert.equal(fileDigest(original),originalDigest);
+ assert.equal(fileDigest(policyPath),policyDigest);
+ fs.rmSync(project,{recursive:true,force:true});
+}

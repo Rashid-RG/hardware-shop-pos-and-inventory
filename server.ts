@@ -854,11 +854,21 @@ async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
 // A clock gap on the registered desktop is not evidence of writer loss. Pause
 // new work and re-prove the same session; never reacquire a lost writer here.
 const registeredDesktopNeedsWriterCheck=()=>!!desktopCheckpoint&&!!singleWriterLease&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld&&desktopWriterCheckDue(lastWriterVerificationAt);
+// A delayed heartbeat is never permission to retry a business operation.
+// Pin the recheck to the original session and activity, including any task
+// receipt. A successful lock read alone cannot release this pause.
+let writerRecheckPending:{
+  client:Client;session:NonNullable<typeof desktopCheckpoint>;epoch:bigint;
+  cycle:typeof backgroundCompletion;needsCycle:boolean;digest?:string;
+  lastCheck:number;misses:number;
+}|undefined;
 const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
   if(singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)return Promise.resolve(false);
   if(pause)writerHeartbeatRetrying=true;
   return singleFlightWriterRead(client,async()=>{
     let keepPaused=false;
+    let deferRead:undefined|(()=>boolean);
+    let delayError:unknown;
     try{
       const session=desktopCheckpoint,epoch=writerActivityEpoch;
       const backgroundOnly=()=>!!session&&session===desktopCheckpoint&&singleWriterLease===client&&
@@ -867,6 +877,43 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
       // Freeze new admissions and wait for the specific in-flight task.
       // Neither the task's completion nor a stale reply proves ownership.
       const cycle=backgroundCompletion;
+      const beganWithTask=backgroundMutationActive;
+      const mayDelay=!!session&&!startupGateHeld&&
+        (beganWithTask||pendingMutationRequests>0||manualBackupRunning);
+      const evidence=(pending:NonNullable<typeof writerRecheckPending>)=>{
+        if(pending.client!==client||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||
+           shutdownRequested||startupGateHeld||pending.session!==desktopCheckpoint||
+           pending.cycle!==backgroundCompletion||pending.epoch!==writerActivityEpoch)
+          throw Error('Wake session changed');
+        const proof=pending.session.wakeEvidence();
+        if(proof.state==='unverified')throw Error('Wake background unverified');
+        if(pending.needsCycle&&!backgroundMutationActive&&
+           (pending.cycle?.epoch!==pending.epoch||settledBackgroundEpoch!==pending.epoch))
+          throw Error('Wake background unverified');
+        if(proof.state==='active'||pendingMutationRequests!==0||manualBackupRunning||backgroundMutationActive){
+          if(pending.digest)throw Error('Wake activity changed');
+          return undefined;
+        }
+        if(proof.state!=='settled'||typeof proof.digest!=='string'||!/^[a-f0-9]{64}$/.test(proof.digest)||
+           (pending.digest&&pending.digest!==proof.digest))throw Error('Wake background unverified');
+        pending.digest=proof.digest;
+        return proof.digest;
+      };
+      const pause=()=>{keepPaused=true;writerHeartbeatRetrying=true;return false;};
+      let readStarted=0;
+      const defer=()=>{
+        if(!session||(!writerRecheckPending&&!mayDelay))return false;
+        const now=Date.now();
+        const pending=writerRecheckPending??{client,session,cycle,epoch,needsCycle:beganWithTask,
+          lastCheck:readStarted,misses:0};
+        if(!Number.isFinite(now)||now<pending.lastCheck||now<readStarted||++pending.misses>3)return false;
+        evidence(pending);
+        pending.lastCheck=now;
+        writerRecheckPending=pending;
+        pause();
+        return true;
+      };
+      deferRead=defer;
       const settledDigest=()=>{
         if(!session||!backgroundOnly()||backgroundMutationActive||cycle!==backgroundCompletion||
            cycle?.epoch!==epoch||settledBackgroundEpoch!==epoch)return undefined;
@@ -885,13 +932,15 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
             cycle.deferWake();
             return;
           }
-          throw Error('Wake background deadline');
+          const expired=Error('Wake background deadline');
+          if(backgroundMutationActive)delayError=expired;
+          throw expired;
         }
         if(result!=='finished'||!settledDigest())throw Error('Wake background unverified');
       };
       let preWakeDigest:string|undefined;
-      if(cycle?.waitingForWake||
-         (backgroundMutationActive&&backgroundOnly()&&cycle?.epoch===epoch&&registeredDesktopNeedsWriterCheck())){
+      if(!writerRecheckPending&&(cycle?.waitingForWake||
+         (backgroundMutationActive&&backgroundOnly()&&cycle?.epoch===epoch&&registeredDesktopNeedsWriterCheck()))){
         writerHeartbeatRetrying=true;
         if(!cycle.waitingForWake)await settleBackground(true);
         if(shutdownRequested)return false;
@@ -907,19 +956,50 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
       const probe=async()=>{
         const started=Date.now();
         if(++reads===1)firstReadAt=started;
-        const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]);
+        readStarted=started;
+        delayError=undefined;
+        const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]).catch((error:unknown)=>{
+          if(error instanceof Error&&error.message==='Query read timeout')delayError=error;
+          throw error;
+        });
         const affirmative=result.rows.length===1&&result.rows[0]?.owned===true;
         const finished=Date.now();
         ownershipDenied=result.rows.length===1&&result.rows[0]?.owned===false;
         stalePositive=affirmative&&finished>started&&desktopWriterCheckDue(started,finished);
         return affirmative;
       };
+      if(writerRecheckPending){
+        const pending=writerRecheckPending;
+        const before=evidence(pending);
+        const start=Date.now();
+        if(start<pending.lastCheck)throw Error('Wake clock reversed');
+        if(!await probe())throw Error('Writer lock absent');
+        const end=Date.now();
+        if(desktopWriterCheckDue(start,end)){
+          if(end>start&&defer())return false;
+          throw Error('Wake stale reply');
+        }
+        const after=evidence(pending);
+        pending.lastCheck=end;
+        pending.misses=0;
+        // A job that finished during this probe needs another read bracketed
+        // by the same settled checkpoint on the next watchdog tick.
+        if(!before||!after)return pause();
+        if(before!==after||writerRecheckPending!==pending)throw Error('Wake session changed');
+        writerRecheckPending=undefined;
+        cycle?.verifiedAfterWake();
+        lastWriterVerificationAt=end;
+        return true;
+      }
       if(cycle?.waitingForWake&&backgroundMutationActive){
         // A fresh affirmative reply proves ownership only. Never publish
         // readiness or refresh the admission timestamp in this branch.
         const start=Date.now();
         if(!await probe())throw Error('Writer lock absent');
-        if(desktopWriterCheckDue(start,Date.now()))throw Error('Wake stale reply');
+        if(desktopWriterCheckDue(start,Date.now())){
+          if(stalePositive&&defer())return false;
+          throw Error('Wake stale reply');
+        }
         if(!backgroundOnly()||cycle!==backgroundCompletion)throw Error('Wake background unverified');
         keepPaused=true;
         return false;
@@ -965,16 +1045,25 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
       }
       if(preWakeDigest&&settledDigest()!==preWakeDigest)throw Error('Wake background unverified');
       if(!owned&&suspendedTimeout&&reads===1)throw suspendedTimeout;
+      if(!owned&&stalePositive&&reads===1&&defer())return false;
       if(!owned){flagWriterLeaseLoss(client,Error(ownershipDenied?'Writer lock absent':stalePositive?'Wake stale reply':'Writer heartbeat ownership not verified.'),'heartbeat');return false;}
       if(singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)return false;
       if(preWakeDigest)cycle?.verifiedAfterWake();
       lastWriterVerificationAt=Date.now();
       return true;
-    }catch(error){flagWriterLeaseLoss(client,error,'heartbeat');return false;}
+    }catch(error){
+      // Only a timeout from this very probe, or expiry while the same
+      // scheduler task is running. Never suppress a commit or transport fault.
+      if(delayError!==undefined&&error===delayError&&deferRead){
+        try{if(deferRead())return false;}catch(proofError){error=proofError;}
+      }
+      flagWriterLeaseLoss(client,error,'heartbeat');return false;
+    }
     finally{if(singleWriterLease===client&&!keepPaused)writerHeartbeatRetrying=false;}
   });
 };
 const stopWriterLeaseWatchdog=()=>{
+  writerRecheckPending=undefined;
   continuityStartupRetry?.stop();continuityStartupRetry=undefined;
   if(writerLeaseWatchdog!==null){clearInterval(writerLeaseWatchdog);writerLeaseWatchdog=null;}
   lastWriterVerificationAt=0;

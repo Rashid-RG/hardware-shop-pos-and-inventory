@@ -139,6 +139,17 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
  const peekSettledCheckpoint=()=>mayIdle()?readExistingIdle():undefined;
  return Object.freeze({
   peekSettledCheckpoint,
+  // An absent commit file alone cannot distinguish finished work from
+  // an active transaction, a failed request or a damaged checkpoint.
+  wakeEvidence(){
+   if(!mayIdle()||fault)return {state:'unverified'};
+   if(active>0){
+    if(phase!=='busy'||readDesktopEvidence(file).digest!==current)return {state:'unverified'};
+    return {state:'active'};
+   }
+   const idle=peekSettledCheckpoint();
+   return idle?{state:'settled',digest:idle.checkpointDigest}:{state:'unverified'};
+  },
   // Closing prevents publishing idle. Only compare a previously observed
   // digest for an in-flight read. Never expose a new checkpoint at shutdown.
   matchesClosingIdle(expected){

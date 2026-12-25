@@ -23,7 +23,9 @@ function setup({due=true,busy=true}={}){
  }};
  const c={Error,...heartbeat,desktopWriterCheckDue:(a,b=time)=>heartbeat.desktopWriterCheckDue(a,b),Date:{now:()=>time},console:{warn(){}},
   singleFlightWriterRead:heartbeat.createWriterReadSingleFlight(),singleWriterLease:writer,
-  desktopCheckpoint:{observeBeforeWriterLoss:()=>c.backgroundMutationActive||c.fault?{activity:'unsettled-or-unknown'}:{activity:'idle-observed',checkpointDigest:digest}},
+  desktopCheckpoint:{wakeEvidence:()=>c.fault||c.unresolvedCommit?{state:'unverified'}:
+   c.databaseActive?{state:'active'}:{state:'settled',digest:c.changedDigest??digest},
+   observeBeforeWriterLoss:()=>c.backgroundMutationActive||c.fault?{activity:'unsettled-or-unknown'}:{activity:'idle-observed',checkpointDigest:digest}},
   databaseWriteHealthy:true,interruptedWriteRequiresReview:false,shutdownRequested:false,
   startupGateHeld:false,manualBackupRunning:false,pendingMutationRequests:0,backgroundMutationActive:busy,
   backgroundCompletion:heartbeat.createBackgroundCompletion(3n),settledBackgroundEpoch:undefined,writerActivityEpoch:3n,writerHeartbeatRetrying:false,lastWriterVerificationAt:due?1000:99000,
@@ -67,7 +69,9 @@ test('a stale positive alone cannot reopen billing',async()=>{
    if(reason==='new-activity')f.c.writerActivityEpoch++;
    return reason!=='denied';
   });
-  assert.equal(await f.check(),false,reason);assert.equal(f.losses(),1,reason);assert.ok(f.reads.length<=2);
+  assert.equal(await f.check(),false,reason);const temporary=['timeout','still-busy'].includes(reason);
+  assert.equal(f.losses(),temporary?0:1,reason);assert.equal(f.c.writerHeartbeatRetrying,temporary,reason);
+  assert.ok(f.reads.length<=2);
  }
 });
 test('an actual failed read during background work never gets retried as idle',async()=>{
@@ -78,8 +82,10 @@ test('an actual failed read during background work never gets retried as idle',a
 });
 test('no unbounded wait and no extra tries for a stuck background job',async()=>{
  const f=setup();let ticks=0;f.setTick(()=>assert.ok(++ticks<=40));f.setRead(timeout);
- assert.equal(await f.check(),false);assert.equal(f.reads.length,1);assert.equal(f.losses(),1);
- assert.equal(f.c.failure,'Query read timeout');
+ assert.equal(await f.check(),false);assert.equal(f.reads.length,1);assert.equal(f.losses(),0);
+ assert.equal(f.c.writerHeartbeatRetrying,true);
+ for(let n=0;n<3;n++)assert.equal(await f.check(),false);
+ assert.equal(f.losses(),1);assert.equal(f.c.failure,'Query read timeout');
 });
 test('a changed session or unsafe state blocks the fresh read during settlement',async()=>{
  for(const state of [{shutdownRequested:true},{desktopCheckpoint:null},{singleWriterLease:null},{databaseWriteHealthy:false},{interruptedWriteRequiresReview:true},{pendingMutationRequests:1},{manualBackupRunning:true},{startupGateHeld:true}]){
@@ -227,4 +233,61 @@ test('shutdown before the first read does not fabricate a writer loss',async()=>
  assert.equal(await f.check(),false);
  assert.equal(f.losses(),0);
  assert.equal(f.reads.length,0);
+});
+
+for(const operation of ['save','manual-backup','background']){
+ for(const trigger of ['stale','timeout']){
+  test(operation+' during '+trigger+' pauses until the same writer proves settlement',async()=>{
+   const f=setup({due:false,busy:operation==='background'});
+   f.c.pendingMutationRequests=operation==='save'?1:0;
+   f.c.manualBackupRunning=operation==='manual-backup';
+   f.setRead(n=>{if(n===1){if(trigger==='timeout')timeout();f.advance(27179735);}return true;});
+   assert.equal(await f.check(),false);
+   assert.equal(f.c.writerHeartbeatRetrying,true);
+   assert.equal(f.losses(),0);
+   assert.equal(await f.check(),false);
+   assert.equal(f.c.lastWriterVerificationAt,99000);
+   f.c.pendingMutationRequests=0;f.c.manualBackupRunning=false;
+   if(f.c.backgroundMutationActive){
+    f.c.backgroundMutationActive=false;f.c.settledBackgroundEpoch=3n;
+    f.c.backgroundCompletion.finish(true);
+   }
+   assert.equal(await f.check(),true);
+   assert.equal(f.c.writerHeartbeatRetrying,false);
+   assert.equal(f.losses(),0);
+   assert.ok(f.reads.slice(1).every(x=>x.paused));
+  });
+ }
+}
+test('a task settling during a probe needs a further fresh check',async()=>{
+ const f=setup({busy:false,due:false});f.c.pendingMutationRequests=1;
+ f.setRead(n=>{if(n===1)timeout();if(n===2)f.c.pendingMutationRequests=0;return true;});
+ assert.equal(await f.check(),false);
+ assert.equal(await f.check(),false);
+ assert.equal(f.c.writerHeartbeatRetrying,true);
+ assert.equal(await f.check(),true);
+ assert.equal(f.reads.length,3);
+});
+test('no recheck can bless changed, incomplete or failed work or a clock reversal',async()=>{
+ for(const reason of ['epoch','digest','fault','unresolvedCommit','denied','lost','clock','startup','session','cycle','failure-during-timeout']){
+  const f=setup({busy:false,due:false});
+  f.c.pendingMutationRequests=1;f.setRead(timeout);
+  assert.equal(await f.check(),false);
+  assert.equal(f.c.writerHeartbeatRetrying,true);
+  f.c.pendingMutationRequests=0;
+  f.setRead(()=>{
+   if(reason==='epoch')f.c.writerActivityEpoch++;
+   if(reason==='digest')f.c.changedDigest='b'.repeat(64);
+   if(reason==='session')f.c.desktopCheckpoint={...f.c.desktopCheckpoint};
+   if(reason==='cycle')f.c.backgroundCompletion=heartbeat.createBackgroundCompletion(3n);
+   if(reason==='clock')f.advance(-5000);
+   if(reason==='startup')f.c.startupGateHeld=true;
+   if(reason==='lost')throw Error('terminated');
+   if(reason==='failure-during-timeout'){f.c.fault=true;timeout();}
+   if(['fault','unresolvedCommit'].includes(reason))f.c[reason]=true;
+   return reason!=='denied';
+  });
+  assert.equal(await f.check(),false,reason);assert.equal(f.losses(),1,reason);
+  assert.equal(f.c.lastWriterVerificationAt,99000,reason);
+ }
 });
