@@ -1,0 +1,23 @@
+name: Dell update isolation TEST
+on:
+  push:
+    branches: ['codex/dell-111-download-isolation-test']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Worker crashes, cancellation, signature checks and update preparation
+        run: node --test tests/windows-download-worker.test.mjs tests/windows-one-click-update-preparation.test.mjs tests/download-signed-update.test.mjs tests/automatic-desktop-update.test.mjs tests/desktop-update-monitor.test.mjs tests/windows-offered-update-preparation.test.mjs tests/windows-update-status-and-menu.test.mjs tests/windows-update-feed-provisioning.test.mjs

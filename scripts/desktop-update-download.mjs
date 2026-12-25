@@ -1,7 +1,7 @@
 // Download-only coordinator. No extraction, database migration, or activation.
 import {lstat,realpath,mkdir,mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
-import {execFile} from 'node:child_process';
+import {execFile,fork} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash,verify,randomUUID} from 'node:crypto';
 import {createReadStream} from 'node:fs';
@@ -65,7 +65,52 @@ export async function prepareWindowsBuild({state,project,version}){
  await plainDirectory(join(state,'prepared-releases',version));
  return {phase:'build-staged',stagedAt:new Date().toISOString()};
 }
-export function createDesktopDownload({state,project=process.cwd(),platform,currentVersion,download=fetchSignedUpdate,configReader=readDesktopFeedConfig,stage=stageVerifiedBundle,build=prepareWindowsBuild,inspectPrepared=inspectPreparedWindowsBuild}){
+// Keep network, stream and file-writer errors out of the Windows POS process.
+// The worker has no database, session, signing-key or activation credentials.
+// Wait for close (also on cancellation) before removing any partial output.
+async function downloadInWindowsWorker(project,{feed,publicKey,expectedVersion,output,signal,onProgress}){
+ signal.throwIfAborted();
+ const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>
+  ['path','systemroot','windir','temp','tmp','node_extra_ca_certs'].includes(key.toLowerCase())));
+ await new Promise((resolve,reject)=>{
+  const child=fork(join(project,'scripts','download-signed-update.mjs'),
+   ['--windows-desktop-bundle',feed,expectedVersion,publicKey,output],
+   {cwd:project,env,execArgv:[],windowsHide:true,stdio:['ignore','ignore','ignore','ipc']});
+  let failed=false,complete=false;
+  const stop=()=>{
+   failed=true;
+   if(child.pid && child.exitCode===null && child.signalCode===null){
+    try{child.kill();}catch{/* Close remains authoritative. */}
+   }
+  };
+  const deadline=setTimeout(stop,360000);
+  child.on('error',()=>{failed=true;});
+  child.once('close',(code,term)=>{
+   clearTimeout(deadline);
+   signal.removeEventListener('abort',stop);
+   if(code!==0||term||failed||!complete||signal.aborted)return reject(Error('Windows download did not complete.'));
+   resolve();
+  });
+  child.on('message',msg=>{
+   if(failed||signal.aborted)return;
+   if(complete)return stop();
+   if(msg?.type==='complete'&&msg.version===expectedVersion&&msg.available===true){complete=true;return;}
+   const {receivedBytes,totalBytes,bytesPerSecond}=msg||{};
+   const bounded=n=>Number.isSafeInteger(n)&&n>=0&&n<=512*1024*1024;
+   if(msg?.type!=='progress'||!bounded(receivedBytes)||(totalBytes!==null&&(!bounded(totalBytes)||totalBytes<receivedBytes))||
+       !Number.isSafeInteger(bytesPerSecond)||bytesPerSecond<0)return stop();
+   try{onProgress({receivedBytes,totalBytes,bytesPerSecond});}catch{stop();}
+  });
+  signal.addEventListener('abort',stop,{once:true});
+  if(signal.aborted)stop();
+ });
+ signal.throwIfAborted();
+ // Worker messages alone are never proof of a verified download.
+ await verifyDownloadedBundle(output,'windows',expectedVersion,publicKey);
+ signal.throwIfAborted();
+ return {available:true,version:expectedVersion,output};
+}
+export function createDesktopDownload({state,project=process.cwd(),platform,currentVersion,download=platform==='windows'?options=>downloadInWindowsWorker(project,options):fetchSignedUpdate,configReader=readDesktopFeedConfig,stage=stageVerifiedBundle,build=prepareWindowsBuild,inspectPrepared=inspectPreparedWindowsBuild}){
  let status={phase:'idle',version:null,receivedBytes:0,totalBytes:null,bytesPerSecond:0},active=null,controller=null,stopped=false;
  async function recordFailure(phase,error){
   const match=typeof error?.stderr==='string'&&error.stderr.match(/ARS_PREPARATION_FAILURE=(runtime|inputs|signature|manifest|checksum|extraction|dependencies|build|fingerprint)\b/);

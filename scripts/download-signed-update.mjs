@@ -119,6 +119,20 @@ export async function fetchSignedUpdate({feed, platform, currentVersion, expecte
 
 async function main(){
  try {
+  if (process.argv[2] === '--windows-desktop-bundle') {
+   const [feed, expectedVersion, publicKey, output, ...extra] = process.argv.slice(3);
+   if (!process.send || !output || !publicKey || !expectedVersion || !feed || extra.length) throw Error('Invalid desktop download.');
+   let last=-Infinity;
+   const result=await fetchSignedUpdate({feed,platform:'windows',expectedVersion,publicKey,output,
+    onProgress(progress){
+     const now=performance.now();
+     if(now-last<200 && progress.receivedBytes!==progress.totalBytes)return;
+     last=now;
+     process.send({type:'progress',...progress});
+    }});
+   process.send({type:'complete',version:result.version,available:result.available});
+   return;
+  }
   const [feed, platform, currentVersion, publicKey, output, ...extra] = process.argv.slice(2);
   if (!publicKey || extra.length) throw Error('Usage: node download-signed-update.mjs HTTPS_FEED PLATFORM CURRENT_VERSION PUBLIC_KEY [NEW_OUTPUT_DIRECTORY]');
   console.log(JSON.stringify(await fetchSignedUpdate({feed, platform, currentVersion, publicKey, output})));
