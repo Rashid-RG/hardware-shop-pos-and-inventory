@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useLayoutEffect,useRef,useState} from 'react';
 import {ShieldCheck,ExternalLink,RefreshCw} from 'lucide-react';
 type Device={deviceId:string;expiresAt:number};
 type Status={available:boolean;readOnlyDrive?:boolean;reason?:string;email?:string;devices?:Device[];pending?:{requestId:string;expiresAt:number}[]};
@@ -14,7 +14,8 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
   setOthers([]);resetRevoke();setCandidate(null);setTrusted(false);setIssued('');setTarget('');
   setPassword('');setEnrollment('');setApproval('');setRecoveryCode('');setSaved(false);setRecoveryMode(null);
  };
- useEffect(()=>{
+ // Clear the previous session before the first click can start a device lookup.
+ useLayoutEffect(()=>{
   clearSelection();setOpen(false);setMessage('');setPending('');setUrl('');setPhase('');setState(null);setDevice('');
   return ()=>{active.current?.abort();};
  },[authToken]);

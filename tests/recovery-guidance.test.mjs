@@ -196,6 +196,7 @@ for(const reason of ['writer-lease-lost','interrupted-write']){
 
 // Run the real handoff control flow against simulated Windows and database
 // boundaries. No installed paths, services, credentials or live restore.
+import {reviewSectionMatches} from '../scripts/writer-loss-credit-review.mjs';
 import {runInNewContext} from 'node:vm';
 test('protected follow-up compares under the fence without issuing a closure binding',async()=>{
  const source=readFileSync(new URL('../scripts/writer-loss-authenticated-handoff.mjs',import.meta.url),'utf8');
@@ -212,7 +213,7 @@ test('protected follow-up compares under the fence without issuing a closure bin
    on(){} async connect(){} async end(){}
    async query(q){return {rows:[q.includes('pg_control_system')?expected:{others:failure==='active'?1:0,prepared:0,visible:true}]};}
   };
-  const boundary={keys,hex:v=>/^[a-f0-9]{64}$/.test(v),process:{platform:'win32'},URL,
+  const boundary={keys,reviewSectionMatches,hex:v=>/^[a-f0-9]{64}$/.test(v),process:{platform:'win32'},URL,
    blocked:{startupAllowed:false,recoveryAllowed:false},isAbsolute:()=>true,resolve:v=>v,realpath:async v=>v,
    samePath:(a,b)=>a===b,lstat:async()=>({isDirectory:()=>true}),fileURLToPath:()=>root,join:(...args)=>args.join('/'),
    installedStartupLocations:()=>({runtime:root,control:root}),evidenceFile:()=>({record:{version:'1.0.53'},digest:'fixed'}),
