@@ -19,6 +19,9 @@ const emptyTables=[
  'ars_gl_import_receipt_allocations','ars_gl_import_settlements','ars_gl_import_obligation_reviews',
  'ars_gl_payroll_accruals','ars_gl_employee_advance_disbursements','ars_gl_employee_advance_recoveries',
  'ars_gl_salary_payments','ars_gl_statutory_settlements','ars_financial_movements',
+ 'ars_customer_cheques','ars_customer_cheque_events','ars_supplier_cheques','ars_supplier_cheque_events',
+ 'ars_historical_receivable_activations','ars_historical_receivable_payments',
+ 'ars_historical_payable_activations','ars_historical_payable_payments',
  'customer_credit_payments','ars_gl_sales_returns','purchase_orders','purchase_order_items','supplier_payments'
 ];
 // Table names are compile-time constants. Any absent relation fails the probe.
@@ -44,7 +47,7 @@ export const creditSql=`SELECT
  AND trim(r.fingerprint)<>'' AND isfinite(d.due_date::date)
  AND d.due_date::date >= (t.date AT TIME ZONE 'Asia/Colombo')::date
  AND t.total BETWEEN 0.01 AND 9999999999.99 AND c.credit_balance=t.total
- AND i.quantity>0 AND i.variant_id IS NULL AND i.discount=0 AND i.discount_amount=0
+ AND i.quantity>0 AND i.variant_id IS NULL AND i.selling_unit_id IS NULL AND i.base_units_per_sale_unit IS NULL AND i.discount=0 AND i.discount_amount=0
  AND i.selling_price*i.quantity=t.subtotal AND t.tax>=0 AND t.discount_amount=0
  AND t.total=t.subtotal+t.tax AND l.quantity=-i.quantity
  AND l.type='Stock Out' AND l.reason='Invoice Sale Checkout'
