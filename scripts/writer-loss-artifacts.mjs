@@ -1,3 +1,4 @@
+import {creditProfile} from './writer-loss-credit-review.mjs';
 // Read-only integrity verification of operator review artifacts; not accounting reconciliation.
 import {open,lstat,realpath} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
@@ -84,7 +85,7 @@ export function findingFollowupScope(report,evidence){
     !['incidentRetained','databaseIdentityMatched','noDatabaseActivityObserved','evidenceIntegrityMatched','restoreReceiptMatched'].every(k=>report.checks?.[k]===true)||
     report.reconciliation?.consistentAcrossSections!==true||evidence?.state!=='evidence-matched'||!hex(evidence.evidenceDigest))return null;
  const sections=['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'];
- if(!sections.every(k=>['selected-checks-match','estimate-review','no-coverage','review-required'].includes(evidence.sections?.[k])&&report.reconciliation.sections?.[k]===evidence.sections[k]))return null;
+ if(!(creditProfile(evidence.sections)&&creditProfile(report.reconciliation.sections))&&!sections.every(k=>['selected-checks-match','estimate-review','no-coverage','review-required'].includes(evidence.sections?.[k])&&report.reconciliation.sections?.[k]===evidence.sections[k]))return null;
  return {incidentDigest:report.reviewIncident,evidenceDigest:evidence.evidenceDigest,topics:[...topics]};
 }
 const followupPath=(root,scope)=>join(root,'writer-loss-evidence',scope.incidentDigest,'operator-followup.json');

@@ -1,3 +1,4 @@
+import {reviewSectionMatches} from './writer-loss-credit-review.mjs';
 // Protected observation of a retained review. Never clears maintenance or starts POS.
 import {open,lstat,realpath} from 'node:fs/promises';
 import {resolve,isAbsolute,join,basename} from 'node:path';
@@ -29,7 +30,7 @@ const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const keys=['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'];
 export function matchesProtectedObservation(review,evidence,current,{support=false,followup=false}={}){
  if(followup&&(support||review?.observationOnly!==true||review.startupAllowed!==false))return false;
- return review?.state===(followup?'followup-rechecked':support?'support-review-matched':'credential-bound-review-matched')&&hex(review.reviewDigest)&&review.recoveryAllowed===false&&evidence?.state==='evidence-matched'&&hex(evidence.evidenceDigest)&&evidence.allSectionsAvailable===true&&current?.consistentAcrossSections===true&&current.allSectionsAvailable===true&&current.recoveryAllowed===false&&keys.every(k=>['selected-checks-match','estimate-review'].includes(evidence.sections?.[k])&&current.sections?.[k]===evidence.sections[k]);
+ return review?.state===(followup?'followup-rechecked':support?'support-review-matched':'credential-bound-review-matched')&&hex(review.reviewDigest)&&review.recoveryAllowed===false&&evidence?.state==='evidence-matched'&&hex(evidence.evidenceDigest)&&evidence.allSectionsAvailable===true&&current?.consistentAcrossSections===true&&current.allSectionsAvailable===true&&current.recoveryAllowed===false&&keys.every(k=>reviewSectionMatches(evidence.sections,current.sections,k));
 }
 async function readConfig(root){
  const path=join(root,'.env.local'),s=await lstat(path),actual=await realpath(path);

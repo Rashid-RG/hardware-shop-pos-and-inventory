@@ -6,17 +6,6 @@ on:
 permissions:
   contents: read
 jobs:
-  acceptance-inventory:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Locate existing native acceptance tests and local release helpers
-        shell: pwsh
-        run: |
-          git ls-files tests scripts .github/workflows docs | Select-String 'writer-loss|interrupt|recovery.*(accept|native|win)|sign.*update|update.*sign|update.*test|release.*test|test.*release|test.*update|recovery.*closure|incident.*restart'
-          git grep -l 'writerLossClosureEnabled' -- scripts tests
   windows:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -33,6 +22,8 @@ jobs:
       - name: Check recovery routing in Windows PowerShell 5.1
         shell: powershell
         run: ./tests/credit-review-routing.ps1
+      - name: Verify authorization and closure boundaries
+        run: node --test tests/credit-authorization.test.mjs tests/writer-loss-native-review.test.mjs tests/writer-loss-closure.test.mjs tests/writer-loss-authenticated-handoff.test.mjs tests/writer-loss-review-decision.test.mjs tests/writer-loss-approval-workflow.test.mjs tests/writer-loss-closure-binding.test.mjs
       - name: Type-check project
         run: npm run lint
       - name: Read original TEST server for the paired regression
@@ -126,4 +117,44 @@ jobs:
         with:
           name: ars-windows-update-native-components
           path: windows-update-native/
+          retention-days: 14
+  offline-preparation:
+    needs: test-native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ars-windows-update-native-components
+          path: native
+      - name: Verify Windows signing pipeline with a disposable key and discard the signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          umask 077
+          python3 scripts/test-sign-update-release.py ReleaseSigningTests.test_windows_maintenance_inventory_is_complete ReleaseSigningTests.test_platform_bundles_and_tamper_rejection
+          curl -fsSL --retry 3 https://github.com/rclone/rclone/releases/download/v1.76.0/rclone-v1.76.0-windows-amd64.zip -o "$tmp/rclone.zip"
+          echo "8b4fd2737ade4e70c057ef4a49deb7cffe94b0fb9d7587c189d149823f21a1dc  $tmp/rclone.zip" | sha256sum -c -
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$tmp/fixture.pem" 2>/dev/null
+          openssl pkey -in "$tmp/fixture.pem" -pubout -out "$tmp/fixture.pub"
+          native=native/windows-native-components.zip
+          hash=$(awk 'NR==1 {print $1}' "$native.sha256" | tr -d '\r' | tr A-F a-f)
+          python3 scripts/prepare-update-feed.py --windows-only --version 1.0.54 --commit "$GITHUB_SHA" \
+            --windows-native-archive "$native" --windows-native-sha256 "$hash" --windows-rclone-archive "$tmp/rclone.zip" \
+            --private-key "$tmp/fixture.pem" --public-key "$tmp/fixture.pub" --output "$tmp/rehearsal"
+          cd "$tmp/rehearsal/windows"
+          if openssl dgst -sha256 -verify "$GITHUB_WORKSPACE/release-trust/release-signing-public.pem" -signature manifest.sig manifest.json; then exit 1; fi
+          mkdir "$GITHUB_WORKSPACE/unsigned"
+          cp release.zip manifest.json "$GITHUB_WORKSPACE/unsigned/"
+          cd "$GITHUB_WORKSPACE/unsigned"
+          sha256sum release.zip manifest.json | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-dell-test-for-offline-review
+          path: unsigned/
           retention-days: 14

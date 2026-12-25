@@ -35,3 +35,12 @@ if ((Get-ArsReviewGuidance $d) -notlike 'A review is already*') {throw 'Repeated
 $details=@{reviewIncident=$d.reviewIncident;state='approval-preflight-matched';progress='closure-disabled';startupAllowed=$false;recoveryAllowed=$false}
 if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-HOLD*') {throw 'Closure gate lost'}
 Write-Output 'Recovery routing passed. Session and live closure gates retained.'
+$details.progress='credit-observation-only'
+if ((Get-ArsRetainedStep $d $details) -cne 'credit-observation') {throw 'Protected credit review inaccessible'}
+foreach ($key in @($d.checks.PSObject.Properties.Name)) {
+ $d.checks.$key=$false
+ if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-CHECK*') {throw "Lost $key check"}
+ $d.checks.$key=$true
+}
+$details.startupAllowed=$true
+if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-CHECK*') {throw 'Unexpected launch permission'}

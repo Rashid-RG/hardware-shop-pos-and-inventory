@@ -851,6 +851,13 @@ function Get-ArsRetainedStep($Data,$Details) {
      $Details.progress -isnot [string] -or $Details.startupAllowed -isnot [bool] -or $Details.startupAllowed -or
      $Details.recoveryAllowed -isnot [bool] -or $Details.recoveryAllowed) {return $stop}
  if ($Details.state -ceq 'approval-preflight-matched') {
+  if ($Details.progress -ceq 'credit-observation-only') {
+   if ($Data.reviewEntry -ceq 'retained' -and $Data.checks.evidenceIntegrityMatched -eq $true -and
+       $Data.checks.restoreReceiptMatched -eq $true -and $Data.checks.noDatabaseActivityObserved -eq $true -and
+       $Data.checks.databaseIdentityMatched -eq $true -and $Data.checks.incidentRetained -eq $true -and
+       (Test-ArsCreditReviewProfile $Data)) {return 'credit-observation'}
+   return $stop
+  }
   if ($Details.progress -ceq 'review-only') {return 'approval'}
   if ($Details.progress -ceq 'closure-disabled') {return 'ARS-HOLD | Checks match. This version cannot reopen billing for a saved incident. Keep the backup and contact support. No new form is needed.'}
   return $stop
@@ -1227,7 +1234,11 @@ $refresh.Add_Click({
    $details=($diagnosticRaw -join [Environment]::NewLine)|ConvertFrom-Json
    if ($details.startupAllowed -ne $false -or $details.recoveryAllowed -ne $false -or $details.state -cnotin @('approval-preflight-blocked','approval-preflight-matched')) {throw 'Unexpected approval diagnostic.'}
    $step=Get-ArsRetainedStep $data $details
-   if ($step -ceq 'approval') {$lines+='Next: Administrator / support review.';Set-ArsRecoveryRecommendation 'approval'}
+   if ($step -ceq 'credit-observation') {
+    $lines+='Administrator / support review can verify independent evidence only. If already verified, keep the result. This version cannot reopen billing for this incident.'
+    Set-ArsRecoveryRecommendation 'approval'
+   }
+   elseif ($step -ceq 'approval') {$lines+='Next: Administrator / support review.';Set-ArsRecoveryRecommendation 'approval'}
    elseif ($step -clike 'ARS-*') {
     $support=$step
     if (($details.progress -ceq 'checks-open' -and $step -clike 'ARS-REVIEW*') -or ($details.progress -ceq 'operator-review' -and $step -clike 'ARS-FINDINGS*')) {

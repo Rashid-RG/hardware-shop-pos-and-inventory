@@ -1,4 +1,4 @@
-import {reviewSectionMatches} from './writer-loss-credit-review.mjs';
+import {creditProfile,reviewSectionMatches} from './writer-loss-credit-review.mjs';
 // GUI review bridge. No live clearance or application startup.
 import {verifyRestartReadiness} from './verify-installed-release-readiness.mjs';
 import {isAbsolute,resolve,join} from 'node:path';
@@ -76,7 +76,12 @@ export async function diagnoseApproval(root,expected,includeProgress=false){
  if(before?.state!=='reconciliation-required'||after.state!==before.state||
     before.incidentDigest!==report.reviewIncident||after.incidentDigest!==before.incidentDigest)throw Error('Incident changed during review.');
  const step=retainedReviewHint({receipt,request,evidence,report,decision,closureEnabled:writerLossClosureEnabled});
- const progress=step==='checks-open'&&operatorFindingsBlocked(report)?'operator-review':step;
+ // Live closure and protected review are separate permissions. Expose
+ // only the latter on Windows for a fully verified, matching credit profile.
+ const observationOnly=process.platform==='win32'&&step==='closure-disabled'&&
+  decision.state==='approval-preflight-matched'&&creditProfile(evidence.sections)&&
+  creditProfile(report.reconciliation.sections)&&!operatorFindingsBlocked(report);
+ const progress=observationOnly?'credit-observation-only':step==='checks-open'&&operatorFindingsBlocked(report)?'operator-review':step;
  const scope=findingFollowupScope(report,evidence);
  const followup=scope?{...scope,status:await findingFollowupStatus(root,scope)}:undefined;
  if(followup?.status==='recorded'){
