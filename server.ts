@@ -5227,7 +5227,9 @@ async function dailyInstalledLocalBackup(){
  if(!mode||mode==='legacy'||manualBackupRunning||shutdownRequested||!databaseWriteHealthy)return;
  const day=reportDay(new Date());
  if(lastDailyLocalDay===day||Date.now()-lastDailyLocalAttempt<20*60*1000)return;
- lastDailyLocalAttempt=Date.now();writerActivityEpoch++;manualBackupRunning=true;
+ // This scheduled stage belongs to the current report cycle. Only an
+ // independent operation may advance its activity epoch.
+ lastDailyLocalAttempt=Date.now();manualBackupRunning=true;
  try{
   const entries=await fs.promises.readdir(backupRoot);
   for(const name of entries.filter(n=>managedBackupName.test(n)).sort().reverse()){
@@ -5355,7 +5357,9 @@ async function dailyInstalledCloudBackup(){
  if(manualBackupRunning||interruptedWriteRequiresReview||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||registeredDesktopNeedsWriterCheck()||!recoveryBusinessAllowed())return;
  if(!normal.run&&!await scheduledBackupEnabled(true))return;
  if(manualBackupRunning||!backupChangeObservationAllowed()||registeredDesktopNeedsWriterCheck())return;
- lastCloudAttempt=Date.now();writerActivityEpoch++;manualBackupRunning=true;
+ // This scheduled stage belongs to the current report cycle. Only an
+ // independent operation may advance its activity epoch.
+ lastCloudAttempt=Date.now();manualBackupRunning=true;
  try{
   const refusal=await installedCloudRun();
   if(refusal)console.warn('Scheduled cloud backup deferred:',refusal.code);

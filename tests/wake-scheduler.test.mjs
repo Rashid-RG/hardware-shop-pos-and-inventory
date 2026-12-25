@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 const candidate=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
-for(const order of ['late-precheck','slow-completion','timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied',...(process.env.ARS_WAKE_ISOLATED_PG==='1'?['previous-slow','baseline-stall','event-loop-stall']:[])]){
+for(const order of ['scheduled-local','scheduled-cloud','late-precheck','slow-completion','timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied',...(process.env.ARS_WAKE_ISOLATED_PG==='1'?['previous-slow','baseline-stall','event-loop-stall']:[])]){
 test('scheduler checks durable settlement and ownership for '+order,async testContext=>{
  const baseline=order==='baseline-stall';
  const previous=order==='previous-slow';
@@ -101,10 +101,43 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  cp.startupFinished();ctx.desktopCheckpoint=cp;
  Object.assign(ctx,{runOperationalStages,desktopUpdateMonitor:null,desktopBackgroundCycleAllowed:()=>true,nativeCoordinator:null,recoveryBusinessAllowed:()=>true,backgroundAllowed:()=>true,quietBetweenStages:()=>!ctx.writerHeartbeatRetrying&&!ctx.singleFlightWriterRead.pending(ctx.singleWriterLease)&&!ctx.desktopWriterCheckDue(ctx.lastWriterVerificationAt),pool:{},startOperationalDesktopServices(){},beginDesktopActivity:category=>cp.enter(category),runOutstandingSchedules:()=>new Promise((resolve,reject)=>release=()=>order==='failed-stage'?reject(Error('simulated stage failure')):resolve()),backgroundMutationActive:false,settledBackgroundEpoch:undefined});
  for(const k of ['queueOwnerDigest','queueSystemNotifications','deliverInvoiceEmail','recoverCustomerEmail','syncHostedCustomerRevocations','planCustomerEmail','deliverCustomerEmail','refreshOwnerProof'])ctx[k]=()=>{throw Error('unexpected next stage')};
+ const scheduled=order.startsWith('scheduled-');
+ if(scheduled){
+  // Run the real scheduled backup wrapper and scheduler. Replace only
+  // storage and transfer operations with a controlled completion.
+  const local=order==='scheduled-local';
+  const wrapper=local?code.slice(code.indexOf('async function dailyInstalledLocalBackup('),code.indexOf("app.get('/api/backup/daily-local-status'")):
+    code.slice(code.indexOf('async function dailyInstalledCloudBackup('),code.indexOf('// Fresh connection only: local operator'));
+  const hold=()=>new Promise(resolve=>{release=()=>resolve(local?{archive:'test.dump'}:undefined);});
+  Object.assign(ctx,{runOutstandingSchedules:async()=>{},dailyInstalledLocalBackup:async()=>{},
+   Date:class extends Date{static now(){return t;}},manualBackupMode:()=>'windows-installed',
+   reportDay:()=>'test-day',lastDailyLocalDay:'',lastDailyLocalAttempt:-2000000,dailyLocalStatus:{},
+   backupRoot:root,fs,path,managedBackupName:/^unused$/,createVerifiedLocalBackup:hold,
+   installedBackupMode:()=>true,frequentIntervalMs:1000,lastCloudAttempt:0,scheduledBackupEnabled:async()=>true,
+   installedCloudBackupDecision:()=>({run:true}),inspectInstalledBackupStorage:async()=>({capacity:{allowed:true}}),
+   backupChangeObservationAllowed:()=>true,installedCloudRun:hold});
+  vm.runInNewContext(stripTypeScriptTypes(wrapper),ctx);
+ }
  const report=code.slice(code.indexOf('const observedBackgroundStage='),code.indexOf('const outstandingReportTimer='));
  const work=vm.runInNewContext(stripTypeScriptTypes(report)+'\nreportTick();reportWork',ctx);
  if(!work||!ctx.backgroundMutationActive)throw Error('background cycle missing');
  const verify=vm.runInNewContext(stripTypeScriptTypes(code.slice(code.indexOf('const registeredDesktopNeedsWriterCheck='),code.indexOf('const stopWriterLeaseWatchdog=')))+'\nverifyWriterRead',ctx);
+ if(scheduled){
+  for(let n=0;n<100&&!release;n++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(typeof release,'function');
+  assert.equal(ctx.manualBackupRunning,true);
+  assert.equal(await verify(ctx.singleWriterLease),false);
+  assert.equal(ctx.writerHeartbeatRetrying,true);
+  await work;
+  await ctx.singleFlightWriterRead.waitForPending(ctx.singleWriterLease);
+  assert.equal(ctx.manualBackupRunning,false);
+  assert.equal(ctx.databaseWriteHealthy,true);
+  assert.equal(ctx.writerHeartbeatRetrying,false);
+  assert.equal(ctx.lastWriterVerificationAt,t);
+  assert.equal(reads,2);
+  assert.equal(JSON.parse(fs.readFileSync(file)).phase,'idle');
+  return;
+ }
  if(order==='late-precheck'){
   t+=27179735;
   // Simulate a deadline before any writer request. The next check is
