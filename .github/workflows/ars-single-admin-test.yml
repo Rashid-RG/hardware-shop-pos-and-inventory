@@ -1,0 +1,87 @@
+name: ARS single admin recovery TEST
+on:
+  push:
+    branches: [codex/ars-single-admin-recovery-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exercise writer checks and scheduler in temporary folders
+        run: node --test tests/wake-background.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/writer-observation.test.mjs tests/wake-scheduler.test.mjs tests/desktop-idle-rearm.test.mjs tests/operational-background-guard.test.mjs tests/server-writer-lease-loss.test.mjs
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check recovery routing in Windows PowerShell 5.1
+        shell: powershell
+        run: ./tests/credit-review-routing.ps1
+      - name: Verify authorization and closure boundaries
+        shell: pwsh
+        run: |
+          $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('closure-'+[guid]::NewGuid().ToString('N')))
+          $env:TEMP=$sandbox.FullName
+          $env:TMP=$sandbox.FullName
+          node --test tests/writer-loss-support-approval.test.mjs tests/writer-loss-offline-auth.test.mjs tests/credit-authorization.test.mjs tests/writer-loss-native-review.test.mjs tests/writer-loss-closure.test.mjs tests/writer-loss-authenticated-handoff.test.mjs tests/writer-loss-review-decision.test.mjs tests/writer-loss-approval-workflow.test.mjs tests/writer-loss-closure-binding.test.mjs
+      - name: Type-check project
+        run: npm run lint
+      - name: Read original TEST server for the paired regression
+        uses: actions/checkout@v4
+        with:
+          ref: 36cc186bf6d837d7670cf1a7e50cd63d1121723b
+          persist-credentials: false
+          path: .wake-baseline
+          sparse-checkout: server.ts
+          sparse-checkout-cone-mode: false
+      - name: Run writer tests on disposable Windows PostgreSQL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName bin } | Where-Object { Test-Path "$_\initdb.exe" } | Select-Object -First 1
+          if (!$bin) { throw 'PostgreSQL tools missing' }
+          $data = Join-Path $env:RUNNER_TEMP ('wake-' + [guid]::NewGuid())
+          & "$bin\initdb.exe" -D $data -U postgres -A trust -E UTF8 --no-locale
+          if ($LASTEXITCODE) { throw 'Disposable cluster initialization failed' }
+          & "$bin\pg_ctl.exe" -D $data -l "$data.log" -o '-p 55438 -h 127.0.0.1' -w start
+          if ($LASTEXITCODE) { throw 'Disposable cluster startup failed' }
+          try {
+            & "$bin\createdb.exe" -h 127.0.0.1 -p 55438 -U postgres hardware_pos_ci
+            if ($LASTEXITCODE) { throw 'Fixture database unavailable' }
+            $env:DATABASE_URL = 'postgresql://postgres@127.0.0.1:55438/hardware_pos_ci'
+            $env:ARS_WAKE_ISOLATED_PG = '1'
+            node --test --test-concurrency=1 tests/wake-scheduler.test.mjs tests/postgres-wake-heartbeat.integration.mjs
+            if ($LASTEXITCODE) { throw 'Windows PostgreSQL regression failed' }
+            $preview = & "$bin\psql.exe" -h 127.0.0.1 -p 55438 -U postgres -d hardware_pos_ci -X -w -v ON_ERROR_STOP=1 -v cluster=0 -v oid=0 -f tests/dell-credit-preview.sql
+            if ($LASTEXITCODE -or $preview -notcontains 'identity-mismatch') { throw 'Preview failed to reject another cluster' }
+            node --test tests/credit-review.integration.mjs
+            if ($LASTEXITCODE) { throw "Recovery review regression failed" }
+            $null = [scriptblock]::Create((Get-Content -Raw scripts/show-windows-recovery-center.ps1))
+          } finally {
+            & "$bin\pg_ctl.exe" -D $data -m fast -w stop
+          }
+      - name: One global administrator with independent offline review on a fresh Windows cluster
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $bin = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName bin } | Where-Object { Test-Path "$_\initdb.exe" } | Select-Object -First 1
+          if (!$bin) {throw 'Missing PostgreSQL'}
+          $env:ARS_TEMP_PG=Join-Path $env:RUNNER_TEMP ('review-'+[guid]::NewGuid().ToString('N'))
+          $data=$env:ARS_TEMP_PG
+          & "$bin\initdb.exe" -D $data -U postgres -A trust -E UTF8 --no-locale
+          if ($LASTEXITCODE) {throw 'Fresh init failed'}
+          & "$bin\pg_ctl.exe" -D $data -l "$data.log" -o '-p 5434 -h 127.0.0.1' -w start
+          if ($LASTEXITCODE) {throw 'Fresh start failed'}
+          try {
+            & "$bin\createdb.exe" -h 127.0.0.1 -p 5434 -U postgres hardware_pos_ars
+            if ($LASTEXITCODE) {throw 'Create database failed'}
+            node --test tests/single-admin-review.integration.mjs
+            if ($LASTEXITCODE) {throw 'Single admin workflow failed'}
+          } finally {
+            & "$bin\pg_ctl.exe" -D $data -m fast -w stop
+          }

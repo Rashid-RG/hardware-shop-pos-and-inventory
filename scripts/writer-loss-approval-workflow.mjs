@@ -34,7 +34,7 @@ import {restoreForFullComparison} from './writer-loss-full-compare.mjs';
 import {observeWindowsArchivedUploads} from './writer-loss-archive-uploads.mjs';
 import {classifyInterruptedContinuation,interruptedPlanDigest} from './interrupted-continuation-plan.mjs';
 import {rehearseNormalizedHydration} from './normalized-hydration-queries.mjs';
-import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration,verifyConfiguredRestartPreparation} from './writer-loss-support-approval.mjs';
+import {supportRequestDigest,makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration,verifyConfiguredRestartPreparation} from './writer-loss-support-approval.mjs';
 import {followupComparisonStatus,operatorFindingsBlocked,findingFollowupScope,findingFollowupStatus,retainFindingFollowup} from './writer-loss-artifacts.mjs';
 import {inspectWriterLoss,retainedReviewHint} from './writer-loss-inspection.mjs';
 import {inspectIncidentRestoreReceipt} from './writer-loss-restore-receipt.mjs';
@@ -216,7 +216,12 @@ export async function prepareSupportRequest(root,expected,input,confirmation){
   if(loc.platform!=='win32'){const d=await open(folder,'r');try{await d.sync();}finally{await d.close();}}
   const final=await check();
   if(final.archiveSha256!==backup.archiveSha256||supportBackupInventoryDigest(await backupInventory(root,final))!==request.backupInventoryDigest||!matchingReleaseReview(release,await native.reviewNativeRelease(toolProject,version,'previous'),toolProject,version))throw Error('Support request evidence changed.');
-  return {state:'support-request-retained',requestFile:file,requestId:request.requestId,...blocked};
+  // A request must still represent the same authenticated admin and file at export.
+  const confirmed=await verifySupportOperator(root,expected,input.operator);
+  if(confirmed.operator.id!==auth.operator.id||confirmed.operator.revisionDigest!==auth.operator.revisionDigest||
+     await readSupportApprovalFile(file)!==JSON.stringify(request)+'\n')throw Error('Request changed before export.');
+  await check();
+  return {state:'support-request-retained',requestFile:file,requestId:request.requestId,requestDigest:supportRequestDigest(request),...blocked};
  });
 }
 export async function importSupportApproval(root,expected,input,confirmation){

@@ -50,6 +50,8 @@ export async function retainSupportApproval(root,incident,approval,verified){
   if(process.platform!=='win32'){const d=await open(folder,'r');try{await d.sync();}finally{await d.close();}}
  }catch(e){if(e.code!=='EEXIST')throw e;}
  if(await readSupportApprovalFile(target)!==raw)throw Error('Different retained response requires review.');
+ const fresh=JSON.parse(await readSupportApprovalFile(p));
+ if(supportRequestDigest(fresh)!==verified.requestDigest||verifyConfiguredSupportApproval(fresh,record).state!=='support-signature-matched')throw Error('Request changed or approval expired during retention.');
  return {state:'support-approval-retained',...blocked};
 }
 

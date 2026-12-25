@@ -526,7 +526,8 @@ Choose Yes only if all listed items agree. Enter one shared record reference wit
     return
    }
    if ($result.state -cne 'support-request-retained' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected support request.'}
-   $status.Text="Support request saved. Send only this JSON file to RS Nextward support: "+[Environment]::NewLine+$result.requestFile+[Environment]::NewLine+'No password or business records are included. Restart remains blocked.'
+   if ($result.requestDigest -isnot [string] -or $result.requestDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Missing request fingerprint.'}
+   $status.Text=@('Share only this request JSON with the independent recovery reviewer.', $result.requestFile, 'Confirm this fingerprint separately with the reviewer.', $result.requestDigest, 'Use Import signed approval when the reviewer replies. Billing stays paused.') -join [Environment]::NewLine
    return
   }
   $summary=@();foreach ($key in @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')) {$summary+=($key+': '+$state.sections.$key)}
