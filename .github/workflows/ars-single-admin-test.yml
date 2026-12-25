@@ -85,6 +85,18 @@ jobs:
           } finally {
             & "$bin\pg_ctl.exe" -D $data -m fast -w stop
           }
+  native-recovery:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
       - name: Actual compiled Windows server startup, transactions and protected writer-loss acceptance
         shell: powershell
         run: |
