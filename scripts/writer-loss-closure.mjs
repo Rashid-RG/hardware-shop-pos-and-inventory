@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
+import {matchesConfiguredArchivedSupportReview} from './writer-loss-support-approval.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
@@ -68,6 +69,14 @@ async function closeEvidence(root,binding,scope,checks,{retainStartupHold=true}=
  const incident=inventory[required[0]];
  if(incident.digest!==binding.incidentDigest||incident.record?.schema!==1||incident.record.reconciliationRequired!==true||!drainMatches(inventory[required[1]].record,incident.record,incident.digest)||inventory[reviewName(binding)].digest!==binding.reviewDigest||inventory['.ars-reconciliation-evidence.json'].digest!==binding.reconciliationDigest)throw Error('Incident closure binding mismatch.');
  const names=Object.keys(inventory);
+ // Verify before creating a hold and again at the recorded closure time.
+ // A slow copy or an independent recheck can span approval expiry.
+ const decisionNow=()=>{
+  const record={schema:1,kind:'writer-loss-closure-decision',binding:{...binding},files:Object.fromEntries(names.map(n=>[n,inventory[n].digest])),retainedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
+  if(binding.reviewMode==='signed-support'&&!matchesConfiguredArchivedSupportReview(inventory[supportRecord].record,binding,record))throw Error('Signed support approval does not match this closure.');
+  return record;
+ };
+ if(binding.reviewMode==='signed-support')decisionNow();
  // Keep the original incident marker until last; the durable hold is retained throughout.
  const removalOrder=names.filter(n=>n!==required[0]).concat(required[0]);
  const original=()=>{for(const n of names)if(!read(path.join(root,n)).raw.equals(inventory[n].raw))throw Error('Incident evidence changed.');};
@@ -84,7 +93,8 @@ async function closeEvidence(root,binding,scope,checks,{retainStartupHold=true}=
  for(const n of names){await check('copying');verifyHold();original();retain(path.join(folder,n),inventory[n].raw);}
  const archived=()=>{for(const n of names)if(!read(path.join(folder,n)).raw.equals(inventory[n].raw))throw Error('Archived incident evidence changed.');};
  archived();original();await check('before-removal');verifyHold();
- const record={schema:1,kind:'writer-loss-closure-decision',binding:{...binding},files:Object.fromEntries(names.map(n=>[n,inventory[n].digest])),retainedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
+ archived();original();
+ const record=decisionNow();
  const decision=path.join(folder,'closure-decision.json');
  const decisionRaw=Buffer.from(JSON.stringify(record)+'\n');
  retain(decision,decisionRaw);
@@ -164,6 +174,9 @@ export function inspectWriterLossClosure(root){
   if(allMarkers.some(n=>!names.includes(n)&&exists(path.join(root,n))))throw Error('Unarchived live evidence.');
   const incident=records[required[0]];
   if(d.files[required[0]]!==h.incidentDigest||incident.schema!==1||incident.reconciliationRequired!==true||!drainMatches(records[required[1]],incident,h.incidentDigest)||d.files[reviewName(h)]!==h.reviewDigest||d.files['.ars-reconciliation-evidence.json']!==h.reconciliationDigest)throw Error('Archived incident binding mismatch.');
+  // After a completed decision, evaluate the signature at review and
+  // closure time so later expiry alone cannot invalidate the handoff.
+  if(h.reviewMode==='signed-support'&&!matchesConfiguredArchivedSupportReview(records[supportRecord],h,d))throw Error('Archived support approval differs.');
   if(additions.includes(restartRecordName)){
    const authorization=read(path.join(folder,restartRecordName)).record;
    if(!restartRecordMatches(authorization,h,decision.digest,saved.digest)||authorization.instanceDigest!==null&&(!additions.includes(nativeInstanceName)||read(path.join(folder,nativeInstanceName)).digest!==authorization.instanceDigest)||authorization.instanceDigest===null&&additions.includes(nativeInstanceName))throw Error('Restart authorization differs.');
@@ -189,18 +202,23 @@ async function prepareRestart(root,binding,release,pid,scope,assertProtected,ins
   if(!path.isAbsolute(instancePath)||path.basename(instancePath)!=='instance.json')throw Error('Managed process record required.');
   instance=read(instancePath);
   if(instance.record.schema!==1||instance.record.pid!==pid||typeof instance.record.project!=='string'||!same(instance.record.project,release.project))throw Error('Previous process record mismatch.');
-  retain(path.join(folder,nativeInstanceName),instance.raw);
  }
- if(protectedReview!==null){
+ const checkReview=()=>{
+  if(protectedReview===null)return;
   if(!/^protected-review-[a-f0-9-]{36}\.json$/.test(protectedReview.name??'')||!hex(protectedReview.digest))throw Error('Bound review observation required.');
   const saved=read(path.join(root,'writer-loss-evidence',binding.incidentDigest,protectedReview.name));
   if(saved.digest!==protectedReview.digest||!sameBinding(saved.record.closureBinding,binding))throw Error('Review observation changed.');
  }
+ // Reject a wrong review before archiving the instance. Otherwise its
+ // exclusive archive file would prevent retry with the original proof.
+ checkReview();
  const record={schema:1,kind:'writer-loss-restart-authorization',protectedReview,binding,decisionDigest:decision.digest,holdDigest:h.digest,project:release.project,version:release.version,serverDigest:release.serverDigest,previousPid:pid,instanceDigest:instance?.digest??null,authorizedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
  if(!restartRecordMatches(record,binding,decision.digest,h.digest))throw Error('Invalid restart authorization.');
+ if(instance)retain(path.join(folder,nativeInstanceName),instance.raw);
  const receipt=path.join(folder,restartRecordName),raw=Buffer.from(JSON.stringify(record)+'\n');
  retain(receipt,raw);
  await check();
+ checkReview();
  if(inspectWriterLossClosure(root).state!=='closure-archive-matched'||!read(hold).raw.equals(h.raw)||!read(receipt).raw.equals(raw))throw Error('Restart evidence changed.');
  if(instance){
   if(!read(instancePath).raw.equals(instance.raw)||!read(path.join(folder,nativeInstanceName)).raw.equals(instance.raw))throw Error('Previous process record changed.');
@@ -210,12 +228,14 @@ async function prepareRestart(root,binding,release,pid,scope,assertProtected,ins
  // checks ran with the record intact, and the mutex and fence still hold.
  scope.signal.throwIfAborted();
  if(await scope.assertActive()!==true)throw Error('Restart protection lost.');
+ checkReview();
  if(!read(hold).raw.equals(h.raw)||!read(receipt).raw.equals(raw)||inspectWriterLossClosure(root).state!=='closure-archive-matched')throw Error('Restart authorization changed.');
  // Retain a second, independent startup blocker before removing the closure
  // hold. A crash at any subsequent point must not permit ordinary startup.
  const pending=path.join(root,restartPendingName),pendingRaw=Buffer.from(JSON.stringify({schema:1,kind:'writer-loss-restart-pending',incidentDigest:binding.incidentDigest,authorizationDigest:hash(raw),releaseDigest:release.digest,previousPid:pid,createdAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false})+'\n');
  retain(pending,pendingRaw);
  if(await scope.assertActive()!==true||scope.signal.aborted||!read(pending).raw.equals(pendingRaw)||!read(hold).raw.equals(h.raw)||!read(receipt).raw.equals(raw))throw Error('Restart protection changed.');
+ checkReview();
  fs.unlinkSync(hold);syncDir(root);
  return Object.freeze({state:'restart-authorized',incidentDigest:binding.incidentDigest,authorizationDigest:hash(raw),previousPid:pid,release:{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},operationalReady:false});
 }
@@ -226,10 +246,10 @@ export async function authorizeWriterLossRestart(root,binding,release,pid,scope,
  if(!protectedReview)throw Error('Retained protected review required.');
  return prepareRestart(root,binding,release,pid,scope,assertProtected,loc.platform==='win32'?path.join(loc.control,'instance.json'):null,protectedReview);
 }
-export async function rehearseWriterLossRestart(root,binding,release,pid,scope,assertProtected,{instance=false}={}){
+export async function rehearseWriterLossRestart(root,binding,release,pid,scope,assertProtected,{instance=false,protectedReview=null}={}){
  const canonical=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
  if(!same(path.dirname(canonical),temp)||!/^ars-writer-closure-test-[A-Za-z0-9]+$/.test(path.basename(canonical)))throw Error('Disposable closure fixture required.');
- return prepareRestart(canonical,binding,release,pid,scope,assertProtected,instance?path.join(canonical,'instance.json'):null);
+ return prepareRestart(canonical,binding,release,pid,scope,assertProtected,instance?path.join(canonical,'instance.json'):null,protectedReview);
 }
 
 // Record only an exact native readiness observation. The authorization is
