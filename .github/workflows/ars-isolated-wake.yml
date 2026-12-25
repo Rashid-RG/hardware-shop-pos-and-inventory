@@ -47,6 +47,9 @@ jobs:
             $env:ARS_WAKE_ISOLATED_PG = '1'
             node --test --test-concurrency=1 tests/wake-scheduler.test.mjs tests/postgres-wake-heartbeat.integration.mjs
             if ($LASTEXITCODE) { throw 'Windows PostgreSQL regression failed' }
+            node --test tests/credit-review.integration.mjs
+            if ($LASTEXITCODE) { throw "Recovery review regression failed" }
+            $null = [scriptblock]::Create((Get-Content -Raw scripts/show-windows-recovery-center.ps1))
           } finally {
             & "$bin\pg_ctl.exe" -D $data -m fast -w stop
           }

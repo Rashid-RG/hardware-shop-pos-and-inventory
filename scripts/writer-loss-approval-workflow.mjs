@@ -1,3 +1,4 @@
+import {reviewSectionMatches} from './writer-loss-credit-review.mjs';
 // GUI review bridge. No live clearance or application startup.
 import {verifyRestartReadiness} from './verify-installed-release-readiness.mjs';
 import {isAbsolute,resolve,join} from 'node:path';
@@ -47,7 +48,7 @@ const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:fal
 const keys=['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'];
 const normalize=x=>typeof x==='string'?x.trim().toLowerCase():'';
 export function acceptableEvidence(e,r){
- return !operatorFindingsBlocked(r)&&e?.state==='evidence-matched'&&/^[a-f0-9]{64}$/.test(e.evidenceDigest??'')&&e.allSectionsAvailable===true&&settledReview(r)&&r.checks.restoreReceiptMatched===true&&keys.every(k=>['selected-checks-match','estimate-review'].includes(e.sections?.[k])&&e.sections[k]===r.reconciliation.sections?.[k]);
+ return !operatorFindingsBlocked(r)&&e?.state==='evidence-matched'&&/^[a-f0-9]{64}$/.test(e.evidenceDigest??'')&&e.allSectionsAvailable===true&&settledReview(r)&&r.checks.restoreReceiptMatched===true&&keys.every(k=>reviewSectionMatches(e.sections,r.reconciliation.sections,k));
 }
 // Diagnostic-only result. Never grants an approval or changes retained evidence.
 export function describeApprovalBlockers(e,r){
@@ -56,7 +57,7 @@ export function describeApprovalBlockers(e,r){
  if(e?.state!=='evidence-matched'||!/^[a-f0-9]{64}$/.test(e.evidenceDigest??''))reasons.push('retained-evidence-unverified');
  if(!settledReview(r)||r?.checks?.restoreReceiptMatched!==true)reasons.push('incident-preflight-unverified');
  if(e?.allSectionsAvailable!==true)reasons.push('reconciliation-unavailable');
- const sections=keys.filter(k=>!['selected-checks-match','estimate-review'].includes(e?.sections?.[k])||e?.sections?.[k]!==r?.reconciliation?.sections?.[k]);
+ const sections=keys.filter(k=>!reviewSectionMatches(e?.sections,r?.reconciliation?.sections,k));
  if(sections.length)reasons.push('reconciliation-incomplete-or-changed');
  const eligible=acceptableEvidence(e,r);
  if(!eligible&&!reasons.length)reasons.push('review-unavailable');

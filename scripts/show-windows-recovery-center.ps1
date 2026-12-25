@@ -744,6 +744,9 @@ function Get-ArsSupportSummary($Data) {
  foreach ($key in $names.Keys) {
   $state=$Data.reconciliation.sections.$key
   if ($state -ceq 'no-coverage') {$empty+=$names[$key]}
+  elseif ($state -ceq 'inactive-verified') {$rows+=($names[$key]+' - no activity found in checked tables.')}
+  elseif ($state -ceq 'credit-review') {$rows+='Compare the unpaid credit sale and customer balance with the receipt. No ledger posting was checked.'}
+  elseif ($state -ceq 'stock-link-review') {$rows+='Compare the stock issue with the goods sold. Inventory valuation still needs review.'}
   elseif ($state -ceq 'review-required') {
    $hints=@($Data.reconciliation.reviewHints.$key)
    $explanation=@(foreach ($code in $labels.Keys | Sort-Object) {
@@ -770,6 +773,7 @@ function Get-ArsSupportSummary($Data) {
  }
  $recent=$Data.reconciliation.reviewHints.recentInvoice
  $invoiceLabels=@{
+  'credit-linked'='One unpaid credit invoice links to its request, due date, customer balance and stock issue.'
   'empty'='No invoice was found in this snapshot.'
   'ambiguous'='Check the shop and receipt. The latest invoice cannot be identified reliably.'
   'manual'='Check the latest invoice manually. Only completed, fully paid cash or bank sales are compared.'
@@ -1176,7 +1180,7 @@ $refresh.Add_Click({
   $lines+=''
   $lines+=if ($data.reconciliation.consistentAcrossSections -eq $true) {'Business reconciliation (one read-only snapshot):'} else {'Business reconciliation (snapshot unavailable):'}
   $sections=[ordered]@{business='Invoices and stock integrity';financial='Cash and customer balances';stockPayables='Stock and supplier estimates';partnerPayroll='Partner and payroll links';partner='Partner capital and drawings';imports='Import creditor balances';payroll='Salary, advances, EPF and ETF';inventory='Variant and Box/Piece valuation'}
-  $states=@{'selected-checks-match'='Selected checks match';'estimate-review'='Estimate review';'no-coverage'='No coverage';'review-required'='Review required';'unavailable'='Unavailable'}
+  $states=@{'credit-review'='Unposted credit sale review';'stock-link-review'='Stock issue review';'inactive-verified'='Checked tables empty';'selected-checks-match'='Selected checks match';'estimate-review'='Estimate review';'no-coverage'='No coverage';'review-required'='Review required';'unavailable'='Unavailable'}
   foreach ($key in $sections.Keys) {
    $value=[string]$data.reconciliation.sections.$key
    $label=if ($states.ContainsKey($value)) {$states[$value]} else {'Not inspected'}

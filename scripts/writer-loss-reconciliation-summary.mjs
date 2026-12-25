@@ -1,3 +1,4 @@
+import {reviewCredit} from './writer-loss-credit-review.mjs';
 import {inspectRecoveryBusinessRecords} from './writer-loss-business-reconciliation.mjs';
 import {inspectRecoveryFinancialControls} from './writer-loss-financial-reconciliation.mjs';
 import {inspectRecoveryStockPayables} from './writer-loss-stock-payables.mjs';
@@ -82,7 +83,7 @@ SELECT CASE
 FROM (SELECT 1 AS anchor) seed LEFT JOIN candidate c ON TRUE`;
 
 export async function inspectRecoveryReconciliation(client,expected,includeReviewHints=false){
- const reviewHints={};
+ const reviewHints={},results={};
  const names=[...checks.map(x=>x[0]),'payroll','inventory'];
  const sections=Object.fromEntries(names.map(key=>[key,'unavailable']));
  const blocked={accountingVerified:false,startupAllowed:false,recoveryAllowed:false};
@@ -103,6 +104,7 @@ export async function inspectRecoveryReconciliation(client,expected,includeRevie
    try{
     const r=await inspect(client,expected,true);
     if(r.startupAllowed===false&&r.recoveryAllowed===false){
+     results[key]=r;
      sections[key]=classifyReconciliation(r.state,matched);
      if(includeReviewHints===true&&sections[key]==='review-required'){
       reviewHints[key]=reviewHintsFor(key,r);
@@ -127,6 +129,11 @@ export async function inspectRecoveryReconciliation(client,expected,includeRevie
     await client.query('ROLLBACK TO SAVEPOINT recovery_recent_invoice');
    }
    await client.query('RELEASE SAVEPOINT recovery_recent_invoice');
+  }
+  const credit=await reviewCredit(client,sections,results.financial,results.inventory);
+  if(credit){
+   Object.assign(sections,credit);
+   if(includeReviewHints===true)reviewHints.recentInvoice='credit-linked';
   }
   await client.query('ROLLBACK');begun=false;
   return {sections,...(includeReviewHints===true?{reviewHints}:{}),consistentAcrossSections:true,allSectionsAvailable:Object.values(sections).every(s=>s!=='unavailable'),...blocked};
