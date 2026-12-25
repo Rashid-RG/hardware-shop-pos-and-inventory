@@ -52,3 +52,45 @@ export function readWriterLossObservation(root){
  }catch{}
  return fallback;
 }
+
+// Display only. An idle diagnostic from an exception is not writer-loss
+// evidence. Never pass this result into the idle handoff or restart checks.
+export function idleExceptionReported(root,expectedDigest){
+ try{
+  if(!path.isAbsolute(root)||path.basename(root)!=='runtime'||!hex(expectedDigest))return false;
+  const control=path.join(path.dirname(root),'desktop-control');
+  const seen=new Map();
+  const read=p=>{
+   const file=readDesktopEvidence(p);
+   seen.set(p,file.digest);
+   return parseDesktopEvidence(file);
+  };
+  const marker=path.join(root,'.ars-writer-loss.json');
+  const m=read(marker);
+  if(seen.get(marker)!==expectedDigest||m.schema!==1||m.reason!=='interrupted-write'||m.reconciliationRequired!==true||
+     !Number.isSafeInteger(m.pid)||m.pid<=0||!Number.isFinite(Date.parse(m.recordedAt)))return false;
+  const drain=read(path.join(root,'.ars-writer-drain.json'));
+  if(drain.schema!==1||drain.kind!=='incident-session-drained'||drain.incidentDigest!==expectedDigest||
+     drain.pid!==m.pid||drain.writerSessionClosed!==true||drain.poolDrained!==true||
+     drain.startupAllowed!==false||drain.recoveryAllowed!==false)return false;
+  const hasIntent=()=>fs.readdirSync(control).some(name=>/^commit-intent-/i.test(name));
+  if(hasIntent())return false;
+  const instance=read(path.join(control,'instance.json'));
+  if(instance.schema!==1||instance.pid!==m.pid||!/^ars-pos-[a-f0-9]{32}$/.test(instance.pipe))return false;
+  const suffix=instance.pipe.slice(8);
+  const c=read(path.join(control,'session-checkpoint-'+suffix+'.json'));
+  const d=read(path.join(control,'session-diagnostic-'+suffix+'-uncaught-exception.json'));
+  if(c.schema!==1||c.kind!=='windows-desktop-session-checkpoint'||c.pid!==m.pid||c.pipe!==instance.pipe||
+     c.phase!=='busy'||c.activationAllowed!==false||!Number.isSafeInteger(c.sequence)||c.sequence<3||
+     d.schema!==1||d.kind!=='windows-desktop-session-diagnostic'||d.pid!==m.pid||d.pipe!==c.pipe||
+     d.reason!=='uncaught-exception'||d.category!=='unspecified'||d.phase!=='idle'||d.sequence!==c.sequence-1||
+     d.fault!==false||d.active!==0||d.backgroundStage!=null||d.startupAllowed!==false||
+     d.recoveryAllowed!==false||d.automaticReplayAllowed!==false)return false;
+  const categories=['startup','database','request','background','unspecified'];
+  if(Object.keys(d.activeByCategory).length!==categories.length||categories.some(k=>d.activeByCategory[k]!==0))return false;
+  const idle=JSON.stringify({...c,sequence:d.sequence,phase:'idle'})+'\n';
+  if(createHash('sha256').update(idle).digest('hex')!==d.checkpointDigest)return false;
+  for(const [p,digest] of seen)if(readDesktopEvidence(p).digest!==digest)return false;
+  return !hasIntent();
+ }catch{return false;}
+}

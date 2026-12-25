@@ -44,9 +44,17 @@ export async function offlineRecoveryDiagnostics(runtimeRoot,expected,includeRev
   const reviewEntry=await inspectReviewEntry(root,incident);
   const timedOut=process.platform==='win32'&&!!process.env.LOCALAPPDATA&&
    await inspectHeartbeatTimeout(root,incident,join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'));
+  let exceptionHint=false;
+  if(includeReviewHints===true&&process.platform==='win32'&&process.env.LOCALAPPDATA&&
+     root.toLowerCase()===join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor','runtime').toLowerCase()){
+   try{
+    const {idleExceptionReported}=await import('./writer-loss-activity-observation.mjs');
+    exceptionHint=idleExceptionReported(root,incident.incidentDigest);
+   }catch{/* Hints must never alter the protected review. */}
+  }
   const final=await inspectWriterLoss(root);
   if(final.incidentDigest!==incident.incidentDigest)return {state:'incident-invalid',...blocked};
-  return {...preflight,reconciliation,reviewEntry,reviewIncident:incident.incidentDigest,...(timedOut||{})};
+  return {...preflight,reconciliation,reviewEntry,reviewIncident:incident.incidentDigest,...(timedOut||{}),...(exceptionHint?{idleExceptionReported:true}:{})};
  }catch{return {state:'offline-diagnostics-unavailable',...blocked};}
  finally{if(client)await client.end().catch(()=>{});}
 }

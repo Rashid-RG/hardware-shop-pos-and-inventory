@@ -570,6 +570,10 @@ function Invoke-ArsIdleRecoveryPreparation {
  }
  $stages=@('incident','idle-evidence','protected-drain','replacement-writer-review','registered-runtime')
  if ($idle.state -cne 'idle-preparation-blocked' -or $idle.stage -cnotin $stages) {throw 'Protected preparation unavailable.'}
+ if ($idle.stage -ceq 'idle-evidence' -and $idle.idleExceptionReported -is [bool] -and $idle.idleExceptionReported) {
+  $status.Text='ARS stopped the session safely. An application error occurred while no work was recorded as active. Billing remains paused. Run diagnostics for support. There is no need to stop the session again.'
+  return
+ }
  $status.Text='Automatic idle preparation could not be verified: '+$idle.stage+'. No restart or restore was performed. Use Run diagnostics for protected review. Do not repeat an unconfirmed transaction.'
 }
 $drain=New-Object Windows.Forms.Button
@@ -791,6 +795,9 @@ function Get-ArsSupportSummary($Data) {
  if ($Data.heartbeatTimeoutObserved -is [bool] -and $Data.heartbeatTimeoutObserved) {$report+='A database check timed out. Check the last sale and payment before repeating either.'}
  if ($Data.heartbeatTimeoutObserved -is [bool] -and $Data.heartbeatTimeoutObserved -and $Data.idleBeforeTimeoutObserved -is [bool] -and $Data.idleBeforeTimeoutObserved) {
   $report+='ARS recorded an idle session before the pause. The last transaction still needs verification.'
+ }
+ if ($Data.idleExceptionReported -is [bool] -and $Data.idleExceptionReported) {
+  $report+='An application error occurred while ARS recorded no active work. The session was stopped. Keep the verified backup and share this summary with support. Transaction outcomes still need verification.'
  }
  $recent=$Data.reconciliation.reviewHints.recentInvoice
  $invoiceLabels=@{
@@ -1201,6 +1208,8 @@ $refresh.Add_Click({
     if (($data.heartbeatTimeoutObserved -is [bool] -and $data.heartbeatTimeoutObserved -and $data.idleBeforeTimeoutObserved -is [bool] -and $data.idleBeforeTimeoutObserved) -or
         ($observation.startupAllowed -eq $false -and $observation.recoveryAllowed -eq $false -and $observation.activity -ceq 'idle-observed')) {
      $lines+='Last local activity: idle observed before writer loss. Independent recovery checks remain required.'
+    } elseif ($data.idleExceptionReported -is [bool] -and $data.idleExceptionReported) {
+     $lines+='ARS recorded no active work immediately before an application error. The session was stopped. Transaction outcomes still need verification.'
     } else {$lines+='Last local activity: not proven settled. Review required.'}
     $lines+=''
    }

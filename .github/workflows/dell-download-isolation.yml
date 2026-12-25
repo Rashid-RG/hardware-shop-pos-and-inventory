@@ -24,4 +24,8 @@ jobs:
           # The installed runtime rejects path aliases. Avoid the runner short TEMP name.
           $env:TEMP = $env:RUNNER_TEMP
           $env:TMP = $env:RUNNER_TEMP
-          node --test tests/windows-download-worker.test.mjs tests/windows-one-click-update-preparation.test.mjs tests/download-signed-update.test.mjs tests/automatic-desktop-update.test.mjs tests/desktop-update-monitor.test.mjs tests/windows-offered-update-preparation.test.mjs tests/windows-update-status-and-menu.test.mjs tests/windows-update-feed-provisioning.test.mjs
+          $tokens=$null
+          $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/show-windows-recovery-center.ps1).Path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw 'Recovery Center parsing failed' }
+          node --test tests/idle-exception-guidance.test.mjs tests/idle-recovery-preparation.test.mjs tests/writer-loss-inspection.test.mjs tests/windows-download-worker.test.mjs tests/windows-one-click-update-preparation.test.mjs tests/download-signed-update.test.mjs tests/automatic-desktop-update.test.mjs tests/desktop-update-monitor.test.mjs tests/windows-offered-update-preparation.test.mjs tests/windows-update-status-and-menu.test.mjs tests/windows-update-feed-provisioning.test.mjs
