@@ -64,6 +64,7 @@ on:
   # Explicit release-candidate trigger; ordinary development commits do not rerun full CI.
   push:
     branches:
+      - codex/dell-110-consent-fix-test
       - codex/windows-v1.0.10-recovery-reliability
       - codex/windows-v1.0.11-reliability
       - codex/windows-v1.0.12-reliability
