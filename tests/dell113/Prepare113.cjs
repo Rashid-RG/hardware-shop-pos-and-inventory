@@ -87,9 +87,26 @@ function incident(state){
  quiet(state);
  const rt=join(state,'runtime'),folder=join(rt,'recovery-backup-tests'),back=join(rt,'backups');
  const raw=read(join(rt,'.ars-writer-loss.json'),8192),id=hash(raw),i=parse(raw);
- need(i.schema===1&&i.reason==='writer-lease-lost'&&i.reconciliationRequired===true&&Number.isSafeInteger(i.pid)&&i.pid>0&&Number.isFinite(Date.parse(i.recordedAt)),'Held writer incident differs');
+ need(i.schema===1&&['writer-lease-lost','interrupted-write'].includes(i.reason)&&i.reconciliationRequired===true&&Number.isSafeInteger(i.pid)&&i.pid>0&&Number.isFinite(Date.parse(i.recordedAt)),'Held writer incident differs');
  const drain=read(join(rt,'.ars-writer-drain.json')),d=parse(drain);
  need(d.schema===1&&d.kind==='incident-session-drained'&&d.incidentDigest===id&&d.pid===i.pid&&d.writerSessionClosed===true&&d.poolDrained===true&&d.ordinaryShutdownVerified===false&&d.startupAllowed===false&&d.recoveryAllowed===false,'Drain does not match incident');
+ // Only a diagnostic for separate compilation. Never clear an interrupted write.
+ let diagnostic=null;
+ if(i.reason==='interrupted-write'){
+  const control=join(state,'desktop-control'),inst=read(join(control,'instance.json')),instance=parse(inst);
+  need(instance.schema===1&&instance.pid===i.pid&&/^ars-pos-[a-f0-9]{32}$/.test(instance.pipe),'Exception session mismatch');
+  const suffix=instance.pipe.slice(8),cp=read(join(control,'session-checkpoint-'+suffix+'.json'));
+  const diag=read(join(control,'session-diagnostic-'+suffix+'-uncaught-exception.json'));
+  const a=parse(cp),b=parse(diag);
+  need(a.schema===1&&a.kind==='windows-desktop-session-checkpoint'&&a.pid===i.pid&&a.pipe===instance.pipe&&
+   a.phase==='busy'&&a.activationAllowed===false&&Number.isSafeInteger(a.sequence)&&a.sequence>=3&&
+   b.schema===1&&b.kind==='windows-desktop-session-diagnostic'&&b.pid===i.pid&&b.pipe===a.pipe&&
+   b.reason==='uncaught-exception'&&b.category==='unspecified'&&b.phase==='idle'&&b.sequence===a.sequence-1&&
+   b.fault===false&&b.active===0&&b.backgroundStage==null&&b.startupAllowed===false&&b.recoveryAllowed===false&&
+   b.automaticReplayAllowed===false&&equal(b.activeByCategory,{startup:0,database:0,request:0,background:0,unspecified:0})&&
+   hash(JSON.stringify({...a,sequence:b.sequence,phase:'idle'})+'\n')===b.checkpointDigest,'Unresolved activity at exception');
+  diagnostic=[hash(inst),hash(cp),hash(diag)];
+ }
  plain(back,true);plain(folder,true);
  const reports=fs.readdirSync(folder).filter(n=>n.toLowerCase().endsWith('.json')).map(n=>read(join(folder,n))).map(b=>({r:parse(b),sha:hash(b)})).filter(x=>x.r.incidentDigest===id);
  need(reports.length>0&&reports.every(({r})=>Number.isFinite(Date.parse(r.recordedAt))),'Matching backup report unavailable');
@@ -111,7 +128,7 @@ function incident(state){
   need(hash(b)===meta&&v.version===1&&v.archive===r.archive&&v.dumpSha256===r.archiveSha256&&v.tables&&Object.keys(v.tables).length===125&&tableDigest(v.tables)===r.tableSetDigest,'Source manifest mismatch');
  }
  quiet(state);
- return {id,drain:hash(drain),reportHash:sha,report:r,meta,archive:r.archive,inventory:{[z]:upload}};
+ return {id,diagnostic,drain:hash(drain),reportHash:sha,report:r,meta,archive:r.archive,inventory:{[z]:upload}};
 }
 async function compare(db,expected,r,inspect,fingerprintTables){
  async function check(){
@@ -238,6 +255,7 @@ async function main(){
  console.log('Signed 1.1.3 and archive verified. Original Render address confirmed.');
  step='incident, drain and full backup';
  const backup=incident(state);
+ console.log('Record type:',backup.diagnostic?'interrupted write with idle exception diagnostic':'writer lease loss');
  console.log('Recovery hold retained. Dump and uploads checksums match.');
  step='original 1.1.0 application files';
  console.log('Checking the original application. This can take several minutes.');
