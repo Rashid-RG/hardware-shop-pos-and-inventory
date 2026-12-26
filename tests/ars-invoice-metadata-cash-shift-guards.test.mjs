@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {readCheckoutReply} from '../src/utils/checkoutOutcome.mjs';
 const files=Object.fromEntries(["src/utils/invoiceDraftWorkspace.ts","src/components/POSView.tsx","src/components/CashDrawerView.tsx","backend/invoiceDraftStore.mjs"].map(path=>[path,readFileSync(new URL('../'+path,import.meta.url),'utf8')]));
 
 const helper=files['src/utils/invoiceDraftWorkspace.ts'];
@@ -30,11 +31,19 @@ test('session protection, save admission and navigation use the same work detect
  assert.match(pos,/disabled=\{!draftCanCheckout\|\|isSubmitting\|\|checkoutUncertain\|\|!draftHasWork\}/);
  assert.match(files['backend/invoiceDraftStore.mjs'],/!Array.isArray\(raw.lines\)\|\|raw.lines.length>500/);
 });
-test('confirmed sale clears all draft metadata before asynchronous receipt work',()=>{
- const a=pos.indexOf("const completedTx = await response.json();"),b=pos.indexOf("let invoiceQrData",a);
+test('confirmed sale clears all draft metadata before asynchronous receipt work',async()=>{
+ const a=pos.indexOf("const response = await readCheckoutReply("),b=pos.indexOf("let invoiceQrData",a);
+ assert.ok(a>=0&&b>a,'Expected the guarded checkout and receipt boundary');
  const reset=pos.slice(a,b);
  for(const expected of ["setCart([])","setSelectedCustomer({id:''","setSelectedSalesRepId('')","setBillingCustomerName('')","setBillingCustomerPhone('')","setBillingCustomerAddress('')","setDiscountMode('amount')","setDiscountInput('0')","setPaymentMethod('Credit Account')","setInvoiceAccountId('')","setCreditDueDate('')","setCreditEvidence('')","setChequeSelected(false)","setChequeRows([blankCheque()])","setMultipleChequeAmounts(false)","resetMixed()","setWholesaleMetaDraft({transportCharges:''","setSavedAttached(false)"])assert.ok(reset.includes(expected),expected);
- assert.ok(reset.indexOf("throw Error('Invalid invoice confirmation.')")<reset.indexOf('setCart([])'));
+ const accepted=reset.indexOf('if (response.ok)');
+ const confirmed=reset.indexOf('const completedTx = response.data;');
+ assert.ok(accepted>=0&&confirmed>accepted&&confirmed<reset.indexOf('setCart([])'));
+ const requestId='7cdc7b81-2420-4782-83ef-ce407cb09561';
+ for(const data of [null,{}, {id:'tx-'+requestId}, {id:'tx-other',invoiceNumber:'INV-1'},
+                    {id:'tx-'+requestId,invoiceNumber:'  '}]){
+  await assert.rejects(readCheckoutReply({ok:true,json:async()=>data},JSON.stringify({requestId})),/Unverified invoice/);
+ }
 });
 test('cash shift draft and active operation block external navigation and native close',()=>{
  assert.match(cash,/useWorkspaceBlocker\(\(\)=>shiftLock.current\|\|isBusy\|\|shiftDraftDirty\|\|uncertain\)/);
