@@ -1,14 +1,16 @@
 // Disposable signed fixture only: actual Windows PowerShell/npm preparation,
 // real publisher re-review, no POS process, business database or production key.
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {createServer} from 'node:https';
+import {promisify} from 'node:util';
+import {execFile,execFileSync} from 'node:child_process';
 import {mkdtemp,mkdir,writeFile,readFile,rm,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,dirname,resolve} from 'node:path';
 import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {createDesktopDownload,inspectPreparedWindowsBuild} from '../scripts/desktop-update-download.mjs';
 import {createAutomaticDesktopUpdate} from '../scripts/automatic-desktop-update.mjs';
-import {fetchSignedUpdate} from '../scripts/download-signed-update.mjs';
+const run=promisify(execFile);
 
 assert.equal(process.platform,'win32');
 const project=await realpath(process.cwd());
@@ -17,8 +19,8 @@ const original=process.env.LOCALAPPDATA;
 const version='99.0.0';
 const state=join(root,'RS Nextward','ARS Distributor');
 const source=join(root,'publisher-source');
-const feed='https://fixture.invalid/windows/';
-const originalFetch=globalThis.fetch;
+let server;
+const originalCA=process.env.NODE_EXTRA_CA_CERTS;
 const currentVersion=JSON.parse(await readFile(join(project,'package.json'),'utf8')).version;
 const target=join(state,'prepared-releases',version);
 const put=async(path,value)=>{await mkdir(dirname(path),{recursive:true});await writeFile(path,value);};
@@ -47,27 +49,35 @@ try{
  const manifest=Buffer.from(JSON.stringify({product:'ARS Distributor',platform:'windows',version,sha256:createHash('sha256').update(bytes).digest('hex')}));
  const {publicKey,privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
  await put(join(state,'release-signing-public.pem'),publicKey.export({type:'spki',format:'pem'}));
- // Replace only the transport. All signature, checksum, file streaming,
- // managed download, PowerShell staging, and npm preparation are real.
+ // The Windows downloader forks a separate process. Give both the offer
+ // check and the worker the same disposable loopback HTTPS feed.
+ const cert=join(root,'loopback.pem'),key=join(root,'loopback.key');
+ const openssl=join(process.env.ProgramFiles,'Git','usr','bin','openssl.exe');
+ execFileSync(openssl,['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+  '-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert],
+  {cwd:root,stdio:'pipe',windowsHide:true,timeout:30000});
  const signature=sign('sha256',manifest,privateKey);
  const assets={'manifest.json':manifest,'manifest.sig':signature,'release.zip':bytes};
  let badSignature=true;
  const requests=[];
- globalThis.fetch=async (url,options)=>{
-  const address=new URL(url);
-  assert.equal(address.origin,'https://fixture.invalid');
-  assert.ok(address.pathname.startsWith('/windows/'));
-  assert.equal(options.redirect,'error');
-  options.signal?.throwIfAborted();
-  const name=address.pathname.slice('/windows/'.length);
+ server=createServer({cert:await readFile(cert),key:await readFile(key)},(req,res)=>{
+  const name=req.url?.match(/^\/windows\/(manifest\.json|manifest\.sig|release\.zip)$/)?.[1];
+  if(req.method!=='GET'||!name){res.writeHead(404);res.end();return;}
   requests.push(name);
-  assert.ok(Object.hasOwn(assets,name));
   const body=name==='manifest.sig'&&badSignature?Buffer.alloc(signature.length):assets[name];
-  return new Response(body,{headers:{'content-length':String(body.length)}});
- };
+  res.writeHead(200,{'Content-Length':body.length});
+  res.end(body);
+ });
+ await rm(key);
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+ const feed='https://127.0.0.1:'+server.address().port+'/windows/';
+ process.env.NODE_EXTRA_CA_CERTS=cert;
  const trust=join(state,'release-signing-public.pem');
  await put(join(state,'release-feed-url.txt'),feed);
- const check=()=>fetchSignedUpdate({feed,platform:'windows',currentVersion,publicKey:trust});
+ const check=async()=>{
+  const {stdout}=await run(process.execPath,[join(project,'scripts','download-signed-update.mjs'),feed,'windows',currentVersion,trust],{timeout:30000});
+  return JSON.parse(stdout);
+ };
  await assert.rejects(check,/signature is invalid/);
  assert.ok(!requests.includes('release.zip'));
  badSignature=false;
@@ -100,7 +110,8 @@ try{
  await assert.rejects(()=>inspectPreparedWindowsBuild({state,project,version}),/Retained prepared release requires review/);
  console.log('Automatic signed Windows preparation: invalid signature rejection, real download verification and staging, isolated npm build, ready offer, no activation and retained tamper rejection passed.');
 }finally{
- globalThis.fetch=originalFetch;
+ if(originalCA===undefined)delete process.env.NODE_EXTRA_CA_CERTS;else process.env.NODE_EXTRA_CA_CERTS=originalCA;
+ if(server?.listening)await new Promise(resolve=>server.close(resolve));
  if(original===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=original;
  await rm(root,{recursive:true,force:true});
 }

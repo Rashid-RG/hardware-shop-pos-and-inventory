@@ -4,6 +4,18 @@ import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {businessEmailLogos} from '../backend/services/businessEmail.mjs';
 
+import {setTimeout as delay} from 'node:timers/promises';
+// Retry only temporary HTTP failures. Redirects, invalid content, permanent
+// errors and an exhausted attempt budget still fail the release check.
+async function artwork(url){
+ for(const wait of [0,2000,8000]){
+  if(wait)await delay(wait);
+  const res=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(15000),headers:{Accept:'image/png'}});
+  if(![502,503,504].includes(res.status)||wait===8000)return res;
+  await res.body?.cancel();
+  console.warn('Temporary artwork service error '+res.status+'. Retrying the pinned URL.');
+ }
+}
 const assets=[
  ['ARS Distributors',businessEmailLogos.ars,'ars-distributors.png',160,160],
  ['RS Nextward',businessEmailLogos.rsNextward,'rs-nextward.png',350,72]
@@ -18,7 +30,7 @@ for(const [name,url,file,width,height] of assets){
     !new RegExp('^/Rashid-RG/hardware-shop-pos-and-inventory/[a-f0-9]{40}/public/email/'+file.replace('.','\\.')+'$').test(parsed.pathname))throw Error('Unexpected public artwork URL');
   const local=await readFile(new URL('../public/email/'+file,import.meta.url));
   if(local.length<24||!local.subarray(0,8).equals(signature)||local.readUInt32BE(16)!==width||local.readUInt32BE(20)!==height)throw Error('Local PNG dimensions or signature mismatch');
-  const res=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(15000),headers:{Accept:'image/png'}});
+  const res=await artwork(url);
   if(res.status!==200||!res.body)throw Error('Anonymous HTTPS response '+res.status);
   if((res.headers.get('content-type')||'').split(';')[0].trim().toLowerCase()!=='image/png')throw Error('Unexpected public response content type');
   const reader=res.body.getReader();
