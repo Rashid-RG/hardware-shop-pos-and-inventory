@@ -1,0 +1,78 @@
+name: Dell 112 disposable wake TEST
+on:
+  push:
+    branches: ['codex/dell-112-disposable-wake-test']
+permissions:
+  contents: read
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: docker pull postgres:16-alpine
+      - name: Check Docker isolation and disposal
+        run: |
+          node tests/dell-112-docker-smoke.mjs
+          test -z "$(docker ps -aq --filter label=ars.wake.lab)"
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - name: Prepare portable Windows server
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $bundle=Join-Path $env:RUNNER_TEMP 'ars-wake-bundle'
+          $app=Join-Path $bundle 'app'
+          New-Item -Type Directory "$app\tests","$app\scripts" | Out-Null
+          Copy-Item tests/Start-Dell-Wake-Test.cmd $bundle
+          Copy-Item tests/dell-112-docker.mjs,tests/dell-112-wake-lab.mjs "$app\tests"
+          Copy-Item scripts/*.mjs "$app\scripts"
+          Copy-Item dist $app -Recurse
+          Copy-Item package.json,package-lock.json $app
+          Set-Location $app
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) {throw 'Portable dependencies missing'}
+      - name: Verify fresh Windows billing, retry protection and restart
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:TMP=$env:RUNNER_TEMP
+          $env:TEMP=$env:RUNNER_TEMP
+          $bin=Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName bin } | Where-Object { Test-Path "$_\initdb.exe" } | Select-Object -First 1
+          if (!$bin) {throw 'PostgreSQL tools missing'}
+          $dir=Join-Path $env:RUNNER_TEMP ('lab-'+[guid]::NewGuid())
+          & "$bin\initdb.exe" -D $dir -U postgres -A trust -E UTF8 --no-locale
+          if ($LASTEXITCODE) {throw 'initdb failed'}
+          & "$bin\pg_ctl.exe" -D $dir -l "$dir.log" -o '-p 55438 -h 127.0.0.1' -w start
+          if ($LASTEXITCODE) {throw 'temporary cluster failed'}
+          try {
+            & "$bin\createdb.exe" -h 127.0.0.1 -p 55438 -U postgres hardware_pos_ars
+            if ($LASTEXITCODE) {throw 'temporary database failed'}
+            $env:LAB_CLUSTER=(& "$bin\psql.exe" -X -h 127.0.0.1 -p 55438 -U postgres -d hardware_pos_ars -Atc 'SELECT system_identifier FROM pg_control_system()')
+            Set-Location "$env:RUNNER_TEMP\ars-wake-bundle\app"
+            node.exe tests/dell-112-wake-lab.mjs --ci
+            if ($LASTEXITCODE) {throw 'Lab test failed'}
+          } finally { & "$bin\pg_ctl.exe" -D $dir -m fast -w stop }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ARS-112-Wake-Lab
+          path: ${{ runner.temp }}/ars-wake-bundle/
+          retention-days: 14
+          if-no-files-found: error
+          include-hidden-files: true
