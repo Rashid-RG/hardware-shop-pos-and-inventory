@@ -52,8 +52,8 @@ const until=async(check,message,ms=120000)=>{
  }
  throw Error(message+': '+logs);
 };
-async function request(endpoint,method='GET',body,expected=200){
- const headers={'Content-Type':'application/json'};
+async function request(endpoint,method='GET',body,expected=200,extraHeaders={}){
+ const headers={...extraHeaders,'Content-Type':'application/json'};
  if(token)headers.Authorization='Bearer '+token;
  const r=await fetch('http://127.0.0.1:3000'+endpoint+(endpoint.includes('?')?'&':'?')+'shopId='+shopId,{method,headers,body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(45000)});
  const raw=await r.text();assert.equal(r.status,expected,endpoint+' '+raw.slice(0,200));return JSON.parse(raw);
@@ -64,6 +64,7 @@ try{
  fs.copyFileSync(path.join(app,'dist','index.html'),path.join(dist,'index.html'));
  const target=randomUUID();
  const crashFile=path.join(root,'crash-idle-'+target);
+ const stallFile=path.join(root,'stall-commit-'+target);
  const pauseFile=path.join(root,'paused-'+target),resumeFile=path.join(root,'continue-'+target);
  // Freeze one real ownership reply for nine seconds while an admitted
  // checkout is outstanding. No clock, SQL result or lock is fabricated.
@@ -74,7 +75,8 @@ try{
    const admit='    mutationAdmission.admitted(res);\n    next();';
    const reply='        const affirmative=result.rows.length===1&&result.rows[0]?.owned===true;';
    const state='const registeredDesktopNeedsWriterCheck=';
-   for(const key of [admit,reply,state])assert.equal(original.split(key).length,2,key);
+   const commitRead='const first=await lease.query<{owned:boolean}>(ownershipProbe);';
+   for(const key of [admit,reply,state,commitRead])assert.equal(original.split(key).length,2,key);
    // Only in this temporary bundle. Throw on a fresh timer turn after
    // the same server that processed both invoices has become idle.
    const injection=`
@@ -88,6 +90,12 @@ try{
     },100);
    `;
    const contents=original.replace(state,injection+'let delayOneReply=false;\n'+state)
+    .replace(commitRead,`${commitRead}
+      if(request?.open&&fs.existsSync(${JSON.stringify(stallFile)})){
+        if(first.rows[0]?.owned!==true)throw Error('Expected a real ownership result');
+        fs.unlinkSync(${JSON.stringify(stallFile)});
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,9000);
+      }`)
     .replace(reply,`if(delayOneReply){
       delayOneReply=false;
       if(result.rows[0]?.owned!==true)throw Error('Expected the same PostgreSQL lock');
@@ -170,7 +178,15 @@ try{
  };
  await idle();
  assert.equal((await request('/api/transactions','POST',invoice)).id,prior.id);
+ const receiptHeaders={'X-ARS-Request-Id':target,'X-ARS-Request-Hash':createHash('sha256').update(JSON.stringify(invoice)).digest('hex')};
+ const receipt=()=>request('/api/transactions/checkout-outcome','GET',undefined,200,receiptHeaders);
+ assert.deepEqual(await receipt(),{state:'saved',id:prior.id,invoiceNumber:prior.invoiceNumber});
+ receiptHeaders['X-ARS-Request-Hash']='0'.repeat(64);
+ assert.deepEqual(await receipt(),{state:'unconfirmed'});
+ fs.writeFileSync(stallFile,'delay one real foreground lock reply',{flag:'wx'});
  const next=await request('/api/transactions','POST',{...invoice,requestId:randomUUID()});
+ assert.equal(fs.existsSync(stallFile),false,'foreground pause must run');
+ await idle();
  assert.notEqual(next.id,prior.id);
  async function balances(){
   const reader=createClient();

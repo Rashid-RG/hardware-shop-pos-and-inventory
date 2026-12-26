@@ -159,6 +159,7 @@ export const desktopReadOnlyRoutes=Object.freeze([
  "/products/:id/packaging-draft",
  "/products/:id/packaging-eligibility",
  "/products/:id/packaging-history",
+ "/transactions/checkout-outcome",
  "/transactions/:id/print-logs",
  "/transactions/:id/pdf",
  "/invoice-print-audit",

@@ -66,6 +66,7 @@ on:
   push:
     branches:
       - codex/ars-background-wake-ownership-test
+      - codex/ars-116-sleep-resume-test
       - codex/dell-110-consent-fix-test
       - codex/windows-v1.0.10-recovery-reliability
       - codex/windows-v1.0.11-reliability
@@ -793,7 +794,7 @@ jobs:
           retention-days: 14
 
   windows:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test' || github.ref == 'refs/heads/codex/ars-116-sleep-resume-test')
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -804,8 +805,9 @@ jobs:
         with:
           node-version: '24'
       - name: Exercise writer checks and scheduler in temporary folders
-        run: node --test tests/desktop-connection-presentation.test.mjs tests/wake-background.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/writer-observation.test.mjs tests/wake-scheduler.test.mjs tests/desktop-idle-rearm.test.mjs tests/operational-background-guard.test.mjs tests/server-writer-lease-loss.test.mjs
+        run: node --test tests/desktop-wake-116.test.mjs tests/desktop-connection-presentation.test.mjs tests/wake-background.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/writer-observation.test.mjs tests/wake-scheduler.test.mjs tests/desktop-idle-rearm.test.mjs tests/operational-background-guard.test.mjs tests/server-writer-lease-loss.test.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test tests/ars-write-and-entry-autosave.test.mjs
       - name: Check recovery routing in Windows PowerShell 5.1
         shell: powershell
         run: ./tests/credit-review-routing.ps1
@@ -881,7 +883,7 @@ jobs:
             & "$bin\pg_ctl.exe" -D $data -m fast -w stop
           }
   native-recovery:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test' || github.ref == 'refs/heads/codex/ars-116-sleep-resume-test')
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -903,7 +905,7 @@ jobs:
           ./scripts/test-windows-native-startup-ci.ps1 -Project (Get-Location).Path -PostgresBin (Join-Path $bin.FullName 'bin')
 
   offline-preparation:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/dell-110-consent-fix-test'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-116-sleep-resume-test')
     needs: [windows, native-recovery, package-windows-exe, package-mint-deb]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -929,7 +931,7 @@ jobs:
           openssl pkey -in "$tmp/fixture.pem" -pubout -out "$tmp/fixture.pub"
           native=native/windows-native-components.zip
           hash=$(awk 'NR==1 {print $1}' "$native.sha256" | tr -d '\r' | tr A-F a-f)
-          python3 scripts/prepare-update-feed.py --windows-only --version 1.1.1 --commit "$GITHUB_SHA" \
+          python3 scripts/prepare-update-feed.py --windows-only --version "$(node -p "require('./package.json').version")" --commit "$GITHUB_SHA" \
             --windows-native-archive "$native" --windows-native-sha256 "$hash" --windows-rclone-archive "$tmp/rclone.zip" \
             --private-key "$tmp/fixture.pem" --public-key "$tmp/fixture.pub" --output "$tmp/rehearsal"
           cd "$tmp/rehearsal/windows"
@@ -943,6 +945,6 @@ jobs:
           cat manifest.json
       - uses: actions/upload-artifact@v4
         with:
-          name: ARS-Dell-TEST-1.1.1-unsigned
+          name: ARS-Windows-TEST-${{ github.sha }}-unsigned
           path: unsigned/
           retention-days: 14

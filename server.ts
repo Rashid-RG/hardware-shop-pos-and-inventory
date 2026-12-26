@@ -441,6 +441,7 @@ let pendingMutationRequests=0;
 let backgroundMutationActive=false;
 // A receipt for one completed scheduler cycle. Never a recovery credential.
 let settledBackgroundEpoch:bigint|undefined;
+const requestScope=new AsyncLocalStorage<{open:boolean;wakeRead:boolean}>();
 const stageScope=new AsyncLocalStorage<{cycle:ReturnType<typeof createBackgroundCompletion>;name:string;open:boolean;wakeRead:boolean}>();
 let backgroundCompletion:ReturnType<typeof createBackgroundCompletion>|undefined;
 // A completed operation must not disappear from an in-flight timeout check.
@@ -1062,7 +1063,7 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
       }
       flagWriterLeaseLoss(client,error,'heartbeat');return false;
     }
-    finally{if(singleWriterLease===client&&!keepPaused)writerHeartbeatRetrying=false;}
+    finally{if(singleWriterLease===client&&!keepPaused&&!writerRecheckPending)writerHeartbeatRetrying=false;}
   });
 };
 const stopWriterLeaseWatchdog=()=>{
@@ -1244,7 +1245,13 @@ const assertWriterBeforeCommit = async () => {
     databaseWriteHealthy&&!interruptedWriteRequiresReview&&!startupGateHeld&&!shutdownRequested&&
     !manualBackupRunning&&pendingMutationRequests===0;
   const readOwnership=()=>lease.query<{ owned: boolean }>(ownershipProbe).catch(error=>{flagWriterLeaseLoss(lease,error,'commit');throw error;});
-  const backgroundRead=async()=>{
+  const request=requestScope.getStore();
+  const sameRequest=()=>!scope&&!!request?.open&&requestScope.getStore()===request&&
+    !!session&&session===desktopCheckpoint&&singleWriterLease===lease&&writerActivityEpoch===epoch&&
+    !backgroundMutationActive&&!manualBackupRunning&&pendingMutationRequests===1&&
+    databaseWriteHealthy&&!interruptedWriteRequiresReview&&!startupGateHeld&&!shutdownRequested;
+  const current=()=>scope?sameStage():sameRequest()&&session?.wakeEvidence().state==='active';
+  const guardedRead=async()=>{
     const start=Date.now(), alreadyStale=registeredDesktopNeedsWriterCheck();
     try{
       const first=await lease.query<{owned:boolean}>(ownershipProbe);
@@ -1256,20 +1263,30 @@ const assertWriterBeforeCommit = async () => {
          (!alreadyStale&&!desktopWriterCheckDue(start,Date.now())))throw error;
     }
     const wake=Date.now();
-    if(!scope||scope.wakeRead||wake<start||!sameStage()||!registeredDesktopNeedsWriterCheck())
-      throw Error('Wake background unverified');
-    scope.wakeRead=true;
-    // Keep new work out until the normal watchdog observes settlement.
+    const owner=scope??request;
+    if(!owner||owner.wakeRead||wake<start||!current()||!registeredDesktopNeedsWriterCheck())
+      throw Error('Wake ownership unverified');
+    owner.wakeRead=true;
     // Only the read-only lock query is repeated. No transaction is replayed.
-    void verifyWriterRead(lease,true);
-    if(!writerHeartbeatRetrying||!sameStage())throw Error('Wake background unverified');
+    if(scope)void verifyWriterRead(lease,true);
+    else{
+      // The current request cannot wait for its own response. Keep the
+      // gate closed until a later watchdog read brackets settled evidence.
+      const prior=writerRecheckPending;
+      if(!session||(prior&&(prior.client!==lease||prior.session!==session||prior.epoch!==epoch||
+         prior.cycle!==backgroundCompletion||prior.needsCycle||prior.digest||prior.lastCheck>wake)))
+        throw Error('Wake request changed');
+      writerHeartbeatRetrying=true;
+      writerRecheckPending??={client:lease,session,cycle:backgroundCompletion,epoch,needsCycle:false,lastCheck:wake,misses:0};
+    }
+    if(!writerHeartbeatRetrying||!current())throw Error('Wake ownership unverified');
     const fresh=await lease.query<{owned:boolean}>({...ownershipProbe,values:[...ownershipProbe.values]});
-    if(!sameStage()||!writerHeartbeatRetrying||desktopWriterCheckDue(wake,Date.now()))
+    if(!current()||!writerHeartbeatRetrying||desktopWriterCheckDue(wake,Date.now()))
       throw Error('Wake background unverified');
     return fresh;
   };
-  const result = sameStage()
-    ? await backgroundRead().catch(error=>{flagWriterLeaseLoss(lease,error,'commit');throw error;})
+  const result = sameStage()||sameRequest()
+    ? await guardedRead().catch(error=>{flagWriterLeaseLoss(lease,error,'commit');throw error;})
     : await readOwnership();
   if (result.rows.length !== 1 || result.rows[0]?.owned !== true || singleWriterLease !== lease || !databaseWriteHealthy || interruptedWriteRequiresReview) {
     databaseWriteHealthy = false;
@@ -3402,6 +3419,16 @@ app.use('/api', (req, res, next) => {
   });
 });
 
+// Only a still-open admitted desktop mutation may recheck its own lock.
+app.use('/api',(req,res,next)=>{
+  if(!desktopCheckpoint||!['POST','PUT','PATCH','DELETE'].includes(req.method)||driveWizardRequest(req.method,req.path))return next();
+  const request={open:true,wakeRead:false};
+  const close=()=>{request.open=false;};
+  res.once('close',close);
+  res.once('finish',close);
+  requestScope.run(request,next);
+});
+
 // --- API Implementation ---
 
 app.get('/api/health', (_req, res) => {
@@ -3555,6 +3582,8 @@ app.get('/api/ready', async (req, res) => {
     const restartAcknowledgement=operationalReady&&localProof?recoveryColdStart?.releasedAcknowledgement():undefined;
     const recoveryWriter=recoveryColdStart&&!operationalReady&&localProof?await observeRecoveryWriter(lease,{ownSession:true}):undefined;
     if(singleWriterLease!==lease||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)throw Error('Writer readiness unavailable.');
+    if(writerHeartbeatRetrying||writerRecheckPending||registeredDesktopNeedsWriterCheck())
+      return res.status(503).set('Cache-Control','no-store').json({ok:false,status:'checking',database:'connection-checking'});
     res.setHeader('Cache-Control','no-store');
     res.json({
       ok: true,
@@ -6939,6 +6968,25 @@ app.delete('/api/products/:id', requireRole(['Super Admin']), async (req, res) =
 });
 
 // POS Transaction Checkout Route
+// A lost HTTP response does not establish failure. Only the original
+// operator, shop and exact request can obtain a completed invoice number.
+app.get('/api/transactions/checkout-outcome',requireRole(['Super Admin','Store Manager','Cashier']),async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  const scope=chequeShopAccess(req);
+  if(!scope||!scope.recordedBy)return res.status(403).json({error:'Invoice shop access denied.'});
+  const id=req.get('X-ARS-Request-Id'),hash=req.get('X-ARS-Request-Hash');
+  if(!validChequeRequestId(id)||!hash||!/^[a-f0-9]{64}$/.test(hash))return res.status(400).json({error:'Invalid receipt reference.'});
+  try{
+    const result=await pool.query(`SELECT t.id,t.invoice_number FROM ars_invoice_requests r
+      JOIN sales_transactions t ON t.id=r.id AND t.shop_id=r.shop_id
+      WHERE r.id=$1 AND r.shop_id=$2 AND r.actor=$3 AND r.fingerprint=$4
+      AND t.status='Completed' AND t.refunded_at IS NULL`,['tx-'+id,scope.shopId,scope.recordedBy,hash]);
+    const row=result.rows[0];
+    if(result.rows.length!==1||!row.invoice_number)return res.json({state:'unconfirmed'});
+    return res.json({state:'saved',id:row.id,invoiceNumber:row.invoice_number});
+  }catch{return res.status(503).json({state:'unconfirmed'});}
+});
+
 app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cashier']), async (req, res) => {
   if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery is required.'});
   const { destinationAccountId, cartItems, customerId, customerName, customerPhone, customerAddress, cashierName, salesRepId, paymentMethod, paymentStatus, wholesaleMeta, discountAmount, cashReceived } = req.body;

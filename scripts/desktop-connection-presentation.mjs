@@ -17,6 +17,25 @@ export function desktopConnectionStatus(httpOk,body,previous='unknown'){
 // cannot change the screen back to Ready. The server controls admission.
 export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()=>{}}){
  let previous='unknown',pending=null,pendingSince=0,disposed=false,lastTick=now(),nextPoll=lastTick;
+ let suspendedAt=null,confirmWake=false;
+ function invalidate(){
+  pending?.abort();
+  pending=null;
+  confirmWake=true;
+  if(['ready','unknown','unavailable'].includes(previous))publish(false,{database:'connection-checking'});
+  else onPause();
+ }
+ function suspend(){
+  if(disposed)return;
+  suspendedAt=now();
+  invalidate();
+ }
+ function resume(){
+  if(disposed)return;
+  suspendedAt=null;
+  invalidate();
+  return poll(true,true);
+ }
  const publish=(ok,body)=>{
   previous=desktopConnectionStatus(ok,body,previous);
   // React may batch a fast check and its successful reply into one render.
@@ -28,6 +47,12 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
  async function poll(force,canRefresh){
   if(disposed)return;
   const time=now(),resumed=gap(lastTick,time);
+  // A missing Windows resume notification must not strand the window.
+  if(suspendedAt!==null){
+   if(!gap(suspendedAt,time))return;
+   suspendedAt=null;
+   force=true;
+  }
   lastTick=time;
   // A suspended fetch or response body may never settle, even while
   // timers keep running. Supersede it and ignore any late completion.
@@ -73,8 +98,14 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
    nextPoll=finished+2000;
    return;
   }
+  // The first request may have joined a pre-suspend server probe.
+  // Require a new, sequential observation before reenabling the UI.
+  if(confirmWake&&desktopConnectionStatus(ok,body,previous)==='ready'){
+   confirmWake=false;
+   return poll(true,false);
+  }
   publish(ok,body);
   nextPoll=finished+(['checking','unavailable','recovery-checking'].includes(previous)?2000:previous==='ready'?15000:5000);
  }
- return {tick:(force=false)=>poll(force,true),dispose(){disposed=true;pending?.abort();pending=null;}};
+ return {suspend,resume,tick:(force=false)=>poll(force,true),dispose(){disposed=true;pending?.abort();pending=null;}};
 }

@@ -308,6 +308,28 @@ internal sealed class ArsWindow : Form {
         if (windowsSessionEnding) FinishGracefulShutdown();
         else ConfirmWorkThenShutdown();
     }
+    // WM_POWERBROADCAST is a hint to pause the UI. Never wait for WebView
+    // or the database in a Windows power notification.
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0218) {
+            long code = m.WParam.ToInt64();
+            if (code == 4 || code == 7 || code == 18) NotifyPowerChange(code == 4);
+        }
+        base.WndProc(ref m);
+    }
+    private async void NotifyPowerChange(bool suspend) {
+        try {
+            if (popup || closing || windowsSessionEnding || boundServerExited || IsDisposed || view == null) return;
+            var core = view.CoreWebView2;
+            if (core == null || !Allowed(core.Source, false)) return;
+            await core.ExecuteScriptAsync(suspend
+                ? "window.dispatchEvent(new Event('ars-system-suspend'))"
+                : "window.dispatchEvent(new Event('ars-system-resume'))");
+        } catch (Exception) {
+            // The independent timer and server checks still run if WebView is unavailable.
+        }
+    }
+
     private async Task<string> ReadCloseReply(string script) {
         var core=view.CoreWebView2;
         if(core==null||!Allowed(core.Source,false))return "unavailable";

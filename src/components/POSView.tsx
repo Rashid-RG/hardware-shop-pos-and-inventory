@@ -1,3 +1,4 @@
+import {lookupCheckoutReceipt} from '../utils/checkoutOutcome.mjs';
 import {useEpsonPaper} from './useEpsonPaper';
 import {ResumeContext} from './WorkspaceResume';
 import {canResumeInvoice} from '../utils/workspaceResume.mjs';
@@ -1558,6 +1559,36 @@ export default function POSView({
     }
   };
 
+  const [outcome,setOutcome]=useState<{key:string;body:string;source:typeof authFetch;number:string|null}|null>(null);
+  useEffect(()=>{
+    setOutcome(null);
+    if(!checkoutUncertain||isSubmitting||billingPaused||!pendingCheckoutBody||!draftKey)return;
+    setIsReviewOpen(false);
+    const controller=new AbortController();
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]);
+    void lookupCheckoutReceipt(pendingCheckoutBody,authFetch,signal).then(number=>{
+      if(!controller.signal.aborted)setOutcome({key:draftKey,body:pendingCheckoutBody,source:authFetch,number});
+    });
+    return ()=>controller.abort();
+  },[checkoutUncertain,isSubmitting,billingPaused,pendingCheckoutBody,draftKey,authFetch]);
+  const exactOutcome=outcome&&outcome.key===draftKey&&outcome.body===pendingCheckoutBody&&outcome.source===authFetch?outcome:null;
+  const finishConfirmedInvoice=()=>{
+    if(billingPaused||!exactOutcome?.number||checkoutLock.current||isSubmitting)return;
+    try{sessionStorage.removeItem(draftKey);}catch{notify.warning('Unable to clear the local copy. Do not repeat this invoice.');return;}
+        setPendingCheckoutBody(null);setCheckoutUncertain(false);setCart([]);
+        setSelectedCustomer({id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
+        setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
+        setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setInvoiceAccountId('');
+        setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();
+        setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''});
+        setEditingDescriptionKey(null);setDescriptionDraft('');setSavedAttached(false);
+        // A retry may have committed earlier and a newer saved copy may exist.
+        // Read current storage instead of assuming all drafts were consumed.
+        void refreshSavedInvoice();
+    setPendingPrint(true);
+    void Promise.resolve(onRefreshDb()).catch(()=>notify.warning('Invoice saved. Refresh stock before the next sale.'));
+  };
+
   // Process core checkout
   const handleCheckout = async (printAfterSave=true) => {
     if(billingPaused)return;
@@ -2054,11 +2085,14 @@ export default function POSView({
           )}
         </div>
           {checkoutUncertain && !isSubmitting && <div role="alert" className="mb-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
-            Previous checkout outcome is uncertain. Retry the original protected request, or reconcile it in Sales Reports.
+            {exactOutcome?.number?<div>Invoice <strong>{exactOutcome.number}</strong> was saved. Do not enter it again. Check Sales Reports for a copy.
+              <button type="button" disabled={billingPaused} className="ml-2 underline font-semibold" onClick={finishConfirmedInvoice}>Continue to next invoice</button>
+            </div>:pendingCheckoutBody&&!exactOutcome?<span>{billingPaused?'Waiting for the connection. Your invoice is protected.':'Checking whether this invoice was saved…'}</span>:<>
+            Previous checkout outcome is uncertain. Check Sales Reports before retrying the original protected request.
             <div className="mt-1 flex flex-wrap gap-2">
               {pendingCheckoutBody?<button disabled={billingPaused} type="button" className="underline font-semibold" onClick={()=>void submitCheckout(pendingCheckoutBody)}>Retry exact invoice</button>:<button type="button" className="underline font-semibold" onClick={async() => { if (await confirmation.ask({title:'Resume unpaid draft',message:'Confirm you checked Sales Reports and this invoice was NOT saved.',confirmLabel:'Resume draft'})) setCheckoutUncertain(false); }}>Invoice not saved — resume</button>}
               <button type="button" className="underline font-semibold" onClick={async() => { if (await confirmation.ask({title:'Discard reconciled draft',message:'Confirm the sale was already saved before discarding this draft. No new sale is posted.',confirmLabel:'Discard draft',destructive:true})) { setPendingCheckoutBody(null); setCart([]); setCheckoutUncertain(false); } }}>Already saved — discard draft</button>
-            </div>
+            </div></>}
           </div>}
           <div className="bill-draft shrink-0 mb-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">

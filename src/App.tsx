@@ -114,11 +114,15 @@ export default function App() {
     });
     const check=(force=false)=>{if(document.visibilityState!=='hidden')void monitor.tick(force);};
     const wake=()=>check(true);
+    const suspend=()=>monitor.suspend();
+    const resume=()=>{void monitor.resume();};
+    window.addEventListener('ars-system-suspend',suspend);
+    window.addEventListener('ars-system-resume',resume);
     wake();
     const timer=window.setInterval(()=>check(),2000);
     window.addEventListener('focus',wake);
     document.addEventListener('visibilitychange',wake);
-    return ()=>{monitor.dispose();window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
+    return ()=>{monitor.dispose();window.removeEventListener('ars-system-suspend',suspend);window.removeEventListener('ars-system-resume',resume);window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
   },[sessionToken]);
   // Keep a manual close from racing an idle writer recheck. An operating
   // system shutdown still uses the existing native shutdown and evidence path.

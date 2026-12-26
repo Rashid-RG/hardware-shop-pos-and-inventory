@@ -58,7 +58,7 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
   }
  }
  const blocked=previous||['failed-stage','retained-intent','ownership-denied'].includes(order);
- const ctx={stageScope:new AsyncLocalStorage(),...hb,confirmRegisteredIdleWriterHeartbeat:(p,o)=>hb.confirmRegisteredIdleWriterHeartbeat(p,{...o,now:()=>t}),Error,console:{...console,error(...args){if(order!=='failed-stage')throw Error(String(args[0]));}},Date:{now:()=>t},desktopWriterCheckDue:(a,b=t)=>hb.desktopWriterCheckDue(a,b),singleFlightWriterRead:hb.createWriterReadSingleFlight(),setTimeout,manualBackupRunning:false,pendingMutationRequests:0,startupGateHeld:false,shutdownRequested:false,writerHeartbeatRetrying:false,lastWriterVerificationAt:t,writerActivityEpoch:1n,backgroundMutationActive:true,databaseWriteHealthy:true,interruptedWriteRequiresReview:false,SINGLE_WRITER_LOCK_CLASS:1642958133,SINGLE_WRITER_LOCK_ID:1,
+ const ctx={requestScope:new AsyncLocalStorage(),stageScope:new AsyncLocalStorage(),...hb,confirmRegisteredIdleWriterHeartbeat:(p,o)=>hb.confirmRegisteredIdleWriterHeartbeat(p,{...o,now:()=>t}),Error,console:{...console,error(...args){if(order!=='failed-stage')throw Error(String(args[0]));}},Date:{now:()=>t},desktopWriterCheckDue:(a,b=t)=>hb.desktopWriterCheckDue(a,b),singleFlightWriterRead:hb.createWriterReadSingleFlight(),setTimeout,manualBackupRunning:false,pendingMutationRequests:0,startupGateHeld:false,shutdownRequested:false,writerHeartbeatRetrying:false,lastWriterVerificationAt:t,writerActivityEpoch:1n,backgroundMutationActive:true,databaseWriteHealthy:true,interruptedWriteRequiresReview:false,SINGLE_WRITER_LOCK_CLASS:1642958133,SINGLE_WRITER_LOCK_ID:1,
  singleWriterLease:{async query(sql,args){
    reads++;
    if(order==='suspended-fence'){
@@ -310,7 +310,7 @@ for(const mode of ['foreground','pending','backup','normal-timeout','transport',
   let t=60000,reads=0,losses=0;
   const cycle=hb.createBackgroundCompletion(3n);
   const ctx={Error,Date:{now:()=>t},desktopWriterCheckDue:hb.desktopWriterCheckDue,
-   stageScope:new AsyncLocalStorage(),desktopCheckpoint:{},writerActivityEpoch:3n,
+   requestScope:new AsyncLocalStorage(),stageScope:new AsyncLocalStorage(),desktopCheckpoint:{},writerActivityEpoch:3n,
    databaseWriteHealthy:true,interruptedWriteRequiresReview:false,backgroundMutationActive:true,
    pendingMutationRequests:mode==='pending'?1:0,manualBackupRunning:mode==='backup',
    shutdownRequested:false,startupGateHeld:false,managedDesktopCheckpoint:false,
