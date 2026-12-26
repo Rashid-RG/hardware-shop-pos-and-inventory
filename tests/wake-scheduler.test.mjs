@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {createDesktopSessionCheckpoint,checkpointName} from '../scripts/windows-desktop-session-checkpoint.mjs';
 import {runOperationalStages} from '../scripts/operational-background-guard.mjs';
 import * as hb from '../scripts/writer-heartbeat-recheck.mjs';
@@ -9,7 +10,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 const candidate=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
-for(const order of ['scheduled-local','scheduled-cloud','late-precheck','slow-completion','timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied',...(process.env.ARS_WAKE_ISOLATED_PG==='1'?['previous-slow','baseline-stall','event-loop-stall']:[])]){
+for(const order of ['suspended-fence','scheduled-local','scheduled-cloud','late-precheck','slow-completion','timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied',...(process.env.ARS_WAKE_ISOLATED_PG==='1'?['previous-slow','baseline-stall','event-loop-stall']:[])]){
 test('scheduler checks durable settlement and ownership for '+order,async testContext=>{
  const baseline=order==='baseline-stall';
  const previous=order==='previous-slow';
@@ -49,9 +50,15 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
   }
  }
  const blocked=previous||['failed-stage','retained-intent','ownership-denied'].includes(order);
- const ctx={...hb,confirmRegisteredIdleWriterHeartbeat:(p,o)=>hb.confirmRegisteredIdleWriterHeartbeat(p,{...o,now:()=>t}),Error,console:{...console,error(...args){if(order!=='failed-stage')throw Error(String(args[0]));}},Date:{now:()=>t},desktopWriterCheckDue:(a,b=t)=>hb.desktopWriterCheckDue(a,b),singleFlightWriterRead:hb.createWriterReadSingleFlight(),setTimeout,manualBackupRunning:false,pendingMutationRequests:0,startupGateHeld:false,shutdownRequested:false,writerHeartbeatRetrying:false,lastWriterVerificationAt:t,writerActivityEpoch:1n,backgroundMutationActive:true,databaseWriteHealthy:true,interruptedWriteRequiresReview:false,SINGLE_WRITER_LOCK_CLASS:1642958133,SINGLE_WRITER_LOCK_ID:1,
+ const ctx={stageScope:new AsyncLocalStorage(),...hb,confirmRegisteredIdleWriterHeartbeat:(p,o)=>hb.confirmRegisteredIdleWriterHeartbeat(p,{...o,now:()=>t}),Error,console:{...console,error(...args){if(order!=='failed-stage')throw Error(String(args[0]));}},Date:{now:()=>t},desktopWriterCheckDue:(a,b=t)=>hb.desktopWriterCheckDue(a,b),singleFlightWriterRead:hb.createWriterReadSingleFlight(),setTimeout,manualBackupRunning:false,pendingMutationRequests:0,startupGateHeld:false,shutdownRequested:false,writerHeartbeatRetrying:false,lastWriterVerificationAt:t,writerActivityEpoch:1n,backgroundMutationActive:true,databaseWriteHealthy:true,interruptedWriteRequiresReview:false,SINGLE_WRITER_LOCK_CLASS:1642958133,SINGLE_WRITER_LOCK_ID:1,
  singleWriterLease:{async query(sql,args){
    reads++;
+   if(order==='suspended-fence'){
+    if(reads===1){t+=60000;throw Error('Query read timeout');}
+    assert.equal(ctx.writerHeartbeatRetrying,true);
+    assert.equal(ctx.backgroundMutationActive,reads===2);
+    return {rows:[{owned:true}]};
+   }
    if(order==='late-precheck'){
     assert.equal(ctx.writerHeartbeatRetrying,true);
     assert.equal(ctx.backgroundMutationActive,reads===1);
@@ -118,10 +125,33 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
    backupChangeObservationAllowed:()=>true,installedCloudRun:hold});
   vm.runInNewContext(stripTypeScriptTypes(wrapper),ctx);
  }
+ let commits=0;
+ if(order==='suspended-fence'){
+  ctx.managedDesktopCheckpoint=false;
+  ctx.writerCommitReadDeadlineMs=()=>5000;
+  ctx.runOutstandingSchedules=async()=>{
+   await Promise.resolve();
+   const probe=vm.runInNewContext(stripTypeScriptTypes(code.slice(code.indexOf('const assertWriterBeforeCommit ='),code.indexOf('const acquireTransactionFence =')))+'\nassertWriterBeforeCommit',ctx);
+   await probe();
+   assert.equal(ctx.writerHeartbeatRetrying,true);
+   commits++;
+  };
+ }
  const report=code.slice(code.indexOf('const observedBackgroundStage='),code.indexOf('const outstandingReportTimer='));
  const work=vm.runInNewContext(stripTypeScriptTypes(report)+'\nreportTick();reportWork',ctx);
  if(!work||!ctx.backgroundMutationActive)throw Error('background cycle missing');
  const verify=vm.runInNewContext(stripTypeScriptTypes(code.slice(code.indexOf('const registeredDesktopNeedsWriterCheck='),code.indexOf('const stopWriterLeaseWatchdog=')))+'\nverifyWriterRead',ctx);
+ if(order==='suspended-fence'){
+  await work;
+  await ctx.singleFlightWriterRead.waitForPending(ctx.singleWriterLease);
+  assert.equal(commits,1);
+  assert.equal(reads,3);
+  assert.equal(ctx.writerHeartbeatRetrying,false);
+  assert.equal(ctx.databaseWriteHealthy,true);
+  assert.equal(ctx.lastWriterVerificationAt,t);
+  assert.equal(JSON.parse(fs.readFileSync(file)).phase,'idle');
+  return;
+ }
  if(scheduled){
   for(let n=0;n<100&&!release;n++)await new Promise(resolve=>setTimeout(resolve,10));
   assert.equal(typeof release,'function');
@@ -230,5 +260,50 @@ for(const outcome of ['clean','failed-background','failed-request','failed-datab
   assert.equal(ctx.interruptedWriteRequiresReview,!ok);
   assert.equal(cp.finishShutdown(ctx.databaseWriteHealthy),ok);
   if(ok)assert.equal(JSON.parse(fs.readFileSync(file)).phase,'drained');
+ });
+}
+
+// Drive the real pre-commit function, without executing any business SQL.
+for(const mode of ['foreground','pending','backup','normal-timeout','transport','denial','clock-reversal','changed-session','changed-cycle','shutdown','second-timeout','second-denial','stale-second','stale-first','already-checking']){
+ test('background pre-commit ownership guard: '+mode,async()=>{
+  let t=60000,reads=0,losses=0;
+  const cycle=hb.createBackgroundCompletion(3n);
+  const ctx={Error,Date:{now:()=>t},desktopWriterCheckDue:hb.desktopWriterCheckDue,
+   stageScope:new AsyncLocalStorage(),desktopCheckpoint:{},writerActivityEpoch:3n,
+   databaseWriteHealthy:true,interruptedWriteRequiresReview:false,backgroundMutationActive:true,
+   pendingMutationRequests:mode==='pending'?1:0,manualBackupRunning:mode==='backup',
+   shutdownRequested:false,startupGateHeld:false,managedDesktopCheckpoint:false,
+   backgroundCompletion:cycle,writerHeartbeatRetrying:mode==='already-checking',
+   SINGLE_WRITER_LOCK_CLASS:1,SINGLE_WRITER_LOCK_ID:2,writerCommitReadDeadlineMs:()=>5000,
+   registeredDesktopNeedsWriterCheck:()=>t-60000>8000,
+   verifyWriterRead(lease,pause){assert.equal(lease,ctx.singleWriterLease);ctx.writerHeartbeatRetrying=pause;},
+   flagWriterLeaseLoss(){losses++;ctx.databaseWriteHealthy=false;},invalidateDesktopCheckpoint(){},
+   recordWriterLoss(){losses++;},runtimePaths:{root:'unused'},retainManagedWriterFailure(){},
+   singleWriterLease:{async query(q){
+    assert.match(q.text,/^SELECT EXISTS .*pg_locks.*pg_backend_pid/);
+    assert.equal(q.query_timeout,5000);
+    reads++;
+    if(reads===1){
+     t+=mode==='normal-timeout'?5000:mode==='clock-reversal'?-5000:30000;
+     if(mode==='transport')throw Object.assign(Error('Query read timeout'),{code:'ECONNRESET'});
+     if(mode==='denial'||mode==='stale-first')return {rows:[{owned:mode==='stale-first'}]};
+     if(mode==='changed-session')ctx.desktopCheckpoint={};
+     throw Error('Query read timeout');
+    }
+    assert.equal(ctx.writerHeartbeatRetrying,true);
+    if(mode==='second-timeout')throw Error('Query read timeout');
+    if(mode==='changed-cycle')ctx.backgroundCompletion=hb.createBackgroundCompletion(3n);
+    if(mode==='shutdown')ctx.shutdownRequested=true;
+    if(mode==='stale-second')t+=30000;
+    return {rows:[{owned:mode!=='second-denial'}]};
+   }}};
+  const probe=vm.runInNewContext(stripTypeScriptTypes(candidate.slice(candidate.indexOf('const assertWriterBeforeCommit ='),candidate.indexOf('const acquireTransactionFence =')))+'\nassertWriterBeforeCommit',ctx);
+  const run=()=>mode==='foreground'?probe():ctx.stageScope.run({cycle,open:true,wakeRead:false},probe);
+  if(['stale-first','already-checking'].includes(mode)){
+   await run();assert.equal(losses,0);assert.equal(ctx.writerHeartbeatRetrying,true);
+  }else{
+   await assert.rejects(run);assert.equal(losses,1);assert.equal(ctx.databaseWriteHealthy,false);
+  }
+  assert.equal(reads,['changed-cycle','shutdown','second-timeout','second-denial','stale-second','stale-first','already-checking'].includes(mode)?2:1);
  });
 }

@@ -1,4 +1,5 @@
 // Load the permanent configuration before any dependency snapshots process.env.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { runtimePaths } from './backend/runtimeConfiguration';
 import {businessActivation,windowsPilotActivation} from './backend/businessActivation.mjs';
 import {businessDatabaseName,verifyBusinessDatabase} from './backend/businessDatabase';
@@ -440,6 +441,7 @@ let pendingMutationRequests=0;
 let backgroundMutationActive=false;
 // A receipt for one completed scheduler cycle. Never a recovery credential.
 let settledBackgroundEpoch:bigint|undefined;
+const stageScope=new AsyncLocalStorage<{cycle:ReturnType<typeof createBackgroundCompletion>;name:string;open:boolean;wakeRead:boolean}>();
 let backgroundCompletion:ReturnType<typeof createBackgroundCompletion>|undefined;
 // A completed operation must not disappear from an in-flight timeout check.
 let writerActivityEpoch=0n;
@@ -479,6 +481,7 @@ const retainManagedWriterFailure=(error:unknown,origin:'transport'|'heartbeat'|'
         classification:classifyWriterFailure(error),recordedAt:new Date().toISOString(),
         startupGateHeld,shutdownRequested,backgroundMutationActive,manualBackupRunning,
         pendingMutation:pendingMutationRequests>0,heartbeatRetrying:writerHeartbeatRetrying,
+        backgroundStage:stageScope.getStore()?.open?stageScope.getStore()?.name:null,
         startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false};
       const target=path.join(loc.control,'session-diagnostic-'+pipe.slice(8)+'-writer-observation.json');
       const data=Buffer.from(JSON.stringify(report)+'\n');
@@ -1232,7 +1235,42 @@ const assertWriterBeforeCommit = async () => {
     values:[SINGLE_WRITER_LOCK_CLASS, SINGLE_WRITER_LOCK_ID],
     query_timeout:writerCommitReadDeadlineMs(managedDesktopCheckpoint&&startupGateHeld)
   };
-  const result = await lease.query<{ owned: boolean }>(ownershipProbe).catch(error=>{flagWriterLeaseLoss(lease,error,'commit');throw error;});
+  // The scheduler can be suspended inside this SELECT while the wake
+  // watchdog waits for its stage. Never await the watchdog from that stage.
+  const scope=stageScope.getStore(), session=desktopCheckpoint, epoch=writerActivityEpoch;
+  const sameStage=()=>!!scope?.open&&!!session&&session===desktopCheckpoint&&
+    backgroundMutationActive&&backgroundCompletion===scope.cycle&&scope.cycle.epoch===epoch&&
+    writerActivityEpoch===epoch&&stageScope.getStore()===scope&&singleWriterLease===lease&&
+    databaseWriteHealthy&&!interruptedWriteRequiresReview&&!startupGateHeld&&!shutdownRequested&&
+    !manualBackupRunning&&pendingMutationRequests===0;
+  const readOwnership=()=>lease.query<{ owned: boolean }>(ownershipProbe).catch(error=>{flagWriterLeaseLoss(lease,error,'commit');throw error;});
+  const backgroundRead=async()=>{
+    const start=Date.now(), alreadyStale=registeredDesktopNeedsWriterCheck();
+    try{
+      const first=await lease.query<{owned:boolean}>(ownershipProbe);
+      // Denial or a malformed answer must reach the normal rejection path.
+      if(first.rows.length!==1||first.rows[0]?.owned!==true)return first;
+      if(!desktopWriterCheckDue(start,Date.now()))return first;
+    }catch(error){
+      if(!(error instanceof Error)||error.message!=='Query read timeout'||'code' in error||
+         (!alreadyStale&&!desktopWriterCheckDue(start,Date.now())))throw error;
+    }
+    const wake=Date.now();
+    if(!scope||scope.wakeRead||wake<start||!sameStage()||!registeredDesktopNeedsWriterCheck())
+      throw Error('Wake background unverified');
+    scope.wakeRead=true;
+    // Keep new work out until the normal watchdog observes settlement.
+    // Only the read-only lock query is repeated. No transaction is replayed.
+    void verifyWriterRead(lease,true);
+    if(!writerHeartbeatRetrying||!sameStage())throw Error('Wake background unverified');
+    const fresh=await lease.query<{owned:boolean}>({...ownershipProbe,values:[...ownershipProbe.values]});
+    if(!sameStage()||!writerHeartbeatRetrying||desktopWriterCheckDue(wake,Date.now()))
+      throw Error('Wake background unverified');
+    return fresh;
+  };
+  const result = sameStage()
+    ? await backgroundRead().catch(error=>{flagWriterLeaseLoss(lease,error,'commit');throw error;})
+    : await readOwnership();
   if (result.rows.length !== 1 || result.rows[0]?.owned !== true || singleWriterLease !== lease || !databaseWriteHealthy || interruptedWriteRequiresReview) {
     databaseWriteHealthy = false;
     interruptedWriteRequiresReview = true;
@@ -11393,9 +11431,10 @@ async function startServer() {
   };
   const observedBackgroundStage=(name:string,work:()=>Promise<unknown>)=>async()=>{
     desktopCheckpoint?.setBackgroundStage(name);
-    try{return await work();}
+    const scope=backgroundCompletion?{cycle:backgroundCompletion,name,open:true,wakeRead:false}:undefined;
+    try{return await (scope?stageScope.run(scope,work):work());}
     catch(error){desktopCheckpoint?.recordDiagnostic('background-stage-failed');throw error;}
-    finally{desktopCheckpoint?.setBackgroundStage(null);}
+    finally{if(scope)scope.open=false;desktopCheckpoint?.setBackgroundStage(null);}
   };
   let reportWork:Promise<void>|null=null;
   let deferredReport=false;
