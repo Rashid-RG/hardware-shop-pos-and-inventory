@@ -1,6 +1,6 @@
 // Dell TEST. The verification-only kit does not ship this builder.
 'use strict';
-const fs=require('node:fs'),{join,basename}=require('node:path');
+const fs=require('node:fs'),{join,dirname,basename}=require('node:path');
 const checks=require('./Verify113.cjs');
 const {plain,checkFiles,ps,names,version,fingerprint,need,manifest,checkPrepared,inspect,observe,equal,setStep,failure}=checks;
 async function build(project,parent,assets,recheck){
