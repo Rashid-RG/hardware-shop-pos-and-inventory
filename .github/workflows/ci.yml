@@ -160,8 +160,10 @@ jobs:
           ./scripts/test-windows-recovery-bootstrap-transaction.ps1
           node --test tests/windows-detached-signature.test.mjs tests/recovery-bootstrap-transition.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Recovery bootstrap regression failed.' }
-      - name: Check Windows download worker failure, cancellation and signature handling
-        run: node --test tests/windows-download-worker.test.mjs
+      - name: Check Windows download worker with the runner's temporary directory
+        run: |
+          node -e "const tmp=require('node:os').tmpdir(); console.log('Temporary path uses an alias',require('node:fs').realpathSync.native(tmp).toLowerCase()!==tmp.toLowerCase())"
+          node --test tests/windows-download-worker.test.mjs
       - name: Exercise signed Windows preparation over loopback HTTPS with isolated npm
         # Match the installed Windows PowerShell 5.1 host, rather than inheriting
         # PowerShell 7 module discovery paths in the child process.
