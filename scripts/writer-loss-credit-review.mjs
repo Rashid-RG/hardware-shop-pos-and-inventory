@@ -1,3 +1,4 @@
+import {setupProfile} from './writer-loss-setup-review.mjs';
 // Bounded evidence for an unposted, single credit sale. This is never idle
 // evidence, a restore receipt, independent attestation or authority to start.
 const profile=Object.freeze({
@@ -9,6 +10,7 @@ export function creditProfile(s){
  return !!s && Object.keys(s).length===8 && Object.keys(profile).every(k=>s[k]===profile[k]);
 }
 export function reviewSectionMatches(saved,fresh,k){
+ if(setupProfile(saved)||setupProfile(fresh))return setupProfile(saved)&&setupProfile(fresh)&&Object.hasOwn(profile,k);
  return (creditProfile(saved)&&creditProfile(fresh)&&Object.hasOwn(profile,k)) ||
   (['selected-checks-match','estimate-review'].includes(saved?.[k])&&saved[k]===fresh?.[k]);
 }

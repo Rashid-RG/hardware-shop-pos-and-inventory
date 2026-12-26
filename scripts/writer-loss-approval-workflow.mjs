@@ -1,3 +1,4 @@
+import {setupProfile} from './writer-loss-setup-review.mjs';
 import {creditProfile,reviewSectionMatches} from './writer-loss-credit-review.mjs';
 // GUI review bridge. No live clearance or application startup.
 import {verifyRestartReadiness} from './verify-installed-release-readiness.mjs';
@@ -89,11 +90,12 @@ export async function diagnoseApproval(root,expected,includeProgress=false){
     before.incidentDigest!==report.reviewIncident||after.incidentDigest!==before.incidentDigest)throw Error('Incident changed during review.');
  const step=retainedReviewHint({receipt,request,evidence,report,decision,closureEnabled:writerLossClosureEnabled});
  // Live closure and protected review are separate permissions. Expose
- // only the latter on Windows for a fully verified, matching credit profile.
+ // only the latter on Windows for a fully verified, matching review profile.
  const observationOnly=process.platform==='win32'&&step==='closure-disabled'&&
-  decision.state==='approval-preflight-matched'&&creditProfile(evidence.sections)&&
-  creditProfile(report.reconciliation.sections)&&!operatorFindingsBlocked(report);
- const progress=legacyCreditComparison(step,evidence,report)?'legacy-credit-comparison':observationOnly?'credit-observation-only':step==='checks-open'&&operatorFindingsBlocked(report)?'operator-review':step;
+  decision.state==='approval-preflight-matched'&&!operatorFindingsBlocked(report);
+ const setupOnly=observationOnly&&setupProfile(evidence.sections)&&setupProfile(report.reconciliation.sections);
+ const creditOnly=observationOnly&&creditProfile(evidence.sections)&&creditProfile(report.reconciliation.sections);
+ const progress=legacyCreditComparison(step,evidence,report)?'legacy-credit-comparison':setupOnly?'setup-observation-only':creditOnly?'credit-observation-only':step==='checks-open'&&operatorFindingsBlocked(report)?'operator-review':step;
  const scope=findingFollowupScope(report,evidence);
  const followup=scope?{...scope,status:await findingFollowupStatus(root,scope)}:undefined;
  if(followup?.status==='recorded'){

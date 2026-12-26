@@ -6,7 +6,7 @@ $file=Join-Path $PSScriptRoot '..\scripts\show-windows-recovery-center.ps1'
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
 if ($errors.Count) {throw ($errors -join ' ')}
-foreach ($name in @('Get-ArsRestartMessage','Get-ArsFollowupTopics','Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-ArsCashierHandoff','Test-ArsCheckInApp','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
+foreach ($name in @('Test-ArsSetupReviewProfile','Test-ArsCreditReviewProfile','Get-ArsRestartMessage','Get-ArsFollowupTopics','Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-ArsCashierHandoff','Test-ArsCheckInApp','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
  $fn=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if (-not $fn) {throw "Missing $name"}
  . ([scriptblock]::Create($fn.Extent.Text))

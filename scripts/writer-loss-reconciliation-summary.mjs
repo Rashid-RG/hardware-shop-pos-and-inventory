@@ -1,3 +1,4 @@
+import {reviewSetup} from './writer-loss-setup-review.mjs';
 import {reviewCredit} from './writer-loss-credit-review.mjs';
 import {inspectRecoveryBusinessRecords} from './writer-loss-business-reconciliation.mjs';
 import {inspectRecoveryFinancialControls} from './writer-loss-financial-reconciliation.mjs';
@@ -134,6 +135,9 @@ export async function inspectRecoveryReconciliation(client,expected,includeRevie
   if(credit){
    Object.assign(sections,credit);
    if(includeReviewHints===true)reviewHints.recentInvoice='credit-linked';
+  }else if(includeReviewHints!==true||reviewHints.recentInvoice==='empty'){
+   const setup=await reviewSetup(client,sections,results.financial,results.inventory,results.stockPayables);
+   if(setup)Object.assign(sections,setup);
   }
   await client.query('ROLLBACK');begun=false;
   return {sections,...(includeReviewHints===true?{reviewHints}:{}),consistentAcrossSections:true,allSectionsAvailable:Object.values(sections).every(s=>s!=='unavailable'),...blocked};

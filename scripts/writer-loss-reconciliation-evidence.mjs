@@ -1,3 +1,4 @@
+import {setupProfile} from './writer-loss-setup-review.mjs';
 import {creditProfile} from './writer-loss-credit-review.mjs';
 // Retained diagnostic evidence only; not clearance or proof of accounting accuracy.
 import {open,lstat,realpath} from 'node:fs/promises';
@@ -12,7 +13,7 @@ const statuses=['selected-checks-match','estimate-review','review-required','no-
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 export function summarizeEvidence(report){
  const r=report?.reconciliation;
- if(report?.startupAllowed!==false||report?.recoveryAllowed!==false||report.checks?.databaseIdentityMatched!==true||r?.consistentAcrossSections!==true||r.accountingVerified!==false||r.startupAllowed!==false||r.recoveryAllowed!==false||!r.sections||!(creditProfile(r.sections)||keys.every(k=>statuses.includes(r.sections[k]))))throw Error('Valid unified diagnostic snapshot required.');
+ if(report?.startupAllowed!==false||report?.recoveryAllowed!==false||report.checks?.databaseIdentityMatched!==true||r?.consistentAcrossSections!==true||r.accountingVerified!==false||r.startupAllowed!==false||r.recoveryAllowed!==false||!r.sections||!(setupProfile(r.sections)||creditProfile(r.sections)||keys.every(k=>statuses.includes(r.sections[k]))))throw Error('Valid unified diagnostic snapshot required.');
  return {sections:Object.fromEntries(keys.map(k=>[k,r.sections[k]])),allSectionsAvailable:keys.every(k=>r.sections[k]!=='unavailable'),consistentAcrossSections:true};
 }
 async function canonicalRoot(input){
@@ -27,7 +28,7 @@ async function binding(root){
  return {incidentDigest:incident.incidentDigest,requestDigest:request.requestDigest};
 }
 export function matchesReconciliationEvidence(record,b){
- return record?.schema===1&&record.kind==='reconciliation-snapshot-evidence'&&hex(b?.incidentDigest)&&hex(b?.requestDigest)&&record.incidentDigest===b.incidentDigest&&record.requestDigest===b.requestDigest&&typeof record.recordedAt==='string'&&Number.isFinite(Date.parse(record.recordedAt))&&record.consistentAcrossSections===true&&record.observationOnly===true&&Object.keys(blocked).every(k=>record[k]===false)&&record.sections&&(creditProfile(record.sections)||keys.every(k=>statuses.includes(record.sections[k])))&&Object.keys(record.sections).length===keys.length&&record.allSectionsAvailable===keys.every(k=>record.sections[k]!=='unavailable');
+ return record?.schema===1&&record.kind==='reconciliation-snapshot-evidence'&&hex(b?.incidentDigest)&&hex(b?.requestDigest)&&record.incidentDigest===b.incidentDigest&&record.requestDigest===b.requestDigest&&typeof record.recordedAt==='string'&&Number.isFinite(Date.parse(record.recordedAt))&&record.consistentAcrossSections===true&&record.observationOnly===true&&Object.keys(blocked).every(k=>record[k]===false)&&record.sections&&(setupProfile(record.sections)||creditProfile(record.sections)||keys.every(k=>statuses.includes(record.sections[k])))&&Object.keys(record.sections).length===keys.length&&record.allSectionsAvailable===keys.every(k=>record.sections[k]!=='unavailable');
 }
 export async function recordReconciliationEvidence(runtimeRoot,expected,confirmation){
  if(confirmation!=='RETAIN RECONCILIATION EVIDENCE')throw Error('Explicit operator confirmation required.');

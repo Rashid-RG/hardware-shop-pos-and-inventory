@@ -86,6 +86,7 @@ def windows_backup_payload(pin_source, archive, notice):
 
 WINDOWS_MAINTENANCE_REQUIRED = {
     "scripts/writer-loss-credit-review.mjs",
+    "scripts/writer-loss-setup-review.mjs",
     "scripts/writer-loss-authenticated-handoff.mjs",
     "scripts/writer-loss-review-decision.mjs",
     "Maintenance-ARS-Distributor.vbs",

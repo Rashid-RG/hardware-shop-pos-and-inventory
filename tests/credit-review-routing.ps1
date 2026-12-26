@@ -5,7 +5,7 @@ $tokens=$null
 $errors=$null
 $tree=[System.Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
 if ($errors.Count) {throw 'Recovery Center parse failure'}
-foreach ($name in @('Test-ArsCreditReviewProfile','Get-ArsSupportSummary','Get-ArsReviewGuidance','Get-ArsRetainedStep','Test-ArsCheckInApp','Get-ArsCashierSummary','Get-ArsCashierHandoff')) {
+foreach ($name in @('Test-ArsSetupReviewProfile','Test-ArsCreditReviewProfile','Get-ArsSupportSummary','Get-ArsReviewGuidance','Get-ArsRetainedStep','Test-ArsCheckInApp','Get-ArsCashierSummary','Get-ArsCashierHandoff')) {
  $fn=$tree.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$true)
  if (!$fn) {throw 'Missing routing function'}
  . ([scriptblock]::Create($fn.Extent.Text))
@@ -64,3 +64,36 @@ $details.progress='legacy-credit-comparison'
 if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-CHANGED*five unresolved*') {throw 'Legacy review unclear'}
 $d.reconciliation.sections.inventory='review-required'
 if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-CHECK*') {throw 'Unexpected live profile'}
+
+$d.reconciliation.sections.inventory='initial-stock-review'
+$d.reconciliation.sections.financial='zero-balance-review'
+$d.reconciliation.reviewHints.recentInvoice='empty'
+$d.state='preflight-blocked'
+$d.reviewEntry='new'
+$d.checks.evidenceIntegrityMatched=$false
+$d.checks.restoreReceiptMatched=$false
+if (!(Test-ArsSetupReviewProfile $d) -or (Get-ArsReviewGuidance $d) -or (Get-ArsSupportSummary $d)) {throw 'Setup review blocked'}
+foreach ($key in @($d.reconciliation.sections.PSObject.Properties.Name)) {
+ $old=$d.reconciliation.sections.$key
+ $d.reconciliation.sections.$key='no-coverage'
+ if ((Test-ArsSetupReviewProfile $d) -or !(Get-ArsSupportSummary $d)) {throw "Setup coverage lost for $key"}
+ $d.reconciliation.sections.$key=$old
+}
+$d.reconciliation.reviewHints.recentInvoice='linked'
+if ((Test-ArsSetupReviewProfile $d) -or !(Get-ArsSupportSummary $d)) {throw 'Invoice ignored'}
+$d.reconciliation.reviewHints.recentInvoice='empty'
+$d.reviewEntry='retained'
+$d.checks.evidenceIntegrityMatched=$true
+$d.checks.restoreReceiptMatched=$true
+$d.state='preflight-matched-review-required'
+$details.state='approval-preflight-matched'
+$details.progress='setup-observation-only'
+if ((Get-ArsRetainedStep $d $details) -cne 'setup-observation') {throw 'Setup observation unavailable'}
+foreach ($key in @($d.checks.PSObject.Properties.Name)) {
+ $d.checks.$key=$false
+ if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-CHECK*') {throw "Setup lost $key check"}
+ $d.checks.$key=$true
+}
+$details.progress='credit-observation-only'
+if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-CHECK*') {throw 'Mixed review profiles'}
+Write-Output 'Starting stock review routed without activation.'

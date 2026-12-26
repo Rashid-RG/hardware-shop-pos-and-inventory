@@ -248,6 +248,18 @@ function Test-ArsCreditReviewProfile($Data) {
  }
  return $true
 }
+function Test-ArsSetupReviewProfile($Data) {
+ $r=$Data.reconciliation
+ $expected=@{business='selected-checks-match';financial='zero-balance-review';stockPayables='estimate-review';partnerPayroll='selected-checks-match';partner='inactive-verified';imports='inactive-verified';payroll='inactive-verified';inventory='initial-stock-review'}
+ if ($null -eq $r.sections -or @($r.sections.PSObject.Properties).Count -ne 8 -or
+     $r.allSectionsAvailable -isnot [bool] -or -not $r.allSectionsAvailable -or
+     $r.consistentAcrossSections -isnot [bool] -or -not $r.consistentAcrossSections -or
+     $r.reviewHints.recentInvoice -isnot [string] -or $r.reviewHints.recentInvoice -cne 'empty' -or $Data.unresolvedFindings) {return $false}
+ foreach ($key in $expected.Keys) {
+  if ($r.sections.$key -isnot [string] -or $r.sections.$key -cne $expected[$key]) {return $false}
+ }
+ return $true
+}
 function Get-ArsReviewGuidance($Data) {
  if ($Data.state -cnotin @('preflight-blocked','preflight-matched-review-required') -or
      $Data.startupAllowed -ne $false -or $Data.recoveryAllowed -ne $false -or
@@ -256,7 +268,7 @@ function Get-ArsReviewGuidance($Data) {
   return 'Run diagnostics before continuing. Billing remains paused.'
  }
  if ($Data.checks.evidenceIntegrityMatched -eq $true) {
-  if (Test-ArsCreditReviewProfile $Data) {return 'A review is already on file. Run diagnostics to check its status. Keep the backup.'}
+  if ((Test-ArsCreditReviewProfile $Data) -or (Test-ArsSetupReviewProfile $Data)) {return 'A review is already on file. Run diagnostics to check its status. Keep the backup.'}
   foreach ($key in @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')) {
    if ($Data.reconciliation.sections.$key -cnotin @('selected-checks-match','estimate-review')) {
     return 'Contact RS Nextward support (ARS-REVIEW). An existing review has unresolved checks. Keep the backup. No new form or backup is needed.'
@@ -296,6 +308,9 @@ $review.Add_Click({
    Set-ArsRecoveryRecommendation
    $status.Text=$guidance
    return
+  }
+  if (Test-ArsSetupReviewProfile $diagnostic) {
+   if ([Windows.Forms.MessageBox]::Show('No sales or payments were found in the checked records. Compare customers and starting stock with your records. Ledger posting is off and stock value needs review. Continue to the incident review? Billing stays paused.','ARS starting stock review','YesNo','Question') -ne 'Yes') {return}
   }
   if (Test-ArsCreditReviewProfile $diagnostic) {
    if ([Windows.Forms.MessageBox]::Show('Compare the unpaid credit sale, customer balance and stock issue with the original records. No ledger valuation was verified. Continue to the incident review? Billing stays paused.','ARS credit sale review','YesNo','Question') -ne 'Yes') {return}
@@ -770,13 +785,15 @@ function Get-ArsSupportSummary($Data) {
   salary='salary';advances='advances';epf='EPF';etf='ETF'
  }
  # The caller treats any nonempty summary as a hard stop. The verified
- # credit profile still needs the normal human review and isolated receipt.
- if ($first -and (Test-ArsCreditReviewProfile $Data)) {return ''}
+ # review profile still needs the normal human review and isolated receipt.
+ if ($first -and ((Test-ArsCreditReviewProfile $Data) -or (Test-ArsSetupReviewProfile $Data))) {return ''}
  $rows=@();$empty=@();$missing=@()
  foreach ($key in $names.Keys) {
   $state=$Data.reconciliation.sections.$key
   if ($state -ceq 'no-coverage') {$empty+=$names[$key]}
   elseif ($state -ceq 'inactive-verified') {$rows+=($names[$key]+' - no activity found in checked tables.')}
+  elseif ($state -ceq 'zero-balance-review') {$rows+='Customer balances are zero. Ledger posting is off.'}
+  elseif ($state -ceq 'initial-stock-review') {$rows+='Compare starting stock and costs with the original records.'}
   elseif ($state -ceq 'credit-review') {$rows+='Compare the unpaid credit sale and customer balance with the receipt. No ledger posting was checked.'}
   elseif ($state -ceq 'stock-link-review') {$rows+='Compare the stock issue with the goods sold. Inventory valuation still needs review.'}
   elseif ($state -ceq 'review-required') {
@@ -871,6 +888,13 @@ function Get-ArsRetainedStep($Data,$Details) {
        $Data.checks.restoreReceiptMatched -eq $true -and $Data.checks.noDatabaseActivityObserved -eq $true -and
        $Data.checks.databaseIdentityMatched -eq $true -and $Data.checks.incidentRetained -eq $true -and
        (Test-ArsCreditReviewProfile $Data)) {return 'credit-observation'}
+   return $stop
+  }
+  if ($Details.progress -ceq 'setup-observation-only') {
+   if ($Data.state -ceq 'preflight-matched-review-required' -and $Data.reviewEntry -ceq 'retained' -and $Data.checks.evidenceIntegrityMatched -eq $true -and
+       $Data.checks.restoreReceiptMatched -eq $true -and $Data.checks.noDatabaseActivityObserved -eq $true -and
+       $Data.checks.databaseIdentityMatched -eq $true -and $Data.checks.incidentRetained -eq $true -and
+       (Test-ArsSetupReviewProfile $Data)) {return 'setup-observation'}
    return $stop
   }
   if ($Details.progress -ceq 'review-only') {return 'approval'}
@@ -1234,7 +1258,7 @@ $refresh.Add_Click({
   $lines+=''
   $lines+=if ($data.reconciliation.consistentAcrossSections -eq $true) {'Business reconciliation (one read-only snapshot):'} else {'Business reconciliation (snapshot unavailable):'}
   $sections=[ordered]@{business='Invoices and stock integrity';financial='Cash and customer balances';stockPayables='Stock and supplier estimates';partnerPayroll='Partner and payroll links';partner='Partner capital and drawings';imports='Import creditor balances';payroll='Salary, advances, EPF and ETF';inventory='Variant and Box/Piece valuation'}
-  $states=@{'credit-review'='Unposted credit sale review';'stock-link-review'='Stock issue review';'inactive-verified'='Checked tables empty';'selected-checks-match'='Selected checks match';'estimate-review'='Estimate review';'no-coverage'='No coverage';'review-required'='Review required';'unavailable'='Unavailable'}
+  $states=@{'zero-balance-review'='Zero customer balances, posting off';'initial-stock-review'='Starting stock needs review';'credit-review'='Unposted credit sale review';'stock-link-review'='Stock issue review';'inactive-verified'='Checked tables empty';'selected-checks-match'='Selected checks match';'estimate-review'='Estimate review';'no-coverage'='No coverage';'review-required'='Review required';'unavailable'='Unavailable'}
   foreach ($key in $sections.Keys) {
    $value=[string]$data.reconciliation.sections.$key
    $label=if ($states.ContainsKey($value)) {$states[$value]} else {'Not inspected'}
@@ -1261,7 +1285,7 @@ $refresh.Add_Click({
    $details=($diagnosticRaw -join [Environment]::NewLine)|ConvertFrom-Json
    if ($details.startupAllowed -ne $false -or $details.recoveryAllowed -ne $false -or $details.state -cnotin @('approval-preflight-blocked','approval-preflight-matched')) {throw 'Unexpected approval diagnostic.'}
    $step=Get-ArsRetainedStep $data $details
-   if ($step -ceq 'credit-observation') {
+   if ($step -cin @('credit-observation','setup-observation')) {
     $lines+='Administrator / support review can verify independent evidence only. If already verified, keep the result. This version cannot reopen billing for this incident.'
     Set-ArsRecoveryRecommendation 'approval'
    }
