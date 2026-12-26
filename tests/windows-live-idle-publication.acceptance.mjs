@@ -18,8 +18,9 @@ import * as productionPolicy from '../scripts/writer-loss-closure-policy.mjs';
 const env=process.env;
 assert.equal(process.platform,'win32');
 assert.equal(env.GITHUB_ACTIONS,'true');assert.equal(env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(env.RUNNER_OS,'Windows');
-assert.ok(process.argv.length===4||process.argv.length===5&&process.argv[4]==='--full-outage-observation');
-const fullOutage=process.argv[4]==='--full-outage-observation';
+assert.ok(process.argv.length===4||process.argv.length===5&&['--full-outage-observation','--full-outage-recovery'].includes(process.argv[4]));
+const restore=process.argv[4]==='--full-outage-recovery';
+const fullOutage=restore||process.argv[4]==='--full-outage-observation';
 for(const flag of ['writerLossClosureEnabled','interruptedReadinessLaunchEnabled','interruptedOperationalReleaseEnabled'])assert.equal(productionPolicy[flag],false);
 assert.equal(productionPolicy.liveIdleOperationalPublicationEnabled,true);
 const root=fs.realpathSync(process.argv[3]),app=fs.realpathSync(process.argv[2]),temp=fs.realpathSync(env.RUNNER_TEMP);
@@ -126,8 +127,8 @@ try{
     'export const writerLossClosureBlocker="Production closure remains locked";',
     'export const interruptedReadinessLaunchEnabled=false;',
     'export const interruptedOperationalReleaseEnabled=false;',
-    'export const liveFullOutageWriterTransferEnabled=false;',
-    'export const allowLiveFullOutageWriterTransfer=()=>false;',
+    'export const liveFullOutageWriterTransferEnabled=fixture&&'+JSON.stringify(restore)+';',
+    'export const allowLiveFullOutageWriterTransfer=root=>liveFullOutageWriterTransferEnabled&&root==='+JSON.stringify(runtime)+';',
     'export const liveIdleOperationalPublicationEnabled=fixture;',
     'export const allowLiveIdleOperationalPublication = root => fixture && root === '+JSON.stringify(runtime)+';'
    ].join('\n')};
@@ -191,6 +192,34 @@ try{
    assert.equal((await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[original.guardian.pid])).rows[0].terminated,true);
    assert.equal((await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[original.writer.pid])).rows[0].terminated,true);
   }finally{await observer.end();}
+  if(restore){
+   const admin=createClient(conn.replace('/hardware_pos_ars','/postgres'));
+   try{
+    await admin.connect();
+    await until(async()=>{
+     if(fs.existsSync(marker)||fs.existsSync(path.join(runtime,'.ars-writer-recovery-pending.json')))return false;
+     const archive=fs.readdirSync(runtime).find(n=>/^idle-publication-[a-f0-9]{64}$/.test(n));
+     if(!archive||!fs.existsSync(path.join(runtime,archive,'publication-settled.json')))return false;
+     const replacement=await pair(admin);
+     if(!replacement||[replacement.writer.pid,replacement.guardian.pid].some(p=>[original.writer.pid,original.guardian.pid].includes(p)))return false;
+     try{await verifyInstalledRelease(version,child.pid,3000,{businessOnly:true});return true;}catch{return false;}
+    },'Automatic full-outage recovery unavailable',90000);
+    assert.equal(assertNoUnsettledIdlePublication(runtime),true);
+    assert.equal(inspectDesktopRestartCheckpoint(loc,project,version).phase,'idle');
+   }finally{await admin.end();}
+   token=(await request('/api/auth/login','POST',{email,password,shopId})).token;assert.ok(token);
+   assert.equal((await request('/api/transactions','POST',invoice)).id,prior.id);
+   const next=await request('/api/transactions','POST',{...invoice,requestId:randomUUID()});
+   assert.notEqual(next.id,prior.id);
+   const reader=createClient();
+   try{
+    await reader.connect();
+    assert.equal(Number((await reader.query('SELECT quantity FROM products WHERE id=$1',[product.id])).rows[0].quantity),6);
+    assert.equal(Number((await reader.query('SELECT credit_balance FROM customers WHERE id=$1',[customer.id])).rows[0].credit_balance),Number(prior.total)+Number(next.total));
+    assert.equal(Number((await reader.query('SELECT count(*) FROM sales_transactions WHERE id IN ($1,$2)',[prior.id,next.id])).rows[0].count),2);
+   }finally{await reader.end();}
+   console.log('Both Windows sessions replaced with original billing intact, replay deduplicated and new sale verified.');
+  }else{
   let observed,lastReady;
   await until(async()=>{
    try{
@@ -221,6 +250,7 @@ try{
    assert.equal(Number((await reader.query('SELECT count(*) FROM sales_transactions WHERE id=$1',[prior.id])).rows[0].count),1);
   }finally{await reader.end();}
   console.log('Actual compiled Windows full outage review matched a real pre-outage baseline; original invoice, stock and recovery hold retained.');
+  }
  }else{
  await recover(version,1);
  // Previous login may be reconstructed from durable session state. Sign
