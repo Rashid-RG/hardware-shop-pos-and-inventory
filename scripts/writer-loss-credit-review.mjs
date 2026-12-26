@@ -113,7 +113,7 @@ const editChecks={
  unique_edit:["One edit per affected product", "NOT EXISTS (SELECT product_id FROM edits GROUP BY product_id HAVING count(*)<>1)"],
  no_intake:["No opening intake for edited products", "NOT EXISTS (SELECT FROM edits e JOIN stock_logs l ON l.product_id=e.product_id WHERE l.type='Stock In')"],
  reason:["Product editor reason", "EVERY_EDIT e.reason IN ('Modified catalog specifications','Manual Product Adjustment')"],
- movement:["Positive quantity without refund or reference", "EVERY_EDIT e.quantity>0 AND e.reference_id IS NULL AND e.refund_costing_snapshot IS NULL"],
+ movement:["Positive quantity without refund or reference", "EVERY_EDIT e.quantity>0 AND e.reference_id IS NULL AND e.refund_data IS NULL"],
  item:["Same product and shop without variants", "EVERY_EDIT e.product_name=e.current_name AND trim(e.current_name)<>'' AND coalesce(e.variants_json,'[]'::jsonb)='[]'::jsonb"],
  identity:["Product edit identifier", "EVERY_EDIT starts_with(e.id,'adjust-'||e.product_id||'-') AND substring(e.id FROM length(e.product_id)+9) ~ '^[0-9]{13}$'"],
  created:["Product creation record", "EVERY_EDIT e.created_ok"],
@@ -140,7 +140,9 @@ export const editCreditSql=`WITH sale_check AS (${buildCreditSql(true)}),
 locations AS (
  SELECT s.store_name,s.shop_profiles FROM store_settings s WHERE s.id='default'
 ), edits AS (
- SELECT l.*,p.created_at AS product_created,p.name AS current_name,p.variants_json,
+ -- Some installed schemas predate the optional refund snapshot column.
+ SELECT l.*,nullif(to_jsonb(l)->'refund_costing_snapshot','null'::jsonb) AS refund_data,
+    p.created_at AS product_created,p.name AS current_name,p.variants_json,
     (c.action='Added Product' AND c.date=p.created_at AND c.created_at=c.date
       AND starts_with(c.details,'Added '||p.name||' (SKU: '||p.sku||') to '||shop.title||'.')) AS created_ok,
     (CASE WHEN p.shared_stock_units IS NOT NULL THEN

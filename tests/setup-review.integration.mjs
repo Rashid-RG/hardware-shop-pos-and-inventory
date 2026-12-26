@@ -251,6 +251,10 @@ test('starting inventory review on the compiled Windows schema',async t=>{
    assert.equal((await db.query(creditSql)).rows[0].matched,false);
   }finally{await db.query('ROLLBACK');}
   assert.equal(creditProfile((await inspect()).sections),false,'cannot reuse ordinary review');
+  // Exercise both the compiled schema and an installation with the optional refund column.
+  await db.query('ALTER TABLE stock_logs ADD COLUMN IF NOT EXISTS refund_costing_snapshot jsonb');
+  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  try{assert.equal((await observe()).matched,true);}finally{await db.query('ROLLBACK');}
   const stock=" WHERE type='Stock Adjust'";
   const edit=" WHERE action='Updated Product'";
   const negatives=[
