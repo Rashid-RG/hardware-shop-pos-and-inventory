@@ -198,17 +198,40 @@ test('ordinary timer ticks cannot make an old ready reply current',async()=>{
 
 import {stripTypeScriptTypes} from 'node:module';
 import {runInNewContext} from 'node:vm';
+import {readCheckoutReply} from '../src/utils/checkoutOutcome.mjs';
+
+test('a buffered sale reply after a long sleep cannot trigger late printing before the timer runs',async t=>{
+ const requestId='7cdc7b81-2420-4782-83ef-ce407cb09561';
+ const body=JSON.stringify({requestId});
+ let now=1000;
+ t.mock.method(Date,'now',()=>now);
+ for(const gap of [45000,3600000,-1000]){
+  await assert.rejects(readCheckoutReply({ok:true,json:async()=>{
+   now+=gap;
+   return {id:'tx-'+requestId,invoiceNumber:'INV-1'};
+  }},body),/overdue/);
+ }
+ const refusal=await readCheckoutReply({ok:false,json:async()=>({error:'Checking'})},body);
+ assert.deepEqual(refusal,{ok:false,data:{error:'Checking'}});
+});
 
 test('receipt failures never retry checkout, repeat printing or report a saved invoice as failed',async()=>{
  const src=readFileSync(new URL('../src/components/POSView.tsx',import.meta.url),'utf8');
  const section=src.slice(src.indexOf('const submitCheckout=async'),src.indexOf('// Shortcuts share the ordinary UI controls'));
  const body=stripTypeScriptTypes(section)+'\nsubmitCheckout';
- for(const scenario of ['blocked','popup-error','print-error','audit-error','epson','qr','refresh','unconfirmed','normal','save-only','retry-save','retry-print']){
+ const request=JSON.stringify({requestId:'7cdc7b81-2420-4782-83ef-ce407cb09561'});
+ const invoice={id:'tx-'+JSON.parse(request).requestId,invoiceNumber:'INV-1',total:100};
+ for(const scenario of ['blocked','popup-error','print-error','audit-error','epson','qr','refresh','unconfirmed','late-headers','late-json','other-sale','normal','save-only','retry-save','retry-print']){
   const pendingPrint=!['save-only','retry-save'].includes(scenario);
+  const delayed=scenario.startsWith('late-');
+  const needsCheck=delayed||scenario==='unconfirmed'||scenario==='other-sale';
+  let finish;
+  const late=new Promise(resolve=>{finish=resolve;});
   let previews=0;
   const warnings=[],errors=[],sales=[],checkoutLock={current:false};
   let submitting=false,uncertain=false,receipt,prints=0,audits=0,removed=0;
   const deps={
+   readCheckoutReply:(pending,body)=>readCheckoutReply(pending,body,delayed?5:45000),
    AbortSignal,checkoutLock,pendingPrint,billingPaused:false,epson:{target:scenario==='epson'},activeShopName:'TEST',draftKey:'draft',
    setCheckoutUncertain:v=>{uncertain=v;},setIsSubmitting:v=>{submitting=v;},setReceiptModel:v=>{receipt=v;},
    createPrintWindow:()=>{
@@ -221,7 +244,13 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
     if(url==='/api/transactions'){
      sales.push(options.body);
      if(scenario==='unconfirmed')throw Error('offline');
-     return {ok:true,json:async()=>({id:'tx-1',invoiceNumber:'INV-1',total:100})};
+     assert.equal(options.method,'POST');
+     assert.equal(options.signal,undefined);
+     if(scenario==='late-headers')await late;
+     return {ok:true,json:async()=>{
+      if(scenario==='late-json')await late;
+      return scenario==='other-sale'?{...invoice,id:'tx-other'}:invoice;
+     }};
     }
     if(url!=='/api/qr/generate-invoice'||scenario==='qr')throw Error('QR unavailable');
     return {ok:true,json:async()=>({qrData:'qr'})};
@@ -238,20 +267,24 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
   };
   for(const [,key] of section.matchAll(/\b(set[A-Z]\w*)\(/g))deps[key]??=()=>{};
   const submit=runInNewContext(body,deps);
-  if(scenario.startsWith('retry-'))await submit('same request');
-  else await submit('same request',pendingPrint);
+  if(scenario.startsWith('retry-'))await submit(request);
+  else await submit(request,pendingPrint);
+  // Finishing an old POST must never clear the draft or print a late copy.
+  finish();
+  await new Promise(resolve=>setImmediate(resolve));
   assert.equal(previews,pendingPrint&&scenario!=='epson'?1:0,scenario);
   assert.equal(checkoutLock.current,false,scenario);
   assert.equal(submitting,false,scenario);
-  assert.deepEqual(sales,['same request'],scenario);
-  assert.equal(uncertain,scenario==='unconfirmed',scenario);
+  assert.deepEqual(sales,[request],scenario);
+  assert.equal(uncertain,needsCheck,scenario);
   assert.equal(removed,uncertain?0:1,scenario);
   assert.equal(receipt?.invoiceNumber,uncertain?undefined:'INV-1',scenario);
-  assert.equal(errors.length,uncertain?1:0,scenario);
-  assert.equal(audits,!pendingPrint||['unconfirmed','blocked','popup-error'].includes(scenario)?0:1,scenario);
+  assert.equal(errors.length,0,scenario);
+  assert.equal(audits,!pendingPrint||needsCheck||['blocked','popup-error'].includes(scenario)?0:1,scenario);
   assert.equal(prints,['normal','qr','refresh','print-error','retry-print'].includes(scenario)?1:0,scenario);
-  if(!pendingPrint||scenario==='retry-print')assert.deepEqual(warnings,[]);
-  else if(!['normal','qr','unconfirmed'].includes(scenario))assert.match(warnings.join(' '),/saved/i,scenario);
+  if(needsCheck)assert.match(warnings.join(' '),/Do not enter this sale again/i,scenario);
+  else if(!pendingPrint||scenario==='retry-print')assert.deepEqual(warnings,[]);
+  else if(!['normal','qr'].includes(scenario))assert.match(warnings.join(' '),/saved/i,scenario);
  }
 });
 

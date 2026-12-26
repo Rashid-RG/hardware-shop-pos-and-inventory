@@ -1,3 +1,30 @@
+// Limit the UI wait across both headers and JSON. Never abort an admitted
+// POST: its server transaction and the desktop close guard must settle on
+// their own. No late response can clear the current draft or start printing.
+export async function readCheckoutReply(pending,body,timeoutMs=45000){
+ const start=Date.now();
+ let timer;
+ try{
+  const reply=Promise.resolve(pending).then(async response=>{
+   const data=await response.json();
+   // On resume a buffered response can run before its overdue timer.
+   const elapsed=Date.now()-start;
+   if(elapsed<0||elapsed>=timeoutMs)throw Error('Invoice reply overdue.');
+   if(response.ok){
+    const id=JSON.parse(body)?.requestId;
+    if(!id||data?.id!=='tx-'+id||typeof data.invoiceNumber!=='string'||!data.invoiceNumber.trim())
+     throw Error('Unverified invoice confirmation.');
+   }
+   return {ok:response.ok,data};
+  });
+  /** @type {Promise<never>} */
+  const deadline=new Promise((_,reject)=>{
+   timer=setTimeout(()=>reject(Error('Invoice reply overdue.')),timeoutMs);
+  });
+  return await Promise.race([reply,deadline]);
+ }finally{clearTimeout(timer);}
+}
+
 // A receipt lookup cannot post a sale. Keep the exact protected draft on
 // any missing, malformed, expired or unauthenticated response.
 export async function lookupCheckoutReceipt(body,request,signal){
