@@ -1,5 +1,5 @@
-// HTTPS is scoped to the child server and its worker. The fake offer is inert
-// padding. It has no installer, release code, or trust outside this fixture.
+// HTTPS is scoped to the child server and its worker. The Dell fixture uses
+// inert padding. Only hosted Windows CI can serve the pinned real archive.
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import assert from 'node:assert/strict';
 
-export async function createLabFeed(local,state) {
+export async function createLabFeed(local,state,ciRelease) {
  assert.equal(state,path.join(local,'RS Nextward','ARS Distributor'));
  assert.match(path.basename(local),/^ars-112-lab-[a-z0-9]+$/i);
  const openssl=path.join(process.env.ProgramFiles,'Git','usr','bin','openssl.exe');
@@ -22,8 +22,15 @@ export async function createLabFeed(local,state) {
  fs.unlinkSync(key);
  const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
  fs.writeFileSync(trust,publicKey.export({format:'pem',type:'spki'}),{flag:'wx'});
- const version='1.1.3'; // Synthetic offer only. Never publish or activate.
- const bytes=Buffer.alloc(1024*1024,0x41);
+ if(ciRelease){
+  assert.equal(process.env.GITHUB_ACTIONS,'true');
+  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
+  assert.equal(process.platform,'win32');
+  assert.equal(path.dirname(local),fs.realpathSync(process.env.RUNNER_TEMP));
+  assert.equal(createHash('sha256').update(ciRelease).digest('hex'),'175cbf7c5b51700080f2801c5561c464355a1fb94d10e0aebc9cf9d975d218d5');
+ }
+ const version=ciRelease?'1.1.2':'1.1.3'; // Synthetic offer only. Never publish or activate.
+ const bytes=ciRelease??Buffer.alloc(1024*1024,0x41);
  const sha256=createHash('sha256').update(bytes).digest('hex');
  const manifest=Buffer.from(JSON.stringify({product:'ARS Distributor',platform:'windows',version,sha256}));
  const signature=sign('sha256',manifest,privateKey);
@@ -36,7 +43,7 @@ export async function createLabFeed(local,state) {
    if(req.url==='/test/release.zip' && downloads<2){
     downloads++;
     res.writeHead(200,{'Content-Length':bytes.length});
-    if(downloads===2)return res.end(bytes);
+    if(ciRelease||downloads===2)return res.end(bytes);
     pending=res;
     // The worker coalesces progress for 200 ms. Send several chunks, then
     // keep the response incomplete while the checkout uses the same server.

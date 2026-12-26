@@ -1,0 +1,72 @@
+name: Dell 110 to 112 release transition TEST
+on:
+  push:
+    branches: ['codex/dell-112-upgrade-test']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  transition:
+    runs-on: windows-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ARS-Dell-TEST-1.1.0-unsigned
+          github-token: ${{ github.token }}
+          run-id: 51803908078
+          path: ${{ runner.temp }}/from110
+      - uses: actions/download-artifact@v4
+        with:
+          name: ARS-Dell-TEST-1.1.2-unsigned
+          github-token: ${{ github.token }}
+          run-id: 51844964417
+          path: ${{ runner.temp }}/to112
+      - name: Verify both original archives and build previous release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=$env:RUNNER_TEMP
+          if ((Get-FileHash "$root/from110/release.zip").Hash -ne '2ea79dc228ec89e1e0fd4ad130c9297c9e3857d212adce6d4e202e3e566ab450') {throw '110 mismatch'}
+          if ((Get-FileHash "$root/to112/release.zip").Hash -ne '175cbf7c5b51700080f2801c5561c464355a1fb94d10e0aebc9cf9d975d218d5') {throw '112 mismatch'}
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) {throw 'test dependencies failed'}
+          [IO.Compression.ZipFile]::ExtractToDirectory("$root/from110/release.zip","$root/app110")
+          Set-Location "$root/app110"
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) {throw 'previous dependencies failed'}
+          npm run build
+          if ($LASTEXITCODE) {throw 'previous build failed'}
+      - name: Signed automatic offer, preparation, protected switch and restart
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:TEMP=$env:RUNNER_TEMP
+          $env:TMP=$env:TEMP
+          $bin=Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName bin } | Where-Object { Test-Path "$_\initdb.exe" } | Select-Object -First 1
+          if (!$bin) {throw 'PostgreSQL tools missing'}
+          $env:LAB_BIN=$bin
+          $dir=Join-Path $env:RUNNER_TEMP ('upgrade-'+[guid]::NewGuid())
+          & "$bin\initdb.exe" -D $dir -U postgres -A trust -E UTF8 --no-locale
+          if ($LASTEXITCODE) {throw 'initdb failed'}
+          & "$bin\pg_ctl.exe" -D $dir -l "$dir.log" -o '-p 55432 -h 127.0.0.1' -w start
+          if ($LASTEXITCODE) {throw 'cluster failed'}
+          try {
+            foreach ($db in @('hardware_pos_ars','hardware_pos_ci','backup_ci')){
+              & "$bin\createdb.exe" -h 127.0.0.1 -p 55432 -U postgres $db
+              if ($LASTEXITCODE) {throw 'database failed'}
+            }
+            $env:LAB_CLUSTER=(& "$bin\psql.exe" -X -h 127.0.0.1 -p 55432 -U postgres -d hardware_pos_ars -Atc 'SELECT system_identifier FROM pg_control_system()')
+            $env:DATABASE_URL='postgresql://postgres@127.0.0.1:55432/hardware_pos_ci'
+            node --test tests/windows-protected-switch.integration.mjs tests/installed-update-coordinator.test.mjs tests/installed-update-transaction.test.mjs tests/installed-update-journal.test.mjs tests/installed-operational-restart.test.mjs
+            if ($LASTEXITCODE) {throw 'transaction tests failed'}
+            Remove-Item Env:DATABASE_URL
+            node tests/dell-release-transition.mjs
+            if ($LASTEXITCODE) {throw 'version transition failed'}
+          } finally { & "$bin\pg_ctl.exe" -D $dir -m fast -w stop }
