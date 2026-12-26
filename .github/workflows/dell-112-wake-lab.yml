@@ -32,6 +32,8 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Exercise automatic offers, worker crashes and cancellations
+        run: node --test tests/automatic-desktop-update.test.mjs tests/windows-download-worker.test.mjs tests/windows-one-click-update-preparation.test.mjs tests/windows-offered-update-preparation.test.mjs
       - run: npm run build
       - name: Prepare portable Windows server
         shell: pwsh
@@ -41,14 +43,14 @@ jobs:
           $app=Join-Path $bundle 'app'
           New-Item -Type Directory "$app\tests","$app\scripts" | Out-Null
           Copy-Item tests/Start-Dell-Wake-Test.cmd $bundle
-          Copy-Item tests/dell-112-docker.mjs,tests/dell-112-wake-lab.mjs "$app\tests"
+          Copy-Item tests/dell-112-docker.mjs,tests/dell-112-update-feed.mjs,tests/dell-112-wake-lab.mjs "$app\tests"
           Copy-Item scripts/*.mjs "$app\scripts"
           Copy-Item dist $app -Recurse
           Copy-Item package.json,package-lock.json $app
           Set-Location $app
           npm ci --omit=dev --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE) {throw 'Portable dependencies missing'}
-      - name: Verify fresh Windows billing, retry protection and restart
+      - name: Interrupt automatic transfer, retry, verify billing and restart
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -71,7 +73,7 @@ jobs:
           } finally { & "$bin\pg_ctl.exe" -D $dir -m fast -w stop }
       - uses: actions/upload-artifact@v4
         with:
-          name: ARS-112-Wake-Lab
+          name: ARS-112-Update-Sleep-Lab
           path: ${{ runner.temp }}/ars-wake-bundle/
           retention-days: 14
           if-no-files-found: error

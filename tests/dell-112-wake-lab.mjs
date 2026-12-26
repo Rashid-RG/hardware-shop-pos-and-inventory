@@ -1,5 +1,6 @@
 // Manual Windows sleep acceptance test for the unmodified 1.1.2 server.
 // All registry-like records below are fixtures in a fresh temporary directory.
+import {createLabFeed} from './dell-112-update-feed.mjs';
 import os from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {createInterface} from 'node:readline/promises';
@@ -36,15 +37,31 @@ assert.ok(!fs.existsSync(path.join(project,'.env.local'))&&!fs.existsSync(path.j
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const local=fs.realpathSync(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'ars-112-lab-')));
 const state=path.join(local,'RS Nextward','ARS Distributor'),control=path.join(state,'desktop-control'),runtime=path.join(state,'runtime'),loc={platform:'win32',state,control,runtime};
+let feed;
 let stage='checking free port 3000',db,conn;
 const createClient=()=>new pg.Client({connectionString:conn,connectionTimeoutMillis:5000,query_timeout:15000});
+// Report observed event pairs independently of billing success. Time between
+// prompts can include awake time. A requested sleep state alone is insufficient.
 function powerEvents(start){
- try {
-  const ps=path.join(env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
-  const command="$ErrorActionPreference='Stop'; Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Power';Id=42,107,506,507;StartTime=[DateTimeOffset]::FromUnixTimeMilliseconds("+start+").LocalDateTime} | Sort-Object TimeCreated | ForEach-Object { $_.Id }";
-  const events=execFileSync(ps,['-NoProfile','-NonInteractive','-Command',command],{timeout:15000,stdio:['ignore','pipe','pipe'],encoding:'utf8'}).trim().split(/\s+/);
-  return events.some((e,i)=>(e==='42'&&events.slice(i+1).includes('107'))||(e==='506'&&events.slice(i+1).includes('507')));
- }catch{return false;}
+ const ps=path.join(env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+ const command=`
+ $ErrorActionPreference='Stop'
+ $begin=[DateTimeOffset]::FromUnixTimeMilliseconds(${start}).LocalDateTime
+ Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Kernel-Power';Id=42,107,506,507;StartTime=$begin} |
+  Sort-Object TimeCreated,RecordId | ForEach-Object {
+   $event=$_
+   $xml=[xml]$event.ToXml()
+   $effective=$xml.Event.EventData.Data | Where-Object {$_.Name -eq 'EffectiveState'} | Select-Object -First 1
+   [PSCustomObject]@{id=$event.Id;effective=[string]$effective.'#text'} | ConvertTo-Json -Compress
+  }`;
+ try{
+  const events=execFileSync(ps,['-NoProfile','-NonInteractive','-Command',command],{timeout:20000,stdio:['ignore','pipe','pipe'],encoding:'utf8'}).trim().split(/\r?\n/).map(line=>JSON.parse(line));
+  const paired=(entry,exit,effective)=>events.some((e,i)=>e.id===entry && (!effective||e.effective===effective) && events.slice(i+1).some(x=>x.id===exit));
+  if(paired(42,107,'5'))return 'hibernate state and resume observed';
+  if(paired(42,107))return 'sleep and resume observed | hibernate unconfirmed';
+  if(paired(506,507))return 'standby pair observed | hibernate unconfirmed';
+ }catch{}
+ return 'power transition unconfirmed';
 }
 const jwt=randomUUID()+randomUUID();
 let pipe='ars-pos-'+randomUUID().replaceAll('-',''),secret=randomUUID().replaceAll('-','')+randomUUID().replaceAll('-','');
@@ -158,8 +175,19 @@ try{
   assert.equal((await admin.query('SELECT 1 FROM sales_transactions')).rowCount,0);
   await admin.query("INSERT INTO users(id,email,name,role,password_hash) VALUES($1,$2,'Disposable tester','Super Admin',$3)",[randomUUID(),email,await bcrypt.hash(password,10)]);
  }finally{await admin.end();}
- mark('signing in with a generated lab user and billing the first sale');
+ mark('starting local-only signed update test');
+ feed=await createLabFeed(local,state);
+ launchOptions.env.NODE_EXTRA_CA_CERTS=feed.cert;
  await open();
+ const update=()=>request('/api/desktop-update/details');
+ const progress=await update();
+ assert.equal(progress.automaticPreparation,true);
+ await until(async()=>{
+  const status=await update();
+  if(['failed','stage-failed','build-failed'].includes(status.download.phase))throw Error('Unexpected early failure');
+  return status.version===feed.version && status.download.phase==='downloading' && status.download.receivedBytes>0;
+ },'No automatic download observed',55000);
+ mark('automatic download in progress | saving a sale');
  const suffix=randomUUID(),product=await request('/api/products','POST',{name:'Disposable product '+suffix,sku:'LR-'+suffix,barcode:'LR-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,quantity:10,reorderLevel:2});
  const customer=await request('/api/customers','POST',{name:'Disposable customer '+suffix,creditLimit:100000});
  const rep=await request('/api/employees','POST',{name:'Disposable rep '+suffix,role:'Cashier',salary:0},201);
@@ -180,7 +208,38 @@ try{
  }
  await verifySales([prior.id]);
  await idle();
- mark('first sale verified | one invoice | stock 8 | credit 200');
+ mark('first sale verified | interrupting the lab transfer');
+ const initialPid=child.pid;
+ feed.interrupt();
+ await until(async()=> (await update()).download.phase==='failed','No interrupted transfer reported',30000);
+ assert.deepEqual(fs.readdirSync(path.join(state,'update-downloads')),[]);
+ await idle();
+ mark('partial files cleared | checking billing before retry');
+ const second=await request('/api/transactions','POST',{...invoice,requestId:randomUUID()});
+ assert.ok(second.id && second.id!==prior.id);
+ assert.equal(Number(second.total),200);
+ await verifySales([prior.id,second.id]);
+ await idle();
+ mark('second sale verified | retrying download only');
+ await request('/api/desktop-update/download','POST',{version:feed.version},202);
+ await until(async()=>{
+  const {download}=await update();
+  if(download.phase==='failed')throw Error('Download retry failed');
+  if(download.phase!=='verified')return false;
+  assert.equal(download.version,feed.version);
+  const bundle=fs.realpathSync(download.bundleFolder);
+  assert.equal(path.dirname(path.dirname(bundle)),path.join(state,'update-downloads'));
+  assert.equal(digest(fs.readFileSync(path.join(bundle,'release.zip'))),feed.sha256);
+  return true;
+ },'Retry did not reach verified status',30000);
+ assert.equal(child.pid,initialPid);
+ for(const dir of ['staged-releases','prepared-releases'])assert.equal(fs.existsSync(path.join(state,dir,feed.version)),false);
+ await feed.close();
+ feed=undefined;
+ delete launchOptions.env.NODE_EXTRA_CA_CERTS;
+ await idle();
+ mark('UPDATE TEST PASS | same server | retry verified | nothing installed');
+ mark('2 invoices | stock 6 | credit 400');
  const start=Date.now();
  if(ci){
   console.log('CI only | short idle interval, no physical sleep');
@@ -188,32 +247,35 @@ try{
  }else{
   const dialog=createInterface({input:process.stdin,output:process.stdout});
   try{
-   await dialog.question('READY FOR SLEEP | Use Windows Start > Power > Sleep. After waking, press Enter here once. ');
+   await dialog.question('READY FOR SLEEP | Choose Hibernate if available, or leave in Sleep overnight. After waking, press Enter here once. ');
   }finally{dialog.close();}
  }
+ if(!ci)console.log('Windows | '+powerEvents(start)+' | elapsed seconds '+Math.round((Date.now()-start)/1000));
  mark('checking the same server after idle or sleep');
  await idle();
- if(!ci)console.log('Windows sleep and wake events | '+(powerEvents(start)?'pair observed':'unconfirmed')+' | elapsed seconds '+Math.round((Date.now()-start)/1000));
+ assert.equal(child.pid,initialPid);
  token=undefined;
  token=(await request('/api/auth/login','POST',{email,password,shopId})).token;
  assert.ok(token);
- await verifySales([prior.id]);
+ await verifySales([prior.id,second.id]);
  assert.equal((await request('/api/transactions','POST',invoice)).id,prior.id);
- await verifySales([prior.id]);
- mark('retry matched the original invoice | billing a second sale');
+ await verifySales([prior.id,second.id]);
+ mark('retry matched the original invoice | billing a third sale');
  const next=await request('/api/transactions','POST',{...invoice,requestId:randomUUID()});
- assert.ok(next.id && next.id!==prior.id);
+ assert.ok(next.id && next.id!==prior.id && next.id!==second.id);
  assert.equal(Number(next.total),200);
- await verifySales([prior.id,next.id]);
+ await verifySales([prior.id,second.id,next.id]);
  mark('closing lab server through the desktop shutdown pipe');
  await close();
- mark('reopening lab server and verifying both sales');
+ mark('reopening lab server and verifying three sales');
  await open();
- await verifySales([prior.id,next.id]);
+ await verifySales([prior.id,second.id,next.id]);
  await close();
  passed=true;
 }catch(e){
  console.error('LAB STOPPED | '+stage+' | '+(e.code||e.name));
+ if(fs.existsSync(marker))console.error('Lab recovery marker recorded');
+ if(child?.exitCode!=null)console.error('Lab server exit code '+child.exitCode);
  if(ci)console.error(e.stack,logs.slice(-2000));
  process.exitCode=1;
 }finally{
@@ -221,6 +283,6 @@ try{
   child.kill();
   await Promise.race([exited,delay(10000,null,{ref:false})]);
  }
- try{db?.cleanup();}finally{fs.rmSync(local,{recursive:true,force:true,maxRetries:5,retryDelay:300});}
+ try{try{await feed?.close();}finally{db?.cleanup();}}finally{fs.rmSync(local,{recursive:true,force:true,maxRetries:5,retryDelay:300});}
 }
-if(passed)console.log('PASS | 2 lab invoices | stock 6 | credit 400 | close and reopen verified | lab finished');
+if(passed)console.log('PASS | 3 lab invoices | stock 4 | credit 600 | close and reopen verified | lab finished');
