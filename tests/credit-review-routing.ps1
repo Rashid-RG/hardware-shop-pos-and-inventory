@@ -5,7 +5,7 @@ $tokens=$null
 $errors=$null
 $tree=[System.Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
 if ($errors.Count) {throw 'Recovery Center parse failure'}
-foreach ($name in @('Test-ArsCreditReviewProfile','Get-ArsSupportSummary','Get-ArsReviewGuidance','Get-ArsRetainedStep')) {
+foreach ($name in @('Test-ArsCreditReviewProfile','Get-ArsSupportSummary','Get-ArsReviewGuidance','Get-ArsRetainedStep','Test-ArsCheckInApp','Get-ArsCashierSummary','Get-ArsCashierHandoff')) {
  $fn=$tree.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$true)
  if (!$fn) {throw 'Missing routing function'}
  . ([scriptblock]::Create($fn.Extent.Text))
@@ -17,6 +17,20 @@ $d=[pscustomobject]@{
  reviewHints=[pscustomobject]@{recentInvoice='credit-linked'}
  sections=[pscustomobject]@{business='selected-checks-match';financial='credit-review';stockPayables='estimate-review';partnerPayroll='selected-checks-match';partner='inactive-verified';imports='inactive-verified';payroll='inactive-verified';inventory='stock-link-review'}}
 }
+# Dell TEST: an idle exception hint explains the pause but grants no access.
+$idle=$d | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+$idle | Add-Member -NotePropertyName idleExceptionReported -NotePropertyValue $true
+$idle.reconciliation.sections.payroll='no-coverage'
+$idle.reconciliation.reviewHints.recentInvoice='empty'
+$message=Get-ArsCashierSummary $idle
+if ($message -notlike '*application error while idle*' -or
+    !$message.Contains([Environment]::NewLine+'Support code ARS-CHECKS'+[Environment]::NewLine) -or
+    (Get-ArsCashierHandoff $message) -notlike 'ARS-CHECKS |*') {throw 'Missing idle cause or support code'}
+$idle.checks.databaseIdentityMatched=$false
+if ((Get-ArsCashierSummary $idle) -notlike '*ARS-IDENTITY*') {throw 'Idle hint hid the binding failure'}
+$idle.checks.databaseIdentityMatched=$true
+$idle.idleExceptionReported='true'
+if ((Get-ArsCashierSummary $idle) -like '*application error while idle*') {throw 'Untyped idle claim'}
 if (!(Test-ArsCreditReviewProfile $d) -or (Get-ArsReviewGuidance $d) -or (Get-ArsSupportSummary $d)) {throw 'Review incorrectly hidden'}
 foreach ($key in @($d.reconciliation.sections.PSObject.Properties.Name)) {
  $old=$d.reconciliation.sections.$key

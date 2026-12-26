@@ -95,7 +95,8 @@ test('direct Maintenance Center navigation matches recovery guidance',()=>{
  assert.match(layout,/menu\.Items\.Add\(maintenance\)/);
  assert.doesNotMatch(layout,/help\.DropDownItems\.Add\(maintenance\)/);
  const app=read('src/App.tsx');
- assert.match(app,/Open Maintenance Center → Database Recovery Center/);
+ assert.equal(app.match(/Open Maintenance Center for recovery details/g)?.length,2);
+ assert.doesNotMatch(app,/Open Maintenance Center → Database Recovery Center/);
  assert.match(app,/Open Maintenance Center for recovery/);
  assert.doesNotMatch(app,/Open Help & maintenance/);
 });
@@ -277,4 +278,21 @@ test('maintenance menu does not use the read-only PowerShell HOME automatic vari
  assert.doesNotMatch(menu,/\$home\b/i);
  assert.match(menu,/\$quickActionsTab=New-Object Windows\.Forms\.TabPage/);
  assert.match(menu,/\$quickActionsTab\.Controls\.Add\(\$button\)/);
+});
+
+test('held desktop routes once to read-only results after update checks, with an explicit way back',()=>{
+ const menu=read('scripts/windows-maintenance-center.ps1'),ui=read('scripts/show-windows-recovery-center.ps1');
+ const start=menu.indexOf('# Take the direct read-only route');
+ assert.ok(start>menu.indexOf('if ($busyStopped)'));
+ const route=menu.slice(start,menu.indexOf("$maintenanceStage='opening maintenance menu'",start));
+ assert.match(route,/-not \$ordinary.*-not \$mayHaveHold.*-not \$interruption/);
+ assert.match(route,/-not \$RegisteredOriginalProject -and -not \$billingDetailsShown/);
+ assert.match(route,/\.ars-writer-loss\.json/);
+ assert.match(route,/\$billingDetailsShown=\$true[\s\S]*show-windows-recovery-center.ps1.*-FromBillingHold/);
+ assert.doesNotMatch(route,/Remove-Item|Start-Process|Stop-Process|Set-Content/);
+ assert.match(ui,/\$form.Tag='maintenance-menu'/);
+ assert.match(ui,/\$code -ceq 'CHECKS' -and \$Data.idleExceptionReported -is \[bool\]/);
+ assert.match(ui,/\$status.Text -replace '\\r\?\\n',\[Environment\]::NewLine/);
+ assert.match(ui,/Support code ARS-CHECKS.*\s+\$refresh.Visible=\$false/);
+ assert.match(menu,/\$data.operationalReady -is \[bool\] -and \$data.operationalReady/);
 });

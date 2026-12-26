@@ -216,7 +216,7 @@ function Get-ArsMaintenanceSummary {
      $count=$reader.ReadBlock($buffer,0,$buffer.Length)
      if ($count -gt 0 -and $count -lt $buffer.Length) {
       $data=(-join $buffer[0..($count-1)]) | ConvertFrom-Json
-      $ready=$data.ok -eq $true -and $data.status -eq 'ready' -and $data.database -eq 'reachable' -and $data.sourceOfTruth -eq 'normalized' -and $data.businessTrafficAllowed -eq $true
+      $ready=$data.ok -eq $true -and $data.status -eq 'ready' -and $data.database -eq 'reachable' -and $data.sourceOfTruth -eq 'normalized' -and $data.businessTrafficAllowed -is [bool] -and $data.businessTrafficAllowed -and $data.operationalReady -is [bool] -and $data.operationalReady
      }
     } finally { $reader.Dispose() }
    } finally { $response.Dispose() }
@@ -227,7 +227,8 @@ function Get-ArsMaintenanceSummary {
   $release=Get-Content -LiteralPath (Join-Path $root 'PILOT-RELEASE.json') -Raw -ErrorAction Stop | ConvertFrom-Json
   if ($release.commit -is [string] -and $release.commit -cmatch '^[0-9a-f]{40}$') {$buildId=$release.commit.Substring(0,12)}
  } catch {}
- $guidance=if ($held -or $interruption) {'Attention required. Keep the existing database. Open Database recovery or review the interrupted update.'}
+ $guidance=if ($incidentState -ceq 'review-required' -and -not $interruption) {'The previous session needs a check. Open billing details to see the result.'}
+ elseif ($held -or $interruption) {'Attention required. Keep the existing database. Open Database recovery or review the interrupted update.'}
  elseif (-not $build -or -not $config) {'Application files or configuration need review. Contact support; do not reinstall or reset the database.'}
  elseif ($ready) {'POS is responding and the database reports ready. No repair is recommended by this check.'}
  else {'POS is not currently confirmed ready. If billing cannot open normally, use Database recovery.'}
@@ -318,7 +319,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
   $refreshStatus.Add_Click($updateStatus)
   $items=@(
    @{id='update';label='Software updates';primary=$true},
-   @{id='database-recovery';label='Check / recover database';primary=$true},
+   @{id='database-recovery';label='Billing details';primary=$true},
    @{id='recovery';label='Review interrupted update';primary=$false},
    @{id='cloud-request-review';label='Find cloud recovery request';primary=$false},
    @{id='shutdown';label='Prepare maintenance shutdown';primary=$false},
@@ -383,6 +384,7 @@ $maintenanceStage='checking installation'
   & (Join-Path $operationScripts 'show-windows-installed-recovery-review.ps1')
   return
  }
+ $billingDetailsShown=$false
  while ($true) {
   # A toolkit transaction is support-only until native acceptance passes.
   $bootstrapTransaction=Join-Path (Split-Path -Parent $installedControl) 'recovery-bootstrap-transaction'
@@ -616,6 +618,19 @@ $maintenanceStage='checking installation'
     if (Show-ArsSetupPage 'Update preparation paused' 'The existing POS is safely stopped. You may cancel preparation and reopen the unchanged installation. All recovery archives will be retained. No release will be switched and no database will be restored.' 'Cancel preparation') {
      & (Join-Path $operationScripts 'cancel-windows-maintenance.ps1') -DesktopLaunch
     }
+    break
+   }
+  }
+  # Take the direct read-only route only after higher-priority interruptions.
+  # Older registered operations keep their original invocation contract.
+  if (-not $ordinary -and -not $mayHaveHold -and -not $interruption -and
+      -not $RegisteredOriginalProject -and -not $billingDetailsShown) {
+   $incident=Join-Path (Split-Path -Parent $control) 'runtime\.ars-writer-loss.json'
+   if (Test-Path -LiteralPath $incident -PathType Leaf) {
+    $billingDetailsShown=$true
+    $maintenanceStage='checking previous session'
+    $choice=@(& (Join-Path $operationScripts 'show-windows-recovery-center.ps1') -FromBillingHold)
+    if ($choice.Count -eq 1 -and $choice[0] -ceq 'maintenance-menu') {continue}
     break
    }
   }

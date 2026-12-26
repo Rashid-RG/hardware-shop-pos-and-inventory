@@ -74,7 +74,7 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
    return;
   }
   publish(ok,body);
-  nextPoll=finished+(['checking','unavailable','recovery-checking'].includes(previous)?2000:15000);
+  nextPoll=finished+(['checking','unavailable','recovery-checking'].includes(previous)?2000:previous==='ready'?15000:5000);
  }
  return {tick:(force=false)=>poll(force,true),dispose(){disposed=true;pending?.abort();pending=null;}};
 }

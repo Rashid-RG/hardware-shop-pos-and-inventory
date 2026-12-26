@@ -1,0 +1,95 @@
+name: ARS desktop continuity TEST
+on:
+  push:
+    branches: ['codex/ars-desktop-continuity-test']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Parse both dialogs and check idle incident routing in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($script in 'scripts/windows-maintenance-center.ps1','scripts/show-windows-recovery-center.ps1') {
+            $tokens=$null
+            $errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) {throw $errors[0]}
+          }
+          ./tests/credit-review-routing.ps1
+      - name: Worker crashes, cancellation, signature checks and update preparation
+        run: |
+          # The installed runtime rejects path aliases. Avoid the runner short TEMP name.
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          $tokens=$null
+          $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/show-windows-recovery-center.ps1).Path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw 'Recovery Center parsing failed' }
+          node --test tests/desktop-connection-presentation.test.mjs tests/windows-maintenance-usability.test.mjs tests/customer-consent-incarnation.test.mjs tests/customer-consent-review.test.mjs tests/customer-consent-sync.test.mjs tests/customer-email-consent-recovery.test.mjs tests/customer-email-preferences-ui.test.mjs tests/customer-email-preferences.test.mjs tests/idle-exception-restart.test.mjs tests/windows-desktop-close-lifecycle.test.mjs tests/windows-desktop-restart-checkpoint.test.mjs tests/windows-desktop-resume.test.mjs tests/windows-native-startup-progress.test.mjs tests/workspace-resume.test.mjs tests/idle-exception-guidance.test.mjs tests/idle-recovery-preparation.test.mjs tests/writer-loss-inspection.test.mjs tests/windows-download-worker.test.mjs tests/windows-one-click-update-preparation.test.mjs tests/download-signed-update.test.mjs tests/automatic-desktop-update.test.mjs tests/desktop-update-monitor.test.mjs tests/windows-offered-update-preparation.test.mjs tests/windows-update-status-and-menu.test.mjs tests/windows-update-feed-provisioning.test.mjs
+
+  native-recovery:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run build
+      - name: Actual compiled Windows server startup, transactions and protected writer-loss acceptance
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $postgresRoot=Join-Path $env:ProgramFiles 'PostgreSQL'
+          $bin=Get-ChildItem -LiteralPath $postgresRoot -Directory | Where-Object {Test-Path (Join-Path $_.FullName 'bin/initdb.exe')} | Sort-Object {[int]$_.Name} -Descending | Select-Object -First 1
+          if (-not $bin) {throw 'Native PostgreSQL tools unavailable.'}
+          ./scripts/test-windows-native-startup-ci.ps1 -Project (Get-Location).Path -PostgresBin (Join-Path $bin.FullName 'bin')
+
+  desktop-host:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile the Windows host with a disposable icon and exercise its retry boundary
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Add-Type -AssemblyName System.Drawing
+          $icon=Join-Path $env:RUNNER_TEMP 'test.ico'
+          $file=[IO.File]::Create($icon)
+          try {[Drawing.SystemIcons]::Application.Save($file)} finally {$file.Dispose()}
+          $dest=Join-Path $env:RUNNER_TEMP 'temporary-host'
+          ./scripts/build-windows-desktop-host.ps1 -Destination $dest -Icon $icon
+          $assembly=[Reflection.Assembly]::LoadFrom((Join-Path $dest 'ARS-Distributors.exe'))
+          $method=$assembly.GetType('ArsDesktop',$true).GetMethod('ShouldRetry',[Reflection.BindingFlags]'NonPublic, Static')
+          $cases=0
+          foreach($code in 0,1,23,74) {
+            foreach($mask in 0..15) {
+              $prior=if ($mask -band 8) {'1'} else {''}
+              $retry=$method.Invoke($null,[object[]]@($code,[bool]($mask -band 1),[bool]($mask -band 2),[bool]($mask -band 4),$prior))
+              if ($retry -ne ($code -eq 74 -and $mask -eq 0)) {throw "Unexpected retry for $code mask $mask"}
+              $cases++
+            }
+          }
+          Write-Host "$cases compiled host retry cases passed"
+

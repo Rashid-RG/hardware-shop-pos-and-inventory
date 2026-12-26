@@ -1,5 +1,5 @@
 # Offline recovery center; isolated tests and review evidence only, no POS startup, live restore or marker clearance.
-param()
+param([switch]$FromBillingHold)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -706,6 +706,13 @@ $allTools.SetBounds(334,492,330,30)
 $allTools.Visible=$false
 $form.Controls.Add($allTools)
 $form.Controls.Add($advancedRecovery)
+if ($FromBillingHold) {
+ $otherTools=New-Object Windows.Forms.Button
+ $otherTools.Text='Other tools'
+ $otherTools.SetBounds(526,490,148,34)
+ $otherTools.Add_Click({$form.Tag='maintenance-menu';$form.Close()})
+ $form.Controls.Add($otherTools)
+}
 $recoveryActions=[ordered]@{activation=$activation;backupTest=$backupTest;freshBackup=$freshBackup;review=$review;verifyReview=$verifyReview;continuationImport=$continuationImport;approval=$approval;drain=$drain}
 $recoveryActionBounds=@{}
 foreach ($key in $recoveryActions.Keys) {$recoveryActionBounds[$key]=$recoveryActions[$key].Bounds}
@@ -839,7 +846,7 @@ $copySummary.Add_Click({
  if (-not $script:supportSummary) {return}
  try {
   [Windows.Forms.Clipboard]::SetText($script:supportSummary)
-  $copySummary.Text='Copied - share with your administrator'
+  $copySummary.Text='Copied - nothing sent automatically'
   if (-not $advancedRecovery.Checked) {
    $sub.Text='Paste the summary into a message to your administrator.'
    $status.Text=$script:cashierMessage.Replace('Select Copy support summary and share it with your administrator.','Summary copied. Nothing has been sent automatically.')
@@ -948,22 +955,28 @@ Do not repeat an unconfirmed sale or payment. Do not reinstall or restore a back
   }
   $help='A database check took too long.'+[Environment]::NewLine+$help
  }
- return "Billing is paused. Do not repeat a sale or payment.
-
-Select Copy support summary and share it with your administrator.
-You do not need to fill in a form or choose a backup.
-
-$help
-
-Support code ARS-$code
-Do not reinstall or restore a backup."
+ if ($code -ceq 'CHECKS' -and $Data.idleExceptionReported -is [bool] -and $Data.idleExceptionReported) {
+  $help='ARS recorded an application error while idle. No work was active at that instant. An administrator must verify the previous session before billing can resume.'
+ }
+ # Use CRLF so the native multiline text box keeps sentence boundaries.
+ return (@(
+  $help
+  ''
+  'Select Copy support summary and share it with your administrator.'
+  'If already shared, no further action is needed here.'
+  ''
+  "Support code ARS-$code"
+  'Do not repeat an unconfirmed sale or payment. Do not reinstall or restore a backup.'
+ ) -join [Environment]::NewLine)
 }
 $script:cashierMessage=$status.Text
 $allTools.Add_CheckedChanged({Set-ArsSupportSummary;Update-ArsRecoveryPresentation})
 $advancedRecovery.Add_CheckedChanged({
+ $refresh.Visible=$true
  Set-ArsSupportSummary
  $allTools.Checked=$false
  $allTools.Visible=$advancedRecovery.Checked
+ if ($FromBillingHold) {$otherTools.Visible=-not $advancedRecovery.Checked}
  Set-ArsRecoveryRecommendation
  if ($advancedRecovery.Checked) {
   $script:cashierMessage='Select Check again for the current billing status.'
@@ -1283,6 +1296,7 @@ $refresh.Add_Click({
   $status.Text='Recovery diagnostics unavailable at stage: '+$diagnosticStage+'. Contact RS Nextward support. Existing data and evidence retained; no recovery authorized.'
  } finally {
   if ($cashierMode) {
+   $status.Text=$status.Text -replace '\r?\n',[Environment]::NewLine
    $script:cashierMessage=$status.Text
    # The detailed report needs a verified snapshot. When unavailable, copy
    # only a fixed support code and safety instructions, never raw diagnostics.
@@ -1295,8 +1309,12 @@ $refresh.Add_Click({
     if (-not $script:supportSummary) {
      Set-ArsSupportSummary (Get-ArsCashierHandoff $script:cashierMessage)
     }
-    $sub.Text='Next step  |  Share the support summary'
-    $notice.Text='Copying does not send a message or change your records.'
+    $sub.Text='Billing paused  |  Administrator review'
+    if ($script:cashierMessage -match '(?m)^Support code ARS-CHECKS\r?$') {
+     $refresh.Visible=$false
+     $notice.Text='These checks require review. Refreshing or reinstalling will not resolve them.'
+    }
+    else {$notice.Text='Copying does not send a message or change your records.'}
     $form.ActiveControl=$copySummary
    }
   }
@@ -1309,4 +1327,7 @@ $form.Add_Shown({
  $form.ActiveControl=$refresh
  if (-not $advancedRecovery.Checked) {$refresh.PerformClick()}
 })
-try { [void]$form.ShowDialog() } finally { $form.Dispose() }
+try {
+ [void]$form.ShowDialog()
+ if ($FromBillingHold -and $form.Tag -ceq 'maintenance-menu') {return 'maintenance-menu'}
+} finally { $form.Dispose() }

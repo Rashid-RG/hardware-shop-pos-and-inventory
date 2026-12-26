@@ -291,13 +291,43 @@ test('sign-in and checkout distinguish automatic waiting from administrator help
   const transient=textFor(start,variable,'checking');
   assert.match(transient,/Keep ARS open.*automatically/);
   assert.doesNotMatch(transient,/reinstall|support|Recovery Center|form/);
-  assert.ok(app.includes(variable+"!=='checking'&&"+variable+"!=='recovery-checking'&&<button"));
+  assert.doesNotMatch(app,/Check connection|Check billing status/);
   const automatic=textFor(start,variable,'recovery-checking');
   assert.match(automatic,/Keep (ARS|the application) open/);
   assert.doesNotMatch(automatic,/Database Recovery Center|Copy support/);
   const help=textFor(start,variable,'recovery-required');
-  assert.match(help,/Maintenance Center.*Database Recovery Center.*[Ff]ollow the step shown/);
+  assert.match(help,/Open Maintenance Center for recovery details/);
   assert.match(help,/No form is needed/);
  }
  assert.match(app,/disabled=\{!workspaceReady\|\|billingPaused\}[^>]*[\s\S]*?billingPaused \? 'Billing paused'/);
+});
+
+test('desktop sign-in observes a hold before credentials, ignores connection loss and resumes on fresh proof',async()=>{
+ const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+ const begin=app.indexOf('const desktopSignIn='),end=app.indexOf('const handleLogin =',begin);
+ assert.ok(begin>=0&&end>begin);
+ let clock=0,status=null,timer,dispose,requests=0;
+ const events=new Map();
+ const eventTarget={addEventListener:(k,v)=>events.set(k,v),removeEventListener:k=>events.delete(k)};
+ const responses=[{database:'recovery-required'},null,ready];
+ const code=stripTypeScriptTypes(app.slice(begin,end));
+ runInNewContext(code,{
+  window:{...eventTarget,location:{hostname:'127.0.0.1'},setInterval:fn=>{timer=fn;return 1;},clearInterval:()=>{timer=null;}},
+  document:{...eventTarget,visibilityState:'visible'},sessionToken:null,isLoggingIn:false,
+  checkingLoginDatabase:false,loginDatabaseStatus:null,AbortSignal,
+  setLoginDatabaseStatus:fn=>{status=fn(status);},useEffect:cb=>{dispose=cb();},
+  createDesktopReadinessMonitor:options=>createDesktopReadinessMonitor({...options,now:()=>clock}),
+  fetch:async(url,opts)=>{
+   requests++;
+   assert.equal(url,'/api/ready');assert.equal(opts.body,undefined);
+   assert.equal(opts.method??'GET','GET');
+   return reply(responses.shift());
+  }
+ });
+ const flush=()=>new Promise(resolve=>setImmediate(resolve));
+ await flush();assert.equal(status,'recovery-required');
+ clock=6000;timer();await flush();assert.equal(status,'recovery-required');
+ clock=6100;events.get('visibilitychange')();await flush();
+ assert.equal(status,'ready');assert.equal(requests,3);
+ dispose();assert.equal(events.size,0);assert.equal(timer,null);
 });

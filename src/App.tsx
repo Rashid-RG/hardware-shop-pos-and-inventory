@@ -101,8 +101,6 @@ export default function App() {
   const [desktopUpdate, setDesktopUpdate] = useState<string | null>(null);
   const [desktopConnection,setDesktopConnection]=useState('unknown');
   const pauseGeneration=React.useRef(0);
-  const checkBillingNow=React.useRef<null|(()=>Promise<void>)>(null);
-  const [checkingBilling,setCheckingBilling]=useState(false);
   const billingPaused=['checking','recovery-required','recovery-checking','protected','unavailable'].includes(desktopConnection);
   // Local diagnostic only: preserve the open invoice/workspace and never
   // retry a mutation, sign the user out, or reset database protection.
@@ -115,17 +113,12 @@ export default function App() {
       show:(status:string)=>setDesktopConnection(status)
     });
     const check=(force=false)=>{if(document.visibilityState!=='hidden')void monitor.tick(force);};
-    checkBillingNow.current=async()=>{
-      setCheckingBilling(true);
-      try{await monitor.tick(true);}
-      finally{setCheckingBilling(false);}
-    };
     const wake=()=>check(true);
     wake();
     const timer=window.setInterval(()=>check(),2000);
     window.addEventListener('focus',wake);
     document.addEventListener('visibilitychange',wake);
-    return ()=>{checkBillingNow.current=null;monitor.dispose();window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
+    return ()=>{monitor.dispose();window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
   },[sessionToken]);
   // Keep a manual close from racing an idle writer recheck. An operating
   // system shutdown still uses the existing native shutdown and evidence path.
@@ -582,36 +575,40 @@ export default function App() {
     finally {setCheckingLoginDatabase(false);}
   };
 
-  // Readiness polling never resubmits credentials or a transaction. A healthy
-  // reply permits the user to sign in again; recovery-required stays protected.
-  useEffect(() => {
-    if (sessionToken || checkingLoginDatabase || loginDatabaseStatus===null || loginDatabaseStatus==='ready') return;
-    const controller = new AbortController();
-    let pending = false;
-    const poll = async () => {
-      if (pending || controller.signal.aborted || document.visibilityState==='hidden') return;
-      pending = true;
-      try {
-        const response = await fetch('/api/ready', {cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(8000)])});
-        const data = await response.json();
-        if (controller.signal.aborted) return;
-        setLoginDatabaseStatus(current => {
-          if (current===null||current==='ready')return current;
-          return desktopConnectionStatus(response.ok,data,current);
-        });
-      } catch {
-        // Restore manual status checks after a failed poll, preserving any hold.
-        if(!controller.signal.aborted)setLoginDatabaseStatus(current=>
-          current==='checking'?desktopConnectionStatus(false,null,current):current);
-      }
-      finally { pending = false; }
+  // Poll anonymously on the desktop, including before a failed sign-in.
+  // Reuse the wake-aware monitor. A stale response cannot release a hold.
+  const desktopSignIn=['localhost','127.0.0.1'].includes(window.location.hostname);
+  const watchSignIn=!sessionToken&&!isLoggingIn&&!checkingLoginDatabase&&
+    (desktopSignIn||!!loginDatabaseStatus&&loginDatabaseStatus!=='ready');
+  useEffect(()=>{
+    if(!watchSignIn)return;
+    const monitor=createDesktopReadinessMonitor({
+      read:(signal:AbortSignal)=>fetch('/api/ready',{cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(8000)])}),
+      show:(value:string)=>setLoginDatabaseStatus(current=>{
+        if(value==='ready')return current===null?null:'ready';
+        if(value==='recovery-checking'||value==='recovery-required')return value;
+        if(current==='recovery-required'||current==='recovery-checking')return 'recovery-required';
+        if(value==='checking'||value==='protected')return value;
+        return 'unavailable';
+      })
+    });
+    const tick=(force=false)=>{if(document.visibilityState!=='hidden')void monitor.tick(force);};
+    const wake=()=>tick(true);
+    wake();
+    const timer=window.setInterval(()=>tick(),2000);
+    window.addEventListener('focus',wake);
+    document.addEventListener('visibilitychange',wake);
+    return ()=>{
+      monitor.dispose();
+      window.clearInterval(timer);
+      window.removeEventListener('focus',wake);
+      document.removeEventListener('visibilitychange',wake);
     };
-    const timer = window.setInterval(() => void poll(), 3000);
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [loginDatabaseStatus,sessionToken,checkingLoginDatabase]);
+  },[watchSignIn]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(isLoggingIn||checkingLoginDatabase||['protected','recovery-required','recovery-checking','checking'].includes(loginDatabaseStatus||''))return;
     setIsLoggingIn(true);
     setLoginError('');
     setLoginDatabaseStatus(null);
@@ -628,6 +625,7 @@ export default function App() {
         if(response.status===503){
           setLoginPassword('');
           await checkLoginDatabase();
+          return;
         }
         throw new Error(data.error || 'Login failed');
       }
@@ -1399,10 +1397,9 @@ export default function App() {
             </div>
           </div>
 
-          {loginDatabaseStatus ? <section role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-slate-800 space-y-2">
+          {loginDatabaseStatus && !(loginError && (loginDatabaseStatus==='ready'||loginDatabaseStatus==='unavailable')) ? <section role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-slate-800 space-y-2">
             <p className="font-bold">{loginDatabaseStatus==='ready'?'Connection verified':loginDatabaseStatus==='checking'?'Reconnecting to your business data':loginDatabaseStatus==='recovery-checking'?'Checking recovery automatically':loginDatabaseStatus==='recovery-required'?'Billing paused for review':loginDatabaseStatus==='protected'?'Maintenance in progress':'Service temporarily unavailable'}</p>
-            <p>{loginDatabaseStatus==='ready'?'You can try signing in again.':loginDatabaseStatus==='checking'?'Keep ARS open. We’re checking automatically. Do not repeat an unconfirmed sale or payment.':loginDatabaseStatus==='recovery-checking'?'Billing is paused while the system checks the database. Keep the application open. Do not repeat an unconfirmed transaction. If checks continue for a long time, open Maintenance Center.':loginDatabaseStatus==='recovery-required'?'Open Maintenance Center for recovery. Select Database Recovery Center and follow the step shown. No form is needed to check status. Do not reinstall or repeat an unconfirmed sale or payment.':'Check the service again. If unavailable, contact RS Nextward support.'}</p>
-            {loginDatabaseStatus!=='checking'&&loginDatabaseStatus!=='recovery-checking'&&<button type="button" disabled={checkingLoginDatabase||isLoggingIn} onClick={checkLoginDatabase} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">{checkingLoginDatabase?'Checking…':'Check connection'}</button>}
+            <p>{loginDatabaseStatus==='ready'?'You can sign in now.':loginDatabaseStatus==='checking'?'Keep ARS open. We’re checking automatically. Do not repeat an unconfirmed sale or payment.':loginDatabaseStatus==='recovery-checking'?'Keep ARS open. We’re checking the previous session automatically.':loginDatabaseStatus==='recovery-required'?'Open Maintenance Center for recovery details. No form is needed. Do not repeat an unconfirmed sale or payment.':'Keep ARS open. The connection is checked automatically.'}</p>
           </section> : loginError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{loginError}</p>}
 
           <button
@@ -1706,11 +1703,7 @@ export default function App() {
           </div>
           {desktopConnection!=='unknown'&&desktopConnection!=='ready'&&<div role="status" className="mx-auto mt-2 max-w-[1800px] rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-slate-800">
             <strong>{desktopConnection==='recovery-checking'?'Automatic recovery checks in progress':desktopConnection==='recovery-required'?'Billing paused for review':desktopConnection==='checking'?'Reconnecting to your business data':desktopConnection==='protected'?'Maintenance in progress':'Connection temporarily unavailable'}</strong>
-            <span className="ml-2">{desktopConnection==='recovery-checking'?'Keep ARS open. Billing will resume if the checks pass. No form is needed.':desktopConnection==='recovery-required'?'Open Maintenance Center → Database Recovery Center. Follow the step shown. No form is needed to check status. Do not reinstall.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'Keep ARS open. We’re checking automatically.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
-            {desktopConnection!=='checking'&&desktopConnection!=='recovery-checking'&&<button type="button" disabled={checkingBilling} onClick={()=>void checkBillingNow.current?.()}
-              className="ml-2 rounded-md border border-amber-400 bg-white px-3 py-1 font-semibold disabled:opacity-60">
-              {checkingBilling?'Checking…':'Check billing status'}
-            </button>}
+            <span className="ml-2">{desktopConnection==='recovery-checking'?'Keep ARS open. Billing will resume if the checks pass. No form is needed.':desktopConnection==='recovery-required'?'Open Maintenance Center for recovery details. No form is needed.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'Keep ARS open. We’re checking automatically.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
           </div>}
         </header>
         <div className="p-2 sm:px-3">
