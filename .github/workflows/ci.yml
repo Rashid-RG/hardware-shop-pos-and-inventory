@@ -65,6 +65,7 @@ on:
   # Explicit release-candidate trigger; ordinary development commits do not rerun full CI.
   push:
     branches:
+      - codex/ars-background-wake-ownership-test
       - codex/dell-110-consent-fix-test
       - codex/windows-v1.0.10-recovery-reliability
       - codex/windows-v1.0.11-reliability
@@ -788,7 +789,7 @@ jobs:
           retention-days: 14
 
   windows:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/dell-110-consent-fix-test'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test')
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -829,7 +830,7 @@ jobs:
           path: .wake-previous
           sparse-checkout: server.ts
           sparse-checkout-cone-mode: false
-      - name: Run writer tests on disposable Windows PostgreSQL
+      - name: Check suspended pre-commit ownership and one write on disposable Windows PostgreSQL
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -876,7 +877,7 @@ jobs:
             & "$bin\pg_ctl.exe" -D $data -m fast -w stop
           }
   native-recovery:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/dell-110-consent-fix-test'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test')
     runs-on: windows-latest
     timeout-minutes: 35
     steps:

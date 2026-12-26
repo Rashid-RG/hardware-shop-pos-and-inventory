@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,7 +20,7 @@ function fixture(t,overrides={}){
  const pipe='ars-pos-'+'2'.repeat(32);
  const marker={pid:12,schema:1,reason:'writer-lease-lost',reconciliationRequired:true};
  const checkpoint={pid:12,pipe};
- const context={fs,path,Buffer,classifyWriterFailure,desktopCheckpoint:{},managedDesktopCheckpoint:false,
+ const context={stageScope:new AsyncLocalStorage(),fs,path,Buffer,classifyWriterFailure,desktopCheckpoint:{},managedDesktopCheckpoint:false,
    process:{pid:12,platform:'win32',env:{ARS_DESKTOP_SHUTDOWN_PIPE:pipe}},
    installedStartupLocations:()=>({control,runtime:control}),checkpointName:()=>'checkpoint',
    readDesktopEvidence:file=>path.basename(file)==='checkpoint'?checkpoint:marker,parseDesktopEvidence:x=>x,
@@ -27,7 +28,7 @@ function fixture(t,overrides={}){
    pendingMutationRequests:0,writerHeartbeatRetrying:false,...overrides};
  const write=vm.runInNewContext(js,context);
  return {marker,checkpoint,files:()=>fs.readdirSync(control),read:()=>JSON.parse(fs.readFileSync(path.join(control,fs.readdirSync(control)[0]),'utf8')),
-   save:(err=Error('private details'),activity='unsettled-or-unknown')=>write(err,'heartbeat',{activity})};
+   save:(err=Error('private details'),activity='unsettled-or-unknown',origin='heartbeat')=>write(err,origin,{activity})};
 }
 test('ordinary unsettled loss records only safe categories once without recovery authority',t=>{
  const f=fixture(t);f.save(Object.assign(Error('sensitive'),{code:'ECONNRESET'}));f.save();
@@ -59,5 +60,23 @@ test('recovery distinguishes background delay, unsettled activity, stale and neg
   assert.equal(f.read().classification,classification);
   assert.equal(f.read().recoveryAllowed,false);
   assert.equal(f.read().startupAllowed,false);
+ }
+});
+
+test('wake timeout identifies only the active stage and grants no replay',async t=>{
+ const stageScope=new AsyncLocalStorage();
+ for(const open of [true,false]){
+  const f=fixture(t,{stageScope,writerHeartbeatRetrying:true});
+  await stageScope.run({name:'outstanding-schedules',open,cycle:'private details'},async()=>{
+   await Promise.resolve();
+   f.save(Error('Query read timeout'),undefined,'commit');
+  });
+  const r=f.read();
+  assert.equal(r.origin,'commit');
+  assert.equal(r.backgroundStage,open?'outstanding-schedules':null);
+  assert.equal(r.classification,'query-read-timeout');
+  assert.equal(r.heartbeatRetrying,true);
+  assert.equal(r.automaticReplayAllowed,false);
+  assert.doesNotMatch(JSON.stringify(r),/private details/);
  }
 });

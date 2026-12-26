@@ -20,7 +20,7 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  testContext.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const identity={pid:process.pid,pipe:'ars-pos-'+'1'.repeat(32)},file=path.join(root,checkpointName(identity.pipe));
  let t=90000,reads=0,release;
- let db;
+ let db,transaction,ownerPid,observedTimeout=false;
  if(process.env.ARS_WAKE_ISOLATED_PG==='1'){
   const url=new URL(process.env.DATABASE_URL);
   assert.equal(url.origin,'null');
@@ -32,6 +32,14 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
   const {default:pg}=await import('pg');
   db=new pg.Client({connectionString:url.href,query_timeout:5000,connectionTimeoutMillis:5000});
   await db.connect();
+  if(order==='suspended-fence'){
+   ownerPid=db.processID;
+   transaction=new pg.Client({connectionString:url.href,query_timeout:5000,connectionTimeoutMillis:5000});
+   await transaction.connect();
+   testContext.after(()=>transaction.end());
+   assert.notEqual(transaction.processID,ownerPid);
+   await transaction.query('CREATE TEMP TABLE stage_receipts(id integer)');
+  }
   // A client-side timeout may leave pg_sleep executing on the server.
   // Drain this fixture's own queue and confirm release before the next case.
   let acquired=false;
@@ -54,9 +62,27 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  singleWriterLease:{async query(sql,args){
    reads++;
    if(order==='suspended-fence'){
-    if(reads===1){t+=60000;throw Error('Query read timeout');}
+    if(reads===1){
+     assert.match(sql.text,/^SELECT EXISTS .*pg_locks/);
+     assert.equal(sql.query_timeout,5000);
+     // Advance the simulated desktop clock with the actual SELECT pending.
+     // The coalesced watchdog must wait for the schedule, never deadlock it.
+     const delayed=db?db.query({...sql,text:sql.text+' FROM pg_sleep(5.5)'}):Promise.reject(Error('Query read timeout'));
+     t+=60000;
+     void verify(ctx.singleWriterLease,true);
+     try{await delayed;assert.fail('Expected a client-side deadline');}
+     catch(error){
+      assert.equal(error.message,'Query read timeout');
+      observedTimeout=true;
+      throw error;
+     }
+    }
     assert.equal(ctx.writerHeartbeatRetrying,true);
     assert.equal(ctx.backgroundMutationActive,reads===2);
+    if(db){
+     assert.equal(db.processID,ownerPid);
+     return db.query(sql,args);
+    }
     return {rows:[{owned:true}]};
    }
    if(order==='late-precheck'){
@@ -132,9 +158,19 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
   ctx.runOutstandingSchedules=async()=>{
    await Promise.resolve();
    const probe=vm.runInNewContext(stripTypeScriptTypes(code.slice(code.indexOf('const assertWriterBeforeCommit ='),code.indexOf('const acquireTransactionFence =')))+'\nassertWriterBeforeCommit',ctx);
-   await probe();
-   assert.equal(ctx.writerHeartbeatRetrying,true);
-   commits++;
+   if(transaction){
+    await transaction.query('BEGIN');
+    await transaction.query('INSERT INTO stage_receipts VALUES (1)');
+   }
+   try{
+    await probe();
+    assert.equal(ctx.writerHeartbeatRetrying,true);
+    if(transaction)assert.equal((await transaction.query('COMMIT')).command,'COMMIT');
+    commits++;
+   }catch(error){
+    if(transaction)await transaction.query('ROLLBACK');
+    throw error;
+   }
   };
  }
  const report=code.slice(code.indexOf('const observedBackgroundStage='),code.indexOf('const outstandingReportTimer='));
@@ -144,6 +180,11 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  if(order==='suspended-fence'){
   await work;
   await ctx.singleFlightWriterRead.waitForPending(ctx.singleWriterLease);
+  assert.equal(observedTimeout,true);
+  if(transaction){
+   assert.equal((await db.query('SELECT pg_backend_pid() AS pid')).rows[0].pid,ownerPid);
+   assert.deepEqual((await transaction.query('SELECT id FROM stage_receipts')).rows,[{id:1}]);
+  }
   assert.equal(commits,1);
   assert.equal(reads,3);
   assert.equal(ctx.writerHeartbeatRetrying,false);
