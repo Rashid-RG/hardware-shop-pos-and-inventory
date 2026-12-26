@@ -64,6 +64,10 @@ jobs:
             }
             $env:LAB_CLUSTER=(& "$bin\psql.exe" -X -h 127.0.0.1 -p 55432 -U postgres -d hardware_pos_ars -Atc 'SELECT system_identifier FROM pg_control_system()')
             $env:DATABASE_URL='postgresql://postgres@127.0.0.1:55432/hardware_pos_ci'
+            # Do not pass PowerShell 7 module locations to the native Windows PowerShell 5.1 workers.
+            $env:PSModulePath=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
+            powershell.exe -NoProfile -NonInteractive -Command "Get-Command Get-FileHash -ErrorAction Stop | Out-Null"
+            if ($LASTEXITCODE) {throw 'Windows PowerShell hashing command missing'}
             node --test tests/windows-protected-switch.integration.mjs tests/installed-update-coordinator.test.mjs tests/installed-update-transaction.test.mjs tests/installed-update-journal.test.mjs tests/installed-operational-restart.test.mjs
             if ($LASTEXITCODE) {throw 'transaction tests failed'}
             Remove-Item Env:DATABASE_URL
