@@ -130,7 +130,7 @@ function incident(state){
  quiet(state);
  return {id,diagnostic,drain:hash(drain),reportHash:sha,report:r,meta,archive:r.archive,inventory:{[z]:upload}};
 }
-async function compare(db,expected,r,inspect,fingerprintTables){
+async function compare(db,expected,r,inspect,fingerprintTables,snapshotCheck){
  async function check(){
   const a=await inspect(db,expected);
   need(a.state==='no-activity-observed'&&a.identityMatched===true&&a.otherSessions===0&&a.preparedTransactions===0&&a.applicationLocks===0,'Database identity, activity or pending transaction requires review');
@@ -148,6 +148,7 @@ async function compare(db,expected,r,inspect,fingerprintTables){
   need(Number.isSafeInteger(count)&&count>0,'Original customer table requires review');
   const empty='sales_transactions sales_transaction_items ars_invoice_requests ars_invoice_due_dates ars_gl_sales_returns customer_credit_payments supplier_payments ars_financial_movements ars_customer_cheques ars_supplier_cheques ars_historical_receivable_payments ars_historical_payable_payments ars_gl_journals ars_gl_lines ars_gl_import_settlements ars_gl_salary_payments ars_partner_capital_entries ars_editable_invoice_drafts';
   need(empty.split(' ').every(n=>t[n]?.rows===0),'Unexpected sales, payments, postings or invoice drafts');
+  if(snapshotCheck)await snapshotCheck(db,t,expected);
  }finally{await db.query('ROLLBACK');}
  await check();return count;
 }
@@ -195,7 +196,7 @@ async function closed(){
   s.setTimeout(3000,fail);s.once('connect',fail);s.once('error',e=>e.code==='ECONNREFUSED'?resolve():fail());
  });
 }
-async function observe(state,reg,backup){
+async function observe(state,reg,backup,snapshotCheck){
  const project=reg.project,rt=join(state,'runtime');
  const load=name=>import(pathToFileURL(join(project,'scripts',name+'.mjs')).href);
  const tables=await load('uninstall-table-fingerprints');
@@ -214,13 +215,13 @@ async function observe(state,reg,backup){
  const db=new (fromApp('pg').Client)({...opts,options:'-c default_transaction_read_only=on -c statement_timeout=15000'});
  try{
   await db.connect();
-  const customers=await compare(db,expected,backup.report,inspectRecoveryDatabase,tables.fingerprintPublicTables);
+  const customers=await compare(db,expected,backup.report,inspectRecoveryDatabase,tables.fingerprintPublicTables,snapshotCheck);
   console.log('Read-only match: 125 tables. Original customers:',customers,'| uploads matched:',live.fileCount);
   return {customers,uploads:live.digest};
  }finally{await db.end();}
 }
 let step='Windows environment';
-async function inspect(){
+async function inspect(snapshotCheck){
  need(process.platform==='win32'&&same(basename(env.USERPROFILE),'DELL')&&same(env.LOCALAPPDATA,join(env.USERPROFILE,'AppData','Local')),'Dell TEST Windows account required');
  need([22,24].includes(Number(process.versions.node.split('.')[0])),'Node 22.12+ or 24 required');
  need(!Object.keys(env).some(k=>/^(NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|ARS_RUNTIME_ROOT|PGHOST|PGSERVICE|PGOPTIONS|PGSSLMODE)$/i.test(k)&&env[k]),'Custom runtime settings detected');
@@ -246,7 +247,7 @@ async function inspect(){
  };
  step='read-only database and upload comparison';
  await recheck();
- const baseline=await observe(state,reg,backup);
+ const baseline=await observe(state,reg,backup,snapshotCheck);
  await recheck();
  return {local,project,assets,baseline,backup,recheck,state,reg};
 }
