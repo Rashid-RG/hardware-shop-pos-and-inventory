@@ -41,7 +41,7 @@ try{
  try{await writes.query("INSERT INTO sales_transactions VALUES(1,'invoice'); INSERT INTO customer_credit_payments VALUES(1,'credit'); INSERT INTO ars_editable_invoice_drafts VALUES(1,'draft'); INSERT INTO ars_gl_journals VALUES(1,'entry')");}finally{await writes.end();}
  const changed=await run();
  for(const key of ['noSales','noPayments','noDrafts','noPostings'])assert.equal(changed.checks[key],false);
- await assert.rejects(compareCurrent(db,expected,report,inspectRecoveryDatabase,async c=>c.query('DELETE FROM customers')),e=>e.code==='25006');
+ await assert.rejects(compareCurrent(db,expected,report,inspectRecoveryDatabase,async c=>c.query('DELETE FROM public.customers')),e=>e.code==='25006');
  assert.equal((await db.query('SELECT count(*)::int AS count FROM customers')).rows[0].count,3);
  console.log('PASS 125 tables, same-count drift, OID mismatch, report rejection, second session, sales, credit, drafts, journals, read-only rollback');
 }finally{await db.end();}
