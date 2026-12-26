@@ -22,6 +22,11 @@ export function useConfirmationDialog(){
   const resolve=pending.current;
   pending.current=null;setRequest(null);resolve?.(approved);
  };
+ useEffect(()=>{
+  const pause=()=>{if(pending.current)settle(false);};
+  window.addEventListener('ars-writes-paused',pause);
+  return ()=>window.removeEventListener('ars-writes-paused',pause);
+ },[]);
  useEffect(()=>()=>{const resolve=pending.current;pending.current=null;resolve?.(false);},[]);
  return {request,ask,settle};
 }

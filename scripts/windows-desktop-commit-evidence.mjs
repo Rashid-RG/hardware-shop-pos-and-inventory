@@ -13,7 +13,7 @@ function plainControl(control){
  if(!path.isAbsolute(control)||!same(fs.realpathSync(control),control)||!fs.lstatSync(control).isDirectory())throw Error('Invalid commit evidence directory.');
 }
 function name(pipe,id){return 'commit-intent-'+pipe.slice(8)+'-'+id+'.json';}
-export function createDesktopCommitEvidence({control,identity}){
+export function createDesktopCommitEvidence({control,identity,checkoutDigest=()=>undefined}){
  plainControl(control);
  if(!validIdentity(identity))throw Error('Registered desktop commit evidence identity required.');
  const binding=Object.freeze({pipe:identity.pipe,pid:identity.pid,databaseBindingDigest:identity.databaseBindingDigest,database:Object.freeze({...identity.database})});
@@ -28,7 +28,9 @@ export function createDesktopCommitEvidence({control,identity}){
    if(!xid(value))throw Error('Invalid PostgreSQL transaction ID.');
    plainControl(control);
    const id=randomBytes(16).toString('hex'),file=path.join(control,name(binding.pipe,id));
-   const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-commit-intent',id,...binding,xid:value,startupAllowed:false})+'\n');
+   const checkout=checkoutDigest();
+   if(checkout!==undefined&&!hex(checkout))throw Error('Invalid checkout checkpoint digest.');
+   const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-commit-intent',id,...binding,...(checkout?{checkout}:{}),xid:value,startupAllowed:false})+'\n');
    const fd=fs.openSync(file,'wx',0o600);
    try{if(fs.writeSync(fd,raw,0,raw.length,0)!==raw.length)throw Error('Incomplete commit intent.');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
    const retained=readDesktopEvidence(file,8192);

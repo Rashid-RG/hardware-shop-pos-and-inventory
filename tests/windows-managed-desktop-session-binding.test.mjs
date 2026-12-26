@@ -8,7 +8,7 @@ import {createHash} from 'node:crypto';
 import {openInstalledUpdateJournal} from '../scripts/installed-update-journal.mjs';
 import {prepareInstalledStartupHold} from '../scripts/installed-startup-evidence.mjs';
 import {retainColdRestartAuthorization,finalizeInstalledRestart,inspectOperationalRelease} from '../scripts/installed-operational-restart.mjs';
-import {captureManagedDesktopSessionBinding,inspectManagedDesktopRestartCheckpoint} from '../scripts/windows-managed-desktop-session-binding.mjs';
+import {observeLiveManagedDesktopBinding,captureManagedDesktopSessionBinding,inspectManagedDesktopRestartCheckpoint} from '../scripts/windows-managed-desktop-session-binding.mjs';
 import {createDesktopSessionCheckpoint,checkpointName} from '../scripts/windows-desktop-session-checkpoint.mjs';
 const intent={schema:1,id:'d'.repeat(32),previous:'a'.repeat(64),candidate:'b'.repeat(64)},backup='c'.repeat(64),expected={database:'hardware_pos_ars',databaseOid:'12345',systemIdentifier:'1234567890123456789'};
 class Client extends EventEmitter{
@@ -118,8 +118,8 @@ test('selected startup admits managed activity only after binding, and native re
  const begin=source.slice(source.indexOf('async function startServer()'),source.indexOf('let recoveryInitializationBoundary=0'));
  assert.ok(begin.indexOf('await acquireSingleWriterLease()')<begin.indexOf('await captureManagedDesktopSessionBinding'));
  assert.ok(begin.indexOf('await captureManagedDesktopSessionBinding')<begin.indexOf('desktopCheckpoint=createDesktopSessionCheckpoint'));
- assert.match(source,/if\(desktopCheckpoint&&!managedDesktopCheckpoint&&singleWriterLease\)/);
- assert.match(source,/if\(firstLoss&&desktopCheckpoint&&!managedDesktopCheckpoint\)/);
+ assert.match(source,/if\(desktopCheckpoint&&hasLiveDesktopBinding\(\)&&singleWriterLease\)/);
+ assert.match(source,/if\(firstLoss&&desktopCheckpoint&&hasLiveDesktopBinding\(\)\)/);
  const launcher=fs.readFileSync(new URL('../scripts/start-local.ps1',import.meta.url),'utf8');
  assert.match(launcher,/Complete-ArsVerifiedDesktopRestart .* -Managed:\$versionedRestart/);
  const review=fs.readFileSync(new URL('../scripts/windows-desktop-restart-review.ps1',import.meta.url),'utf8');
@@ -129,4 +129,13 @@ test('selected startup admits managed activity only after binding, and native re
  const cli=fs.readFileSync(new URL('../scripts/windows-managed-desktop-restart-review.mjs',import.meta.url),'utf8');
  assert.match(cli,/withMaintenanceSession\(c,.*withMaintenanceTableFence\(c,scope,.*withExclusiveDesktopReview/);
  assert.doesNotMatch(cli,/renameSync|unlinkSync|writeFileSync|verifyPinnedFinalBackup/);
+});
+
+test('live selected release needs this process startup proof and unchanged terminal evidence',async t=>{
+ const {loc,release,binding,folder}=await managedSession(t);
+ const observe=prior=>observeLiveManagedDesktopBinding(loc,release.project,release.version,prior,true);
+ assert.equal(observe(binding),binding);
+ assert.throws(()=>observe({...binding}),/changed/);
+ fs.appendFileSync(path.join(folder,'release-binding.json'),' ');
+ assert.throws(()=>observe(binding),/changed/);
 });

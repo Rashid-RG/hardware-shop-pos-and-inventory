@@ -92,7 +92,7 @@ test('a paid invoice confirmation cannot cross a billing pause, even after recon
   const deps={
    billingPaused:scenario==='paused',pauseGeneration:{current:0},cart:[{}],isSubmitting:false,
    checkoutUncertain:scenario==='uncertain',checkoutLock:{current:false},draftCanCheckout:true,
-   savedAction:{current:false},notify:{warning:text=>{warning=text;}},stockIssue:()=>null,
+   prepareCheckout:async()=>({revision:'test'}),savedAction:{current:false},notify:{warning:text=>{warning=text;}},stockIssue:()=>null,
    selectedCustomer:{id:'shop'},customers:[{id:'shop',shopId:'branch'}],taxConfig:{activeShopId:'branch'},
    activeSalesReps:[{id:'rep'}],selectedSalesRepId:'rep',paymentMethod:'Cash',invalidCreditTerms:false,
    invalidMixed:false,directCheque:false,mixedCheckout:false,needsInvoiceAccount:true,

@@ -69,26 +69,29 @@ function scoped(scope){
  return [text(scope.ownerId,200,true),text(scope.ownerCreatedAt,100,true),text(scope.shopId,200,true)];
 }
 export async function initInvoiceDraftStore(database){
- await database.query("CREATE TABLE IF NOT EXISTS ars_editable_invoice_drafts (owner_id TEXT NOT NULL, owner_created_at TEXT NOT NULL, shop_id TEXT NOT NULL, revision UUID NOT NULL, payload JSONB NOT NULL CHECK(jsonb_typeof(payload)='object'), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(owner_id,owner_created_at,shop_id))");
+ await database.query("CREATE TABLE IF NOT EXISTS ars_editable_invoice_drafts (owner_id TEXT NOT NULL, owner_created_at TEXT NOT NULL, shop_id TEXT NOT NULL, revision UUID NOT NULL, payload JSONB NOT NULL CHECK(jsonb_typeof(payload)='object'), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(owner_id,owner_created_at,shop_id)); ALTER TABLE ars_editable_invoice_drafts ADD COLUMN IF NOT EXISTS checkout_revision UUID");
 }
 function readRow(row){
  if(!row)return null;
  if(!uuid(row.revision))throw Error('Stored invoice draft revision invalid.');
- return {revision:row.revision,draft:parseEditableInvoiceDraft(row.payload),updatedAt:row.updated_at};
+ return {...(row.checkout_revision?{checkoutRevision:row.checkout_revision}:{}),revision:row.revision,draft:parseEditableInvoiceDraft(row.payload),updatedAt:row.updated_at};
 }
 export async function readInvoiceDraft(database,scope){
- const q=await database.query('SELECT revision,payload,updated_at FROM ars_editable_invoice_drafts WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3',scoped(scope));
+ const q=await database.query('SELECT revision,payload,updated_at,checkout_revision FROM ars_editable_invoice_drafts WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3',scoped(scope));
  return readRow(q.rows[0]);
 }
 // Compare-and-swap: stale windows cannot overwrite or discard newer work.
 // A null expected revision means create only. Never silently replace.
-export async function saveInvoiceDraft(database,scope,raw,expectedRevision){
+export async function saveInvoiceDraft(database,scope,raw,expectedRevision,prepare=false){
  const args=scoped(scope),draft=parseEditableInvoiceDraft(raw),revision=randomUUID();
  if(expectedRevision!==null&&!uuid(expectedRevision))throw Error('Expected invoice draft revision required.');
  const payload=JSON.stringify(draft);
+ // Only the server issues the protected revision. Checkout must consume it
+ // in the same transaction as stock, payment, account and invoice changes.
+ const marker=prepare?'$4::uuid':'NULL';
  const q=expectedRevision===null
-  ?await database.query('INSERT INTO ars_editable_invoice_drafts(owner_id,owner_created_at,shop_id,revision,payload) VALUES($1,$2,$3,$4,$5::jsonb) ON CONFLICT DO NOTHING RETURNING revision,payload,updated_at',[...args,revision,payload])
-  :await database.query('UPDATE ars_editable_invoice_drafts SET revision=$4,payload=$5::jsonb,updated_at=NOW() WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3 AND revision=$6 RETURNING revision,payload,updated_at',[...args,revision,payload,expectedRevision]);
+  ?await database.query('INSERT INTO ars_editable_invoice_drafts(owner_id,owner_created_at,shop_id,revision,payload,checkout_revision) VALUES($1,$2,$3,$4,$5::jsonb,'+marker+') ON CONFLICT DO NOTHING RETURNING revision,payload,updated_at,checkout_revision',[...args,revision,payload])
+  :await database.query('UPDATE ars_editable_invoice_drafts SET revision=$4,payload=$5::jsonb,checkout_revision='+marker+',updated_at=NOW() WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3 AND revision=$6 RETURNING revision,payload,updated_at,checkout_revision',[...args,revision,payload,expectedRevision]);
  return q.rows.length?{state:'saved',...readRow(q.rows[0])}:{state:'conflict'};
 }
 export async function discardInvoiceDraft(database,scope,expectedRevision){
@@ -96,4 +99,22 @@ export async function discardInvoiceDraft(database,scope,expectedRevision){
  if(!uuid(expectedRevision))throw Error('Expected invoice draft revision required.');
  const q=await database.query('DELETE FROM ars_editable_invoice_drafts WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3 AND revision=$4 RETURNING revision',[...args,expectedRevision]);
  return {state:q.rows.length?'discarded':'conflict'};
+}
+
+// Run inside runInvoiceDraftOperation. A missing receipt alone is never
+// permission to edit. Serialize with checkoutTransaction, prove the original
+// draft still exists, and invalidate its DELETE predicate before responding.
+// Repeating a lost recovery reply returns the same rotated revision.
+export async function resolvePreparedInvoice(client,scope,id){
+ if(!uuid(id))throw Error('Invalid invoice reference.');
+ const tx='tx-'+id;
+ const lock=await client.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS held',[tx]);
+ if(lock.rows[0]?.held!==true)return {state:'checking'};
+ const row=(await client.query('SELECT revision,payload,updated_at,checkout_revision FROM ars_editable_invoice_drafts WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3 AND checkout_revision=$4 FOR UPDATE',[...scoped(scope),id])).rows[0];
+ if(!row||row.checkout_revision!==id)return {state:'unconfirmed'};
+ const proof=await client.query('SELECT NOT EXISTS(SELECT 1 FROM ars_invoice_requests WHERE id=$1) AND NOT EXISTS(SELECT 1 FROM sales_transactions WHERE id=$1) AS absent',[tx]);
+ if(proof.rows[0]?.absent!==true)return {state:'unconfirmed'};
+ const next=row.revision===id?(await client.query('UPDATE ars_editable_invoice_drafts SET revision=$5,updated_at=NOW() WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3 AND revision=$4 AND checkout_revision=$4 RETURNING revision,payload,updated_at,checkout_revision',[...scoped(scope),id,randomUUID()])).rows[0]:row;
+ if(!next||next.revision===id||next.checkout_revision!==id)throw Error('Invoice revision changed.');
+ return {state:'not-saved',...readRow(next)};
 }

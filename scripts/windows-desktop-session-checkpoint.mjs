@@ -78,6 +78,7 @@ export async function verifyDesktopSessionDatabase(client,identity){
 function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
  if(!identity||!pipeOk(identity.pipe)||!Number.isSafeInteger(identity.pid)||identity.pid<1||path.basename(file)!==checkpointName(identity.pipe)||typeof mayIdle!=='function')throw Error('Invalid desktop checkpoint session.');
  let sequence=0,active=1,fault=false,phase='busy',current;
+ let checkout=null,checkoutOwner=null;
  let rearm=createIdleRearmTracker();
  // Diagnostic counters do not participate in authorization or checkpoint schema.
  const categories=['startup','database','request','background','unspecified'];
@@ -102,7 +103,8 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
  // Keep a single durable record. A torn overwrite fails JSON/digest checks.
  // Flush the busy transition before admitting any new operation.
  const publish=(next,initial=false)=>{
-  const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-session-checkpoint',...identity,sequence:++sequence,phase:next,activationAllowed:false})+'\n');
+  if(next!=='busy'){checkout=null;checkoutOwner=null;}
+  const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-session-checkpoint',...identity,...(checkout?{checkout}:{}),sequence:++sequence,phase:next,activationAllowed:false})+'\n');
   const old=initial?null:readDesktopEvidence(file);
   if(old&&old.digest!==current)throw Error('Desktop checkpoint changed.');
   const fd=fs.openSync(file,initial?'wx':'r+',0o600);
@@ -118,9 +120,13 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
   current=observed.digest;phase=next;
  };
  publish('busy',true);
- const fail=()=>{fault=true;if(phase!=='busy')publish('busy');};
+ const revokeCheckout=()=>{
+  if(!checkout)return;
+  checkout=null;checkoutOwner=null;publish('busy');
+ };
+ const fail=()=>{fault=true;revokeCheckout();if(phase!=='busy')publish('busy');};
  const settle=(ok=true,category='unspecified',requestFailure=undefined)=>{
-  if(!ok)fault=true;
+  if(!ok){fault=true;revokeCheckout();}
   if(active<1||pending[category]<1){fail();throw Error('Unbalanced desktop activity.');}
   if(!ok)diagnostic('activity-failed',category,requestFailure);
   pending[category]--;
@@ -160,10 +166,23 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
    if(stage!==null&&!stages.includes(stage))throw Error('Invalid background diagnostic stage.');
    backgroundStage=stage;
   },
-  enter(category='unspecified'){
+  // A checkout is eligible only as the sole admitted request. Nothing
+  // else may inherit its recovery proof, even another database checkout.
+  markCheckout(owner,id,fingerprint,shop,actor){
+   if(!owner?.open||active!==1||pending.request!==1||phase!=='busy'||fault||!mayIdle()||checkout||hasRetainedDesktopCommitIntent(path.dirname(file)))return false;
+   if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)||!hex(fingerprint)||!shop||!actor)throw Error('Invalid protected request.');
+   checkoutOwner=owner;
+   checkout={id,fingerprint,scopeDigest:digest(JSON.stringify([shop,actor.toLowerCase()]))};
+   publish('busy');return true;
+  },
+  checkoutDigest(owner){
+   return checkout&&owner===checkoutOwner&&owner?.open&&phase==='busy'&&!fault&&pending.request===1?current:undefined;
+  },
+  enter(category='unspecified',owner=undefined){
    if(!categories.includes(category)||category==='startup')throw Error('Invalid desktop activity category.');
    // A prior uncertain operation keeps the checkpoint busy; ordinary
    // application safety guards still decide whether further work is allowed.
+   if(checkout&&(category!=='database'||owner!==checkoutOwner||!owner?.open))revokeCheckout();
    rearm.activity();
    if(phase!=='busy')publish('busy');
    active++;pending[category]++;
@@ -257,9 +276,10 @@ function readDesktopRestartEvidence(loc,project,version){
  if(r?.schema!==1||!same(r.project,project)||!Number.isSafeInteger(r.pid)||r.pid<1||typeof r.startedUtc!=='string'||!/^[1-9]\d{0,18}$/.test(r.startedUtc)||!pipeOk(r.pipe))throw Error('Invalid previous desktop process identity.');
  const name=checkpointName(r.pipe);
  const saved=readDesktopEvidence(path.join(loc.control,name)),p=parseDesktopEvidence(saved);
- const {schema,kind,pid,pipe,sequence,phase,activationAllowed,...actual}=p;
+ const {schema,kind,pid,pipe,sequence,phase,activationAllowed,checkout,...actual}=p;
+ if(Object.hasOwn(p,'checkout')&&phase!=='busy')throw Error('Unexpected checkout marker.');
  if(schema!==1||kind!=='windows-desktop-session-checkpoint'||pid!==r.pid||pipe!==r.pipe||!Number.isSafeInteger(sequence)||sequence<2||activationAllowed!==false||!isDeepStrictEqual(actual,binding)||!hex(saved.digest))throw Error('Previous desktop operations are not proven settled.');
- return Object.freeze({binding,recordDigest:record.digest,checkpointDigest:saved.digest,checkpointName:name,pid:r.pid,startedUtc:r.startedUtc,phase,pipe:r.pipe});
+ return Object.freeze({binding,recordDigest:record.digest,checkpointDigest:saved.digest,checkpointName:name,pid:r.pid,startedUtc:r.startedUtc,phase,pipe:r.pipe,...(checkout?{checkout}:{})});
 }
 // Observational entry deliberately does NOT authorize a busy session.
 export function observeDesktopRestartEvidence(loc,project,version){

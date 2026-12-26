@@ -64,3 +64,83 @@ export async function observeBlockedDesktopUnderProtection(c,loc,project,version
  sameEvidence();
  return Object.freeze({schema:1,kind:'windows-desktop-blocked-observation',recordDigest:first.recordDigest,checkpointDigest:first.checkpointDigest,phase:first.phase,counts:Object.freeze(counts),intentCount:inventory.length,...(business?{business}:{}),databaseVerified:true,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false});
 }
+
+// Only an isolated checkout may leave this proof. The checkpoint is still
+// busy. Neither a missing receipt nor a terminal xid by itself clears it.
+import {createHash,randomUUID} from 'node:crypto';
+import {observeManagedCheckout} from './windows-managed-desktop-session-binding.mjs';
+const hashScope=(shop,email)=>createHash('sha256').update(JSON.stringify([shop,email.toLowerCase()])).digest('hex');
+export async function inspectCheckoutDisposition(client,proof){
+ if(!proof||typeof proof.id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(proof.id)||
+   ![proof.fingerprint,proof.scopeDigest].every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v))||Object.keys(proof).length!==3)throw Error('Invalid checkout proof.');
+ const args=['tx-'+proof.id];
+ const receipts=(await client.query('SELECT actor,shop_id,fingerprint,xmin::text AS xid FROM public.ars_invoice_requests WHERE id=$1',args)).rows;
+ const sales=(await client.query('SELECT shop_id,status,refunded_at,invoice_number FROM public.sales_transactions WHERE id=$1',args)).rows;
+ const drafts=(await client.query(`SELECT d.shop_id,d.revision::text,u.email,u.created_at,d.owner_created_at FROM public.ars_editable_invoice_drafts d
+   LEFT JOIN public.users u ON u.id=d.owner_id WHERE d.checkout_revision=$1 OR d.revision=$1`,[proof.id])).rows;
+ const receipt=receipts[0],sale=sales[0],draft=drafts[0];
+ if(!receipts.length&&!sales.length&&drafts.length===1&&draft.revision===proof.id&&draft.email&&draft.created_at?.toISOString()===draft.owner_created_at&&hashScope(draft.shop_id,draft.email)===proof.scopeDigest){
+  const prepared=await client.query('SELECT 1 AS present FROM public.ars_editable_invoice_drafts WHERE checkout_revision=$1 AND revision=$1',[proof.id]);
+  if(prepared.rows.length===1)return {state:'draft'};
+ }
+ if(!drafts.length&&receipts.length===1&&sales.length===1&&receipt.fingerprint===proof.fingerprint&&receipt.shop_id===sale.shop_id&&
+    hashScope(receipt.shop_id,receipt.actor)===proof.scopeDigest&&sale.status==='Completed'&&sale.refunded_at===null&&sale.invoice_number?.trim())return {state:'posted',xid:receipt.xid};
+ throw Error('Ambiguous checkout evidence.');
+}
+function absent(pid){
+ try{process.kill(pid,0);}catch(error){if(error?.code==='ESRCH')return true;}
+ throw Error('Original desktop process cannot be excluded.');
+}
+// The native launcher independently holds its mutex, verifies paths, the
+// prior process, listener, OS boot, checkpoint and selected build. Re-prove
+// PostgreSQL exclusion and bind every observation to the exact same files.
+export async function reviewStoppedCheckout(c,loc,project,version,configurationDigest,managed=false){
+ if(process.platform!=='win32'||loc.platform!=='win32')throw Error('Windows required.');
+ return withMaintenanceSession(c,'hardware_pos_ars',scope=>withMaintenanceTableFence(c,scope,fence=>withExclusiveDesktopReview(c,fence,async strict=>{
+  const inventory=snapshotIntents(loc.control);
+  if(inventory.length>1)throw Error('Other transaction evidence retained.');
+  const intent=inventory[0];
+  const read=()=>managed?observeManagedCheckout(c,loc,project,version,intent?.name):observeDesktopRestartEvidence(loc,project,version);
+  const first=await read();
+  if(first.phase!=='busy'||!first.checkout||first.binding.configurationDigest!==configurationDigest)throw Error('Isolated checkout required.');
+  const recheck=async()=>{
+   absent(first.pid);
+   if(!isDeepStrictEqual(snapshotIntents(loc.control),inventory)||!isDeepStrictEqual(first,await read()))throw Error('Checkout review changed.');
+   await strict.assertActive();
+   return true;
+  };
+  await recheck();
+  await verifyDesktopSessionDatabase(c,first.binding);
+  const outcome=await inspectCheckoutDisposition(c,first.checkout);
+  if((await inspectProtectedStructuralCounts(c,strict.assertActive)).state!=='structural-checks-matched')throw Error('Structural review required.');
+  let source;
+  if(intent){
+   source=path.join(loc.control,intent.name);
+   const observation=await observeDesktopCommitIntent({control:loc.control,file:source,identity:{...first.binding,pid:first.pid,pipe:first.pipe},client:c,assertProtected:recheck});
+   const raw=readDesktopEvidence(source,8192),details=JSON.parse(raw.raw);
+   if(observation.intentDigest!==intent.digest||raw.digest!==intent.digest||details.checkout!==first.checkpointDigest||
+     (outcome.state==='posted'?(observation.status!=='committed'||String(BigInt(details.xid)%4294967296n)!==outcome.xid):observation.status!=='aborted'))throw Error('Commit and invoice disposition differ.');
+  }
+  if(!isDeepStrictEqual(outcome,await inspectCheckoutDisposition(c,first.checkout)))throw Error('Checkout changed.');
+  await recheck();
+  const receipt={schema:1,kind:'verified-stopped-checkout',recordDigest:first.recordDigest,checkpointDigest:first.checkpointDigest,previousPhase:'busy',disposition:outcome.state,intentDigest:intent?.digest??null,automaticReplayAllowed:false};
+  const archive=path.join(loc.control,'verified-checkout-'+randomUUID());
+  fs.mkdirSync(archive,{mode:0o700});
+  const record=path.join(archive,'review.json'),raw=Buffer.from(JSON.stringify(receipt)+'\n');
+  const fd=fs.openSync(record,'wx',0o600);
+  try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+  if(!readDesktopEvidence(record).raw.equals(raw))throw Error('Review receipt changed.');
+  await recheck();
+  if(intent){
+   const retained=path.join(archive,intent.name);
+   if(readDesktopEvidence(source,8192).digest!==intent.digest)throw Error('Retained intent changed.');
+   fs.renameSync(source,retained);
+   if(readDesktopEvidence(retained,8192).digest!==intent.digest)throw Error('Checkout archive differs.');
+  }
+  await strict.assertActive();
+  if(snapshotIntents(loc.control).length||!isDeepStrictEqual(first,await read()))throw Error('Final checkout verification failed.');
+  // The review reports the current drain of this one stopped request,
+  // keeping the original busy checkpoint, its digest and the disposition.
+  return Object.freeze({...first,previousPhase:'busy',phase:'drained',checkoutDisposition:outcome.state,automaticReplayAllowed:false});
+ })));
+}

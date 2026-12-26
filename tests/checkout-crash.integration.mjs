@@ -9,7 +9,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import pg from 'pg';
 
 const env=process.env;
-if(env.GITHUB_ACTIONS!=='true'||env.GITHUB_REF!=='refs/heads/codex/windows-erp-resume-test'||
+if(env.GITHUB_ACTIONS!=='true'||!['refs/heads/codex/windows-erp-resume-test','refs/heads/codex/ars-117-recovery-test'].includes(env.GITHUB_REF)||
    env.RUNNER_ENVIRONMENT!=='github-hosted'||env.ARS_CHECKOUT_CRASH_CI!=='1'||env.ARS_RUNTIME_ROOT)
  throw Error('Requires the isolated TEST workflow');
 

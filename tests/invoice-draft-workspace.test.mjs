@@ -26,7 +26,8 @@ test('saved draft status gates checkout until explicitly resolved',()=>{
  assert.equal(canCheckoutWithSavedDraft(saved,true,true,''),false);
  assert.equal(canCheckoutWithSavedDraft(saved,true,false,'conflict'),false);
  const source=readFileSync(new URL('../src/components/POSView.tsx',import.meta.url),'utf8');
- assert.match(source,/draftRevision:savedInvoice\?\.revision\?\?null/);
+ assert.match(source,/requestId:prepared.revision,draftRevision:prepared.revision,recoveryVersion:1/);
+ assert.match(source,/expectedRevision:savedInvoice\?\.revision\?\?null,prepareCheckout:true/);
  assert.match(source,/persistDraft\(true,requestBody,printAfterSave\)/);
  assert.match(source,/Continue saved draft/);
  assert.match(source,/Delete saved copy/);

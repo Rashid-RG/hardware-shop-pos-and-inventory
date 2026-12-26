@@ -8,7 +8,7 @@ export type EditableInvoiceDraft={
  wholesaleMeta?:Record<string,string>;chequeSelected?:boolean;chequeRows?:Partial<{chequeNumber:string;issuingBank:string;drawerName:string;dueDate:string;note:string;amount:string}>[];
  multipleChequeAmounts?:boolean;mixedSelected?:boolean;mixedCash?:string;mixedBank?:string;mixedCashAccount?:string;mixedBankAccount?:string;
 };
-export type SavedInvoiceDraft={revision:string;draft:EditableInvoiceDraft;updatedAt:string};
+export type SavedInvoiceDraft={revision:string;checkoutRevision?:string;draft:EditableInvoiceDraft;updatedAt:string};
 export function snapshotInvoiceLines(cart:CartItem[]):EditableDraftLine[]{
  return cart.map(line=>({
   productId:line.product.id,sellingUnitId:line.sellingUnitId,variantId:line.variantId,
@@ -56,7 +56,8 @@ export function canCheckoutWithSavedDraft(saved:SavedInvoiceDraft|null|undefined
 export function validateSavedInvoiceDraft(value:unknown):SavedInvoiceDraft{
  const v=value as SavedInvoiceDraft;
  if(!v||typeof v!=='object'||typeof v.revision!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v.revision)||v.draft?.schema!==1||!Array.isArray(v.draft.lines)||typeof v.updatedAt!=='string')throw Error('Invalid saved invoice draft response.');
- return {revision:v.revision,draft:v.draft,updatedAt:v.updatedAt};
+ if(v.checkoutRevision!==undefined&&(typeof v.checkoutRevision!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v.checkoutRevision)))throw Error('Invalid checkout reference.');
+ return {revision:v.revision,checkoutRevision:v.checkoutRevision,draft:v.draft,updatedAt:v.updatedAt};
 }
 
 // Tab-local recovery is not permission to post a payment. Restore only a

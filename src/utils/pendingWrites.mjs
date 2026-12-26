@@ -11,6 +11,15 @@ function closeSensitiveRead(path){
   /^\/api\/transactions\/[^/]+\/mixed-refund-preview$/.test(path)||
   /^\/api\/ledger\/(?:import-charge-recoveries|supplier-refunds)\/[^/]+\/availability$/.test(path);
 }
+// Synchronous per-window gate, including portals, delayed callbacks and
+// writes initiated before React has painted the reconnecting banner.
+const pausedWindows=new WeakSet();
+export function setDesktopWritesPaused(target,paused){
+ if(!paused){pausedWindows.delete(target);return;}
+ if(pausedWindows.has(target))return;
+ pausedWindows.add(target);
+ target.dispatchEvent?.(new Event('ars-writes-paused'));
+}
 export function watchApiWrites(target) {
  const original=target.fetch;
  let pending=0;
@@ -23,6 +32,9 @@ export function watchApiWrites(target) {
   catch{return original.call(target,input,init);}
   const path=url.pathname;
   if(url.origin!==target.location.origin||!path.startsWith('/api/')||(!write&&!closeSensitiveRead(path)))return original.call(target,input,init);
+  if(write&&pausedWindows.has(target)){
+   return Promise.resolve(Response.json({code:'DATABASE_CONNECTION_CHECKING',error:'Reconnecting. This request was not submitted. Please check your work when the system is ready.'},{status:503,headers:{'Cache-Control':'no-store'}}));
+  }
   // A lost response must never turn a submitted form back into fresh input.
   if(write&&(path!=='/api/invoice-draft'||method!=='PUT'))target.dispatchEvent?.(new Event('ars:before-write'));
   pending++;

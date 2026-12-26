@@ -12,7 +12,7 @@ import pg from 'pg';
 import bcrypt from 'bcryptjs';
 import {verifyInstalledRelease} from '../scripts/verify-installed-release-readiness.mjs';
 import {inspectDesktopRestartCheckpoint,checkpointName,readDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
-import {reviewDesktopRestartUnderProtection} from '../scripts/windows-desktop-restart-protection.mjs';
+import {reviewStoppedCheckout,reviewDesktopRestartUnderProtection} from '../scripts/windows-desktop-restart-protection.mjs';
 import net from 'node:net';
 import * as productionPolicy from '../scripts/writer-loss-closure-policy.mjs';
 
@@ -63,12 +63,23 @@ try{
  fs.copyFileSync(path.join(app,'package.json'),path.join(project,'package.json'));
  fs.copyFileSync(path.join(app,'dist','index.html'),path.join(dist,'index.html'));
  const target=randomUUID();
+ const beforeCommit=path.join(root,'before-commit-'+target),afterCommit=path.join(root,'after-commit-'+target);
  const crashFile=path.join(root,'crash-idle-'+target);
  const stallFile=path.join(root,'stall-commit-'+target);
  const pauseFile=path.join(root,'paused-'+target),resumeFile=path.join(root,'continue-'+target);
  // Freeze one real ownership reply for nine seconds while an admitted
  // checkout is outstanding. No clock, SQL result or lock is fabricated.
  const stall={name:'windows-wake-stall',setup(b){
+  // The runner-only bundle exits with real fsynced evidence. No fixture
+  // outcomes, invented xids or synthesized checkpoints are accepted.
+  b.onLoad({filter:/windows-desktop-commit-evidence\.mjs$/},args=>{
+   assert.equal(path.resolve(args.path).toLowerCase(),path.join(source,'scripts','windows-desktop-commit-evidence.mjs').toLowerCase());
+   const original=fs.readFileSync(args.path,'utf8');
+   const contents=original.replace('let acknowledged=false;',`if(checkout&&fs.existsSync(${JSON.stringify(beforeCommit)}))process.exit(92);let acknowledged=false;`)
+    .replace('if(acknowledged)throw',`if(checkout&&fs.existsSync(${JSON.stringify(afterCommit)}))process.exit(93);if(acknowledged)throw`);
+   assert.notEqual(contents,original);
+   return {loader:'js',resolveDir:path.dirname(args.path),contents};
+  });
   b.onLoad({filter:/[/\\]server\.ts$/},args=>{
    assert.equal(path.resolve(args.path).toLowerCase(),path.join(source,'server.ts').toLowerCase());
    const original=fs.readFileSync(args.path,'utf8').replace(/\r\n/g,'\n');
@@ -183,8 +194,24 @@ try{
  assert.deepEqual(await receipt(),{state:'saved',id:prior.id,invoiceNumber:prior.invoiceNumber});
  receiptHeaders['X-ARS-Request-Hash']='0'.repeat(64);
  assert.deepEqual(await receipt(),{state:'unconfirmed'});
+ const shop={'X-Shop-Id':shopId};
+ const draft={schema:1,lines:[{productId:product.id,quantity:2,discount:0}],customerId:customer.id,salesRepId:rep.id,discountMode:'amount',discountInput:'0',paymentMethod:'Credit Account'};
+ const prepare=expectedRevision=>request('/api/invoice-draft','PUT',{draft,expectedRevision,prepareCheckout:true},200,shop);
+ const prepared=await prepare(null);
+ assert.equal(prepared.checkoutRevision,prepared.revision);
+ const resolve=id=>request('/api/invoice-draft/resolve','POST',{requestId:id},200,shop);
+ const restored=await resolve(prepared.revision);
+ assert.equal(restored.state,'not-saved');assert.notEqual(restored.revision,prepared.revision);
+ assert.deepEqual(restored.draft,draft);assert.deepEqual(await resolve(prepared.revision),restored);
+ const guarded=id=>({...invoice,requestId:id,draftRevision:id,recoveryVersion:1});
+ await request('/api/transactions','POST',guarded(prepared.revision),409,shop);
+ assert.equal((await request('/api/invoice-draft','GET',undefined,200,shop)).revision,restored.revision);
+ const second=await prepare(restored.revision);
  fs.writeFileSync(stallFile,'delay one real foreground lock reply',{flag:'wx'});
- const next=await request('/api/transactions','POST',{...invoice,requestId:randomUUID()});
+ const next=await request('/api/transactions','POST',guarded(second.revision),200,shop);
+ assert.equal((await resolve(second.revision)).state,'unconfirmed');
+ assert.equal(await request('/api/invoice-draft','GET',undefined,200,shop),null);
+ assert.equal((await request('/api/transactions','POST',guarded(second.revision),200,shop)).id,next.id);
  assert.equal(fs.existsSync(stallFile),false,'foreground pause must run');
  await idle();
  assert.notEqual(next.id,prior.id);
@@ -250,6 +277,49 @@ try{
  await balances();
  assert.equal((await request('/api/transactions','POST',invoice)).id,prior.id);
  await balances();
+ // Kill before COMMIT and immediately after an acknowledged COMMIT,
+ // then perform the actual protected restart review on the stopped session.
+ let revision=null;
+ for(const [trigger,exitCode,expected] of [[beforeCommit,92,'draft'],[afterCommit,93,'posted']]){
+  const active=await prepare(revision);
+  await idle();
+  fs.writeFileSync(trigger,'exit',{flag:'wx'});
+  const failed=request('/api/transactions','POST',guarded(active.revision),200,shop).then(()=>false,()=>true);
+  assert.equal(await Promise.race([exited,delay(30000,-1,{ref:false})]),exitCode,logs);
+  assert.equal(await failed,true);fs.unlinkSync(trigger);
+  const cp=readDesktopEvidence(path.join(control,checkpointName(pipe)));
+  assert.equal(JSON.parse(cp.raw).checkout.id,active.revision);
+  assert.equal(fs.readdirSync(control).filter(n=>n.startsWith('commit-intent-')).length,1);
+  assert.throws(()=>inspectDesktopRestartCheckpoint(loc,project,version),{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+  const verified=await reviewStoppedCheckout(createClient(),loc,project,version,fileDigest(path.join(runtime,'.env.local')));
+  assert.equal(verified.previousPhase,'busy');assert.equal(verified.checkoutDisposition,expected);
+  assert.equal(verified.checkpointDigest,cp.digest);assert.equal(verified.automaticReplayAllowed,false);
+  assert.equal(fs.readdirSync(control).filter(n=>n.startsWith('commit-intent-')).length,0);
+  fs.renameSync(record,path.join(control,'checkout-verified-instance-'+pipe+'.json'));
+  token=undefined;pipe='ars-pos-'+randomUUID().replaceAll('-','');secret=randomUUID().replaceAll('-','')+randomUUID().replaceAll('-','');
+  launchOptions.env.ARS_DESKTOP_SHUTDOWN_PIPE='\\\\.\\pipe\\'+pipe;
+  launchOptions.env.ARS_DESKTOP_SHUTDOWN_SECRET=secret;
+  await open();
+  const state=await resolve(active.revision);
+  if(expected==='draft'){
+   assert.equal(state.state,'not-saved');assert.deepEqual(state.draft,draft);
+   revision=state.revision;
+   await balances();
+  }else{
+   assert.equal(state.state,'unconfirmed');
+   const headers={'X-ARS-Request-Id':active.revision,'X-ARS-Request-Hash':createHash('sha256').update(JSON.stringify(guarded(active.revision))).digest('hex')};
+   const saved=await request('/api/transactions/checkout-outcome','GET',undefined,200,headers);
+   assert.equal(saved.state,'saved');assert.equal(saved.id,'tx-'+active.revision);
+   const db=createClient();
+   try{
+    await db.connect();
+    assert.equal(Number((await db.query('SELECT quantity FROM products WHERE id=$1',[product.id])).rows[0].quantity),4);
+    assert.equal(Number((await db.query('SELECT count(*) FROM sales_transactions WHERE customer_id=$1',[customer.id])).rows[0].count),3);
+    assert.equal(Number((await db.query('SELECT credit_balance FROM customers WHERE id=$1',[customer.id])).rows[0].credit_balance),Number(prior.total)*3);
+   }finally{await db.end();}
+  }
+  console.log('Protected checkout crash verified:',expected);
+ }
  await close();
  console.log('Windows wake billing passed: delayed writer during checkout, temporary refusal, two invoices, duplicate prevention, stock and credit, two clean closes and one reopen.');
 }finally{

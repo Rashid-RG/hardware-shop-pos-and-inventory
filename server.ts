@@ -38,7 +38,7 @@ import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOu
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
 import {initCustomerAdvances} from './backend/customerAdvances';
-import {initInvoiceDraftStore,readInvoiceDraft,saveInvoiceDraft,discardInvoiceDraft,parseEditableInvoiceDraft,validInvoiceDraftRevision,invoiceDraftShopAllowed} from './backend/invoiceDraftStore.mjs';
+import {initInvoiceDraftStore,resolvePreparedInvoice,readInvoiceDraft,saveInvoiceDraft,discardInvoiceDraft,parseEditableInvoiceDraft,validInvoiceDraftRevision,invoiceDraftShopAllowed} from './backend/invoiceDraftStore.mjs';
 import {normalizeCheckoutCheque,normalizeCheckoutCheques,planChequeAllocation,type CheckoutCheque,type CheckoutChequeAllocation} from './src/utils/checkoutCheque';
 import {normalizeImmediateCheckoutPayments,planMixedCheckout,type ImmediateCheckoutPayment} from './src/utils/mixedCheckout';
 import {postFifoCollection} from './backend/fifoCollections';
@@ -74,7 +74,7 @@ import {prepareCloudRecoveryRollback} from './scripts/cloud-recovery-rollback-pr
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import { createAutomaticDesktopUpdate,supportsManagedAutomaticPreparation } from './scripts/automatic-desktop-update.mjs';
 import {operationalBackgroundAllowed,runOperationalStages,desktopBackgroundCycleAllowed,DESKTOP_BACKGROUND_INITIAL_DELAY_MS} from './scripts/operational-background-guard.mjs';
-import {captureManagedDesktopSessionBinding} from './scripts/windows-managed-desktop-session-binding.mjs';
+import {captureManagedDesktopSessionBinding,observeLiveManagedDesktopBinding} from './scripts/windows-managed-desktop-session-binding.mjs';
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
 import {createDesktopCommitEvidence} from './scripts/windows-desktop-commit-evidence.mjs';
 import { writerCommitReadDeadlineMs, classifyWriterFailure } from './scripts/writer-startup-probe.mjs';
@@ -455,7 +455,7 @@ const desktopCheckpointFailure=(error:unknown)=>{
 };
 const beginDesktopActivity=(category:'database'|'request'|'background'='database')=>{
   let finish: ((ok?:boolean,requestFailure?:unknown)=>void)|undefined;
-  try{finish=desktopCheckpoint?.enter(category);}catch(error){desktopCheckpointFailure(error);throw error;}
+  try{finish=desktopCheckpoint?.enter(category,requestScope.getStore());}catch(error){desktopCheckpointFailure(error);throw error;}
   if(!finish)return undefined;
   return (ok=true,requestFailure?:unknown)=>{try{finish!(ok,requestFailure);}catch(error){desktopCheckpointFailure(error);}};
 };
@@ -510,6 +510,14 @@ const retainManagedWriterFailure=(error:unknown,origin:'transport'|'heartbeat'|'
     try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
   }catch{/* Original writer marker and checkpoint remain authoritative. */}
 };
+let managedLiveBinding:Awaited<ReturnType<typeof captureManagedDesktopSessionBinding>>|undefined;
+const hasLiveDesktopBinding=()=>!managedDesktopCheckpoint||!!managedLiveBinding;
+function liveSessionBinding(loc:ReturnType<typeof installedStartupLocations>,protectedIncident:boolean){
+  if(!managedDesktopCheckpoint)return protectedIncident?observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version):captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+  assertOrdinaryStartupAllowed();
+  if(!protectedIncident)assertNoWriterLoss(loc.runtime);
+  return observeLiveManagedDesktopBinding(loc,process.cwd(),buildPackage.version,managedLiveBinding,protectedIncident);
+}
 const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'heartbeat'|'commit'|'startup') => {
   if(singleWriterLease!==client)return;
   // Multiple reports of the same durable idle incident must not invalidate
@@ -527,7 +535,7 @@ const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'h
   try {
     recordWriterLoss(runtimePaths.root);
     if(firstLoss)retainManagedWriterFailure(error,origin,observation);
-    if(firstLoss&&desktopCheckpoint&&!managedDesktopCheckpoint){
+    if(firstLoss&&desktopCheckpoint&&hasLiveDesktopBinding()){
       retainWriterLossObservation(runtimePaths.root,process.pid,observation);
       if(observation.activity==='idle-observed'){
         const saved=readDesktopEvidence(path.join(runtimePaths.root,'.ars-writer-loss.json'),8192);
@@ -541,7 +549,7 @@ const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'h
           void inspectIdleContinuityCandidate(incident).catch(error=>console.warn('Protected candidate observation unavailable; recovery hold retained.',error instanceof Error?error.message:'Unknown candidate failure.')).then(async()=>{
             // A full outage loses the independent witness. Its replacement
             // cannot be called continuous. Use separate non-authorizing
-            // maintenance review, never the live publication path.
+            // maintenance review before a separately fenced replacement.
             if(!incident.candidateObserved&&!incident.publication)await inspectFullOutageIdleCandidate(incident);
           }).catch(()=>console.warn('Protected outage observation unavailable; recovery hold retained.'))
             .finally(()=>{incident.idleReviewRunning=false;});
@@ -570,7 +578,7 @@ function assertContinuityIncidentLocal(incident:ContinuityIncident){
 // not change readiness, hold an exclusive transaction fence, or delay
 // foreground admission. A new activity invalidates the checkpoint proof.
 async function captureCurrentIdleProjection(primary:Client){
-  if(managedDesktopCheckpoint||idleProjectionRunning||performance.now()-lastIdleProjectionAttempt<60000||!desktopCheckpoint||singleWriterLease!==primary||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested||startupGateHeld||writerHeartbeatRetrying||pendingMutationRequests!==0||backgroundMutationActive||manualBackupRunning||pool.waitingCount!==0||pool.totalCount!==pool.idleCount)return;
+  if(!hasLiveDesktopBinding()||idleProjectionRunning||performance.now()-lastIdleProjectionAttempt<5000||!desktopCheckpoint||singleWriterLease!==primary||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested||startupGateHeld||writerHeartbeatRetrying||pendingMutationRequests!==0||backgroundMutationActive||manualBackupRunning||pool.waitingCount!==0||pool.totalCount!==pool.idleCount)return;
   const checkpoint=desktopCheckpoint.peekSettledCheckpoint();
   if(!checkpoint||checkpoint.checkpointDigest===lastIdleProjectionDigest)return;
   const session=desktopCheckpoint;
@@ -578,7 +586,7 @@ async function captureCurrentIdleProjection(primary:Client){
   idleProjectionRunning=true;lastIdleProjectionAttempt=performance.now();
   try{
     const loc=installedStartupLocations();
-    const binding=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+    const binding=liveSessionBinding(loc,false);
     const owner=await primary.query<{pid:number;started:string}>('SELECT pg_backend_pid() AS pid,backend_start::text AS started FROM pg_stat_activity WHERE pid=pg_backend_pid()');
     if(owner.rows.length!==1||!assertLocal())return;
     const receipt=await captureIdleProjection({control:loc.control,checkpoint,binding,client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),writerOwner:owner.rows[0],assertLocal,reconstruct:reconstructProtectedState,captureTables:captureIdleTableEvidence,captureCatalog:captureIdleCatalogEvidence});
@@ -589,7 +597,7 @@ async function captureCurrentIdleProjection(primary:Client){
 async function inspectFullOutageIdleCandidate(incident:ContinuityIncident){
   if(!assertContinuityIncidentLocal(incident)||await writerContinuity.assertContinuous())return;
   const loc=installedStartupLocations();
-  const binding=observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+  const binding=liveSessionBinding(loc,true);
   const pipe=(process.env.ARS_DESKTOP_SHUTDOWN_PIPE||'').split('\\').pop()||'';
   const snapshot=()=>{
     const marker=readDesktopEvidence(path.join(loc.runtime,'.ars-writer-loss.json'),8192);
@@ -619,10 +627,10 @@ async function inspectFullOutageIdleCandidate(incident:ContinuityIncident){
       // This path is observation-only. Keep exact checkpoint/incident checks
       // at every query, and rehash the complete registered release at the
       // protected review boundaries rather than for every individual query.
-      const assertRegistration=()=>assertLocal()&&JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
+      const assertRegistration=()=>assertLocal()&&JSON.stringify(liveSessionBinding(loc,true))===JSON.stringify(binding);
       return observeFullOutageIdleDatabase({client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),binding,evidence,assertLocal,assertRegistration,reconstruct:reconstructProtectedState,baseline});
     }});
-    if(!result||!eligible()||pool.totalCount!==0||JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))!==JSON.stringify(binding))return;
+    if(!result||!eligible()||pool.totalCount!==0||JSON.stringify(liveSessionBinding(loc,true))!==JSON.stringify(binding))return;
     const file=path.join(loc.runtime,'full-outage-observation-'+incident.digest+'-'+randomUUID()+'.json');
     const raw=Buffer.from(JSON.stringify({...result,recordedAt:new Date().toISOString()})+'\n');
     const fd=fs.openSync(file,'wx',0o600);
@@ -643,7 +651,7 @@ async function adoptFullOutageReplacement(incident:ContinuityIncident,loc:Return
   const guardian=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true});
   let failed=false,installed=false,expectedCheckpoint=evidence.checkpointDigest;
   let rearmed:ReturnType<typeof checkpoint.rearmAfterProtectedIdlePublication>|undefined;
-  const registration=()=>JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding)&&readDesktopEvidence(path.join(loc.control,'instance.json'),8192).digest===evidence.instanceDigest;
+  const registration=()=>JSON.stringify(liveSessionBinding(loc,true))===JSON.stringify(binding)&&readDesktopEvidence(path.join(loc.control,'instance.json'),8192).digest===evidence.instanceDigest;
   const local=(checkCheckpoint=true)=>!failed&&desktopCheckpoint===checkpoint&&pool.totalCount===0&&pool.waitingCount===0&&assertContinuityIncidentLocal(incident)&&!hasRetainedDesktopCommitIntent(loc.control)&&(!checkCheckpoint||readDesktopEvidence(path.join(loc.control,checkpointName(pipe))).digest===expectedCheckpoint);
   const lose=(error:unknown)=>{failed=true;if(singleWriterLease===replacement)flagWriterLeaseLoss(replacement,error,'transport');};
   replacement.on('error',lose);replacement.on('end',()=>lose(Error('Recovered writer ended.')));
@@ -652,7 +660,7 @@ async function adoptFullOutageReplacement(incident:ContinuityIncident,loc:Return
       assertLocal:()=>local()&&(!incident.publication?eligible():true),
       assertAdopted:()=>{
         if(singleWriterLease!==replacement||shutdownRequested||startupGateHeld)return false;
-        if(databaseWriteHealthy&&!interruptedWriteRequiresReview)return JSON.stringify(captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
+        if(databaseWriteHealthy&&!interruptedWriteRequiresReview)return JSON.stringify(liveSessionBinding(loc,false))===JSON.stringify(binding);
         const later=continuityIncident;
         return !!later&&later!==incident&&later.primary===replacement&&assertContinuityIncidentLocal(later)&&registration();
       },
@@ -717,7 +725,7 @@ async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
   }
   if(!assertContinuityIncidentLocal(incident))return;
   const loc=installedStartupLocations();
-  const binding=observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+  const binding=liveSessionBinding(loc,true);
   const pipe=(process.env.ARS_DESKTOP_SHUTDOWN_PIPE||'').split('\\').pop()||'';
   const snapshot=()=>{
     const marker=readDesktopEvidence(path.join(loc.runtime,'.ars-writer-loss.json'),8192);
@@ -785,7 +793,7 @@ async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
     const publicationBinding={incidentDigest:incident.digest,activityDigest:evidence.observationDigest,handoffDigest:retained.digest,handoffName:path.basename(retained.file)};
     incident.publication=publicationBinding;
     let expectedCheckpointDigest=evidence.checkpointDigest;
-    const currentRegistration=()=>JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding)&&readDesktopEvidence(path.join(loc.control,'instance.json'),8192).digest===evidence.instanceDigest;
+    const currentRegistration=()=>JSON.stringify(liveSessionBinding(loc,true))===JSON.stringify(binding)&&readDesktopEvidence(path.join(loc.control,'instance.json'),8192).digest===evidence.instanceDigest;
     const localProtected=(checkCheckpoint=true)=>!stagedFailed&&!controller.signal.aborted&&desktopCheckpoint===checkpoint&&pool.totalCount===0&&pool.waitingCount===0&&assertContinuityIncidentLocal(incident)&&currentRegistration()&&(!checkCheckpoint||readDesktopEvidence(path.join(loc.control,checkpointName(pipe))).digest===expectedCheckpointDigest);
     const verifyReplacement=async()=>{
       if(!localProtected()||!await previousLifecycle.assertContinuous())throw Error('Replacement publication protection unavailable.');
@@ -810,10 +818,10 @@ async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
     const newWitness=await nextLifecycle.start(async()=>{
       const guardian=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true});
       const witness=await establishWriterContinuity({writer:replacement.client,guardian,expected:binding.database,assertLocal:()=>{
-        if(nextEligible())return JSON.stringify(captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
+        if(nextEligible())return JSON.stringify(liveSessionBinding(loc,false))===JSON.stringify(binding);
         if(continuityIncident===incident)return localProtected();
         const later=continuityIncident;
-        return !!later&&later.primary===replacement.client&&assertContinuityIncidentLocal(later)&&JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
+        return !!later&&later.primary===replacement.client&&assertContinuityIncidentLocal(later)&&JSON.stringify(liveSessionBinding(loc,true))===JSON.stringify(binding);
       }});
       nextGuardian=witness.owner;
       return witness;
@@ -3552,7 +3560,7 @@ app.get('/api/ready', async (req, res) => {
       ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.idleReviewRunning===true?{automaticIdleReviewInProgress:true}:{}),
       ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.observed===true?{independentContinuityObservedAtIdleLoss:true,protectedCandidateObservedAtIdleLoss:continuityIncident.candidateObserved}:{}),
       ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.outageReviewRunning===true?{automaticOutageReviewInProgress:true}:{}),
-      ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.outageObserved===true?{returnedDatabaseObservedAfterIdleOutage:true}:{}),
+      ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.outageObserved===true&&!continuityIncident.outageReviewRunning?{returnedDatabaseObservedAfterIdleOutage:true}:{}),
     });
   }
   // A foreground poll can be the first event after resume. Pause admission
@@ -4157,12 +4165,17 @@ const runInvoiceDraftOperation=async(req:express.Request,res:express.Response,op
 app.get('/api/invoice-draft',requireRole(['Super Admin','Store Manager','Cashier']),invoiceDraftAccess,async(req,res)=>{
  return runInvoiceDraftOperation(req,res,(client,scope)=>readInvoiceDraft(client,scope));
 });
+app.post('/api/invoice-draft/resolve',requireRole(['Super Admin','Store Manager','Cashier']),invoiceDraftAccess,async(req,res)=>{
+ const id=req.body?.requestId;
+ if(!validChequeRequestId(id)||Object.keys(req.body).length!==1)return res.status(400).json({error:'Invalid checkout reference.'});
+ return runInvoiceDraftOperation(req,res,(client,scope)=>resolvePreparedInvoice(client,scope,id));
+});
 app.put('/api/invoice-draft',requireRole(['Super Admin','Store Manager','Cashier']),invoiceDraftAccess,async(req,res)=>{
  const body=req.body;
- if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['draft','expectedRevision'].includes(k))||(body.expectedRevision!==null&&!validInvoiceDraftRevision(body.expectedRevision)))return res.status(400).json({error:'Expected draft revision and editable invoice required.'});
+ if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['draft','expectedRevision','prepareCheckout'].includes(k))||(body.prepareCheckout!==undefined&&body.prepareCheckout!==true)||(body.expectedRevision!==null&&!validInvoiceDraftRevision(body.expectedRevision)))return res.status(400).json({error:'Expected draft revision and editable invoice required.'});
  let draft:ReturnType<typeof parseEditableInvoiceDraft>;
  try{draft=parseEditableInvoiceDraft(body.draft);}catch{return res.status(400).json({error:'Invalid editable invoice draft. Submitted transactions cannot be saved as drafts.'});}
- return runInvoiceDraftOperation(req,res,(client,scope)=>saveInvoiceDraft(client,scope,draft,body.expectedRevision));
+ return runInvoiceDraftOperation(req,res,(client,scope)=>saveInvoiceDraft(client,scope,draft,body.expectedRevision,body.prepareCheckout===true));
 });
 app.delete('/api/invoice-draft',requireRole(['Super Admin','Store Manager','Cashier']),invoiceDraftAccess,async(req,res)=>{
  const body=req.body;
@@ -7325,6 +7338,10 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
       const retired=await discardInvoiceDraft(client,scope,draftRevision);
       if(retired.state!=='discarded')throw Error('Saved invoice draft changed or access denied.');
     };
+    if(desktopCheckpoint&&request&&req.body.recoveryVersion===1&&requestId===draftRevision&&validChequeRequestId(requestId)){
+      try{desktopCheckpoint.markCheckout(requestScope.getStore(),requestId,request.fingerprint,activeShopId,request.actor);}
+      catch(error){desktopCheckpointFailure(error);throw error;}
+    }
     const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque,checkoutCheques,immediatePayments,retireDraft,saleNotifications((client,invoice)=>enqueueInvoiceOwnerEmail(client,invoice,activeShopName)));
     if(result.replayed){
       const saved=await loadStateFromNormalized();
@@ -11085,9 +11102,10 @@ async function startServer() {
       const binding=selected
         ? await captureManagedDesktopSessionBinding(singleWriterLease,loc,process.cwd(),buildPackage.version)
         : captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+      if(selected)managedLiveBinding=binding as Awaited<ReturnType<typeof captureManagedDesktopSessionBinding>>;
       await verifyDesktopSessionDatabase(singleWriterLease,binding);
       desktopCheckpoint=createDesktopSessionCheckpoint({file:path.join(loc.control,checkpointName(pipe)),identity:{...binding,pid:process.pid,pipe},mayIdle:()=>databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!!singleWriterLease&&!startupGateHeld});
-      desktopCommitEvidence=createDesktopCommitEvidence({control:loc.control,identity:{...binding,pid:process.pid,pipe}});
+      desktopCommitEvidence=createDesktopCommitEvidence({control:loc.control,checkoutDigest:()=>desktopCheckpoint?.checkoutDigest(requestScope.getStore()),identity:{...binding,pid:process.pid,pipe}});
     }
   }
   // Recovery initialization may already have committed a previous stage.
@@ -11213,24 +11231,24 @@ async function startServer() {
   // Optional witness for ordinary registered Windows installations only.
   // Existing protection still handles all incidents. Witness failure never
   // relaxes startup checks, and does not delay normal desktop launch.
-  if(desktopCheckpoint&&!managedDesktopCheckpoint&&singleWriterLease){
+  if(desktopCheckpoint&&hasLiveDesktopBinding()&&singleWriterLease){
     const primary=singleWriterLease;
     const lifecycle=writerContinuity;
     const eligible=()=>writerContinuity===lifecycle&&singleWriterLease===primary&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld;
     continuityStartupRetry=createContinuityStartupRetry({eligible,keepChecking:true,establish:()=>lifecycle.start(async()=>{
       const loc=installedStartupLocations();
-      const binding=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+      const binding=liveSessionBinding(loc,false);
       const guardian=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true});
       return establishWriterContinuity({writer:primary,guardian,expected:binding.database,assertLocal:()=>{
         // Establishment must match the original registered runtime. A future
         // incident-specific recovery must independently validate its marker.
         if(eligible()){
-          const current=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+          const current=liveSessionBinding(loc,false);
           return JSON.stringify(current)===JSON.stringify(binding);
         }
         const incident=continuityIncident;
         if(!incident||incident.primary!==primary||!assertContinuityIncidentLocal(incident))return false;
-        const current=observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+        const current=liveSessionBinding(loc,true);
         return JSON.stringify(current)===JSON.stringify(binding)&&continuityIncident===incident;
 
       }});

@@ -113,7 +113,7 @@ try{
   // The earlier two rounds must exercise the unchanged implementation.
   b.onLoad({filter:/[/\\]server\.ts$/},args=>{
    if(path.resolve(args.path).toLowerCase()!==path.join(source,'server.ts').toLowerCase())return;
-   const original=fs.readFileSync(args.path,'utf8');
+   const original=fs.readFileSync(args.path,'utf8').replace(".catch(()=>console.warn('Protected outage observation unavailable; recovery hold retained.'))",".catch(error=>console.warn('Fixture outage review failed',error))");
    const boundary='    checkpoint.finishProtectedIdlePublication(rearmed,assertSettled);';
    assert.equal(original.split(boundary).length,2);
    const injection="    if(fs.readdirSync(runtimePaths.root).filter(n=>/^idle-publication-[a-f0-9]{64}$/.test(n)).length===3)process.exit(91);";
@@ -197,6 +197,7 @@ try{
    try{
     await admin.connect();
     await until(async()=>{
+     if(logs.includes('Fixture outage review failed'))throw Error(logs.slice(-2500));
      if(fs.existsSync(marker)||fs.existsSync(path.join(runtime,'.ars-writer-recovery-pending.json')))return false;
      const archive=fs.readdirSync(runtime).find(n=>/^idle-publication-[a-f0-9]{64}$/.test(n));
      if(!archive||!fs.existsSync(path.join(runtime,archive,'publication-settled.json')))return false;

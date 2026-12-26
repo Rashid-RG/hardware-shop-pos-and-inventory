@@ -328,13 +328,13 @@ jobs:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
         run: node --test tests/server-writer-lease-loss.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/desktop-connection-presentation.test.mjs tests/postgres-wake-heartbeat.integration.mjs
       - name: Check shutdown during wake retries and payment rollback across private PostgreSQL restart
-        if: github.ref == 'refs/heads/codex/windows-erp-resume-test'
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || github.ref == 'refs/heads/codex/ars-117-recovery-test'
         timeout-minutes: 3
         env:
           ARS_WAKE_RESTART_CI: '1'
         run: node --test tests/desktop-wake-restart.integration.mjs
       - name: Verify invoice, stock and cash across abrupt checkout and PostgreSQL crashes
-        if: github.ref == 'refs/heads/codex/windows-erp-resume-test'
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || github.ref == 'refs/heads/codex/ars-117-recovery-test'
         timeout-minutes: 4
         env:
           ARS_CHECKOUT_CRASH_CI: '1'
@@ -834,7 +834,7 @@ jobs:
         with:
           node-version: '24'
       - name: Exercise writer checks and scheduler in temporary folders
-        run: node --test tests/desktop-wake-116.test.mjs tests/desktop-connection-presentation.test.mjs tests/wake-background.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/writer-observation.test.mjs tests/wake-scheduler.test.mjs tests/desktop-idle-rearm.test.mjs tests/operational-background-guard.test.mjs tests/server-writer-lease-loss.test.mjs
+        run: node --test tests/recovery-117.test.mjs tests/desktop-wake-116.test.mjs tests/desktop-connection-presentation.test.mjs tests/wake-background.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/writer-observation.test.mjs tests/wake-scheduler.test.mjs tests/desktop-idle-rearm.test.mjs tests/operational-background-guard.test.mjs tests/server-writer-lease-loss.test.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify autosave and draft retirement after a confirmed invoice
         run: node --test tests/ars-write-and-entry-autosave.test.mjs tests/ars-invoice-metadata-cash-shift-guards.test.mjs

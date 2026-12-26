@@ -590,3 +590,19 @@ test('failed schedule lookup defers one cycle, with independent database uncerta
   assert.equal(c.finishShutdown(true),fail!=='database');
  }
 });
+test('only the original isolated checkout can retain a busy proof until crash review',t=>{
+ const f=fixture(t),cp=f.create();cp.startupFinished();
+ const owner={open:true},id='b11243ec-891b-4891-806d-30bc9227a853',fingerprint='c'.repeat(64);
+ const end=cp.enter('request');
+ assert.equal(cp.markCheckout(owner,id,fingerprint,'shop','a@example.invalid'),true);
+ const database=cp.enter('database',owner);
+ const proof=observeDesktopRestartEvidence(f.loc,f.project,f.binding.version);
+ assert.equal(proof.checkout.id,id);assert.equal(proof.phase,'busy');assert.equal(proof.startupAllowed,false);
+ assert.equal(cp.checkoutDigest(owner),proof.checkpointDigest);assert.equal(cp.checkoutDigest({open:true}),undefined);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ assert.ok(!fs.readFileSync(f.file,'utf8').includes('a@example.invalid'));
+ const other=cp.enter('database',{open:true});
+ assert.equal(cp.checkoutDigest(owner),undefined);
+ assert.equal(observeDesktopRestartEvidence(f.loc,f.project,f.binding.version).checkout,undefined);
+ other();database();end();assert.equal(f.inspect().phase,'idle');
+});

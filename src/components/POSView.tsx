@@ -1,4 +1,4 @@
-import {lookupCheckoutReceipt,readCheckoutReply} from '../utils/checkoutOutcome.mjs';
+import {checkCheckoutOutcome,resolveInvoiceDraft,readCheckoutReply} from '../utils/checkoutOutcome.mjs';
 import {useEpsonPaper} from './useEpsonPaper';
 import {ResumeContext} from './WorkspaceResume';
 import {canResumeInvoice} from '../utils/workspaceResume.mjs';
@@ -322,18 +322,41 @@ export default function POSView({
   const [savedError,setSavedError]=useState('');
   const savedGeneration=React.useRef(0);
   const savedAction=React.useRef(false);
+  const coldRecovery=React.useRef('');
+  const recoverOpenEditor=React.useRef(false);
   const refreshSavedInvoice=useCallback(async()=>{
     const generation=++savedGeneration.current;
     setSavedBusy(true);setSavedError('');
     try{
-      const r=await authFetch('/api/invoice-draft',{cache:'no-store'});
+      const r=await authFetch('/api/invoice-draft',{cache:'no-store',signal:AbortSignal.timeout(12000)});
       if(!r.ok)throw Error('Unable to verify saved invoice drafts.');
       const value=await r.json();
-      if(generation===savedGeneration.current){setSavedInvoice(value===null?null:validateSavedInvoiceDraft(value));setSavedAttached(false);}
+      if(generation!==savedGeneration.current)return;
+      let verified=value===null?null:validateSavedInvoiceDraft(value);
+      // A cold start may have no tab-local checkout body. Only this owner's
+      // durable prepared draft can qualify, never a different window's edits.
+      if(verified?.checkoutRevision&&!restoredDraft?.pending&&(!restoredDraft||recoverOpenEditor.current)){
+        if(verified.checkoutRevision===verified.revision){
+          const result=await resolveInvoiceDraft(verified.revision,authFetch,AbortSignal.timeout(12000));
+          if(generation!==savedGeneration.current)return;
+          if(!result)throw Error('Checkout status unavailable.');
+          verified=validateSavedInvoiceDraft(result);
+        }
+        coldRecovery.current=verified.revision;
+      }
+      setSavedInvoice(verified);setSavedAttached(false);
     }catch{if(generation===savedGeneration.current){setSavedInvoice(undefined);setSavedAttached(false);setSavedError('Saved draft status unavailable. Reload before continuing.');}}
     finally{if(generation===savedGeneration.current)setSavedBusy(false);}
   },[authFetch]);
   useEffect(()=>{void refreshSavedInvoice();return()=>{savedGeneration.current++;};},[refreshSavedInvoice]);
+  const pausedBefore=React.useRef(billingPaused);
+  useEffect(()=>{
+    if(pausedBefore.current&&!billingPaused&&!checkoutUncertain&&!isSubmitting&&!savedAction.current&&(savedError||savedBusy)){
+      recoverOpenEditor.current=true;
+      void refreshSavedInvoice();
+    }
+    pausedBefore.current=billingPaused;
+  },[billingPaused,checkoutUncertain,isSubmitting,savedError,savedBusy,refreshSavedInvoice]);
   // Keep the cart mounted and locally saved. A confirmation that was open
   // when billing paused must never submit after the connection returns.
   const draftCanCheckout=canCheckoutWithSavedDraft(savedInvoice,savedAttached,savedBusy,savedError)&&!billingPaused;
@@ -733,6 +756,13 @@ export default function POSView({
     if(pending||savedError||setupDialog||isReviewOpen||confirmation.request)bookmark.current=null;
     if(!restoredDraft&&draftHasWork&&!savedAttached)userWorked.current=true;
     if(savedBusy)return;
+    if(!pending&&!billingPaused&&savedInvoice&&coldRecovery.current===savedInvoice.revision){
+      coldRecovery.current='';bookmark.current=null;
+      if(sameLocal){setSavedAttached(true);return;}
+      if(!draftHasWork&&!customerSearch&&!descriptionDraft&&!setupDialog&&!confirmation.request&&!userWorked.current){
+        void restoreEditableDraft(true);return;
+      }
+    }
     if(bookmark.current){
       const target=bookmark.current;
       bookmark.current=null;
@@ -746,7 +776,7 @@ export default function POSView({
     }
     if(resume?.journal)void resume.journal.save('pos',!pending&&durableDraftMatches&&savedInvoice?
       {revision:savedInvoice.revision}:null);
-  },[savedInvoice,savedBusy,savedError,durableDraftMatches,savedAttached,checkoutUncertain,pendingCheckoutBody,
+  },[billingPaused,savedInvoice,savedBusy,savedError,durableDraftMatches,savedAttached,checkoutUncertain,pendingCheckoutBody,
     isSubmitting,editableSnapshot,setupDialog,isReviewOpen,confirmation.request,customerSearch,descriptionDraft]);
   const currentStockIssue = stockIssue(cart);
   const maxLineQuantity = (line: CartItem) => {
@@ -1567,10 +1597,26 @@ export default function POSView({
     setIsReviewOpen(false);
     const controller=new AbortController();
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(8000)]);
-    void lookupCheckoutReceipt(pendingCheckoutBody,authFetch,signal).then(number=>{
-      if(!controller.signal.aborted)setOutcome({key:draftKey,body:pendingCheckoutBody,source:authFetch,number});
+    const epoch=pauseGeneration?.current;
+    let retry:number|undefined;
+    void checkCheckoutOutcome(pendingCheckoutBody,authFetch,signal).then(result=>{
+      if(controller.signal.aborted||epoch!==pauseGeneration?.current)return;
+      if(result&&typeof result==='object'){
+        try{
+          const verified=validateSavedInvoiceDraft(result);
+          if(!sameEditableDraft(verified.draft,makeEditableDraft()))throw Error('Draft differs.');
+          savedGeneration.current++;
+          setSavedBusy(false);setSavedError('');setSavedAttached(true);setSavedInvoice(verified);
+          setPendingCheckoutBody(null);setCheckoutUncertain(false);setPendingPrint(true);
+          notify.success('Invoice was not saved. Your draft is ready to edit. Please check any payment before saving.');
+          return;
+        }catch{/* A different editor must not overwrite a protected copy. */}
+      }
+      const number=typeof result==='string'?result:null;
+      setOutcome({key:draftKey,body:pendingCheckoutBody,source:authFetch,number});
+      if(!number&&receiptCheck<3)retry=window.setTimeout(()=>setReceiptCheck(n=>n+1),4000);
     });
-    return ()=>controller.abort();
+    return ()=>{controller.abort();window.clearTimeout(retry);};
   },[checkoutUncertain,isSubmitting,billingPaused,pendingCheckoutBody,draftKey,authFetch,receiptCheck]);
   const exactOutcome=outcome&&outcome.key===draftKey&&outcome.body===pendingCheckoutBody&&outcome.source===authFetch?outcome:null;
   const finishConfirmedInvoice=()=>{
@@ -1590,6 +1636,31 @@ export default function POSView({
     void Promise.resolve(onRefreshDb()).catch(()=>notify.warning('Invoice saved. Refresh stock before the next sale.'));
   };
 
+  const latestEditable=React.useRef(editableSnapshot);
+  React.useLayoutEffect(()=>{latestEditable.current=editableSnapshot;},[editableSnapshot]);
+  const prepareCheckout=async()=>{
+    const generation=++savedGeneration.current;
+    const snapshot=makeEditableDraft();
+    savedAction.current=true;setSavedBusy(true);
+    try{
+      const reply=await authFetch('/api/invoice-draft',{method:'PUT',signal:AbortSignal.timeout(15000),
+        body:JSON.stringify({draft:snapshot,expectedRevision:savedInvoice?.revision??null,prepareCheckout:true})});
+      if(!reply.ok)throw Error('Draft confirmation unavailable.');
+      const data=await reply.json(),verified=validateSavedInvoiceDraft(data);
+      if(data.state!=='saved'||verified.checkoutRevision!==verified.revision||!sameEditableDraft(verified.draft,snapshot))throw Error('Draft changed.');
+      if(generation!==savedGeneration.current)return null;
+      setSavedInvoice(verified);setSavedAttached(true);setSavedError('');
+      if(latestEditable.current!==editableSnapshot){notify.warning('Invoice changed. Review before saving.');return null;}
+      return verified;
+    }catch{
+      if(generation===savedGeneration.current){
+        notify.warning('Checkout paused before submission. Checking the saved draft.');
+        recoverOpenEditor.current=true;
+        void refreshSavedInvoice();
+      }
+      return null;
+    }finally{savedAction.current=false;if(generation===savedGeneration.current)setSavedBusy(false);}
+  };
   // Process core checkout
   const handleCheckout = async (printAfterSave=true) => {
     if(billingPaused)return;
@@ -1619,7 +1690,11 @@ export default function POSView({
       return;
     }
     if(savedAction.current||!draftCanCheckout||checkoutLock.current)return;
-    const requestBody=JSON.stringify({requestId:crypto.randomUUID(),draftRevision:savedInvoice?.revision??null,
+    // Flush even the last keystroke before sending a sale. An interrupted
+    // preparation can leave only an editable copy, never a transaction.
+    const prepared=await prepareCheckout();
+    if(!prepared||atConfirmation!==pauseGeneration?.current||checkoutLock.current)return;
+    const requestBody=JSON.stringify({requestId:prepared.revision,draftRevision:prepared.revision,recoveryVersion:1,
           cartItems: cart,
           customerId: selectedCustomer.id,
           customerName: (billingCustomerName || '').trim() || selectedCustomer.name,
@@ -1658,7 +1733,7 @@ export default function POSView({
       notify.error('Unable to protect this invoice draft. Check browser storage before checkout.');
       return;
     }
-    setPendingPrint(printAfterSave);
+    setReceiptCheck(0);setPendingPrint(printAfterSave);
     setPendingCheckoutBody(requestBody);
     await submitCheckout(requestBody,printAfterSave);
   };
@@ -1767,7 +1842,7 @@ export default function POSView({
   useEffect(()=>{
     const handler=(event:KeyboardEvent)=>{
       const action=billingShortcut(event);
-      if(!action||isSubmitting||checkoutUncertain||event.defaultPrevented)return;
+      if(!action||billingPaused||isSubmitting||checkoutUncertain||event.defaultPrevented)return;
       const modal=document.querySelector('[aria-modal="true"],dialog[open]');
       if(modal){
         if(action==='review'&&isReviewOpen&&!document.querySelector('dialog[open]')){event.preventDefault();document.getElementById('pos-pay-trigger')?.focus();}

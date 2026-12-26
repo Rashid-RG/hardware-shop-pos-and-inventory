@@ -1,6 +1,7 @@
-// Read-only review. The native launcher owns the Windows mutex, checks the
-// previous OS boot and process, and retains the record. This CLI never moves
-// files, clears incidents, repairs data, or grants update activation.
+// Ordinary review is read-only. An independently verified stopped checkout
+// retains its terminal evidence together under desktop-control. The native launcher owns the Windows mutex, checks the
+// previous OS boot and process, and retains the record. No incident is cleared,
+// no business data is repaired, and update activation is never granted.
 import path from 'node:path';
 import fs from 'node:fs';
 import {Client} from 'pg';
@@ -8,7 +9,7 @@ import dotenv from 'dotenv';
 import {installedStartupLocations} from './installed-startup-evidence.mjs';
 import {installedDatabaseConnection} from './installed-database-host.mjs';
 import {inspectDesktopRestartCheckpoint,observeDesktopRestartEvidence,readDesktopEvidence} from './windows-desktop-session-checkpoint.mjs';
-import {reviewDesktopRestartUnderProtection,observeBlockedDesktopUnderProtection} from './windows-desktop-restart-protection.mjs';
+import {reviewStoppedCheckout,reviewDesktopRestartUnderProtection,observeBlockedDesktopUnderProtection} from './windows-desktop-restart-protection.mjs';
 async function main(){
  const businessReview=process.argv.length===4&&process.argv[3]==='--business-review';
  if(process.platform!=='win32'||(process.argv.length!==3&&!businessReview))throw Error('Windows desktop restart review required.');
@@ -21,6 +22,11 @@ async function main(){
   const config=readDesktopEvidence(path.join(loc.runtime,'.env.local'));
   if(config.digest!==blocked.binding.configurationDigest)throw Error('Desktop configuration changed.');
   const client=new Client(installedDatabaseConnection('win32',dotenv.parse(config.raw)));
+  if(!businessReview&&blocked.phase==='busy'&&blocked.checkout){
+   const reviewed=await reviewStoppedCheckout(client,loc,project,version,config.digest);
+   console.log(JSON.stringify({schema:1,kind:'windows-desktop-restart-review',recordDigest:reviewed.recordDigest,checkpointDigest:reviewed.checkpointDigest,checkpointName:reviewed.checkpointName,pid:reviewed.pid,startedUtc:reviewed.startedUtc,phase:reviewed.phase,previousPhase:reviewed.previousPhase,checkoutDisposition:reviewed.checkoutDisposition,automaticReplayAllowed:false,databaseVerified:true,activationAllowed:false}));
+   return;
+  }
   let observation;
   try{observation=await observeBlockedDesktopUnderProtection(client,loc,project,version,blocked,{businessReview});}
   catch{throw error;}

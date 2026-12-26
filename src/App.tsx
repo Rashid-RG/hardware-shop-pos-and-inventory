@@ -1,3 +1,4 @@
+import {setDesktopWritesPaused} from './utils/pendingWrites.mjs';
 import {readArsPdf} from './utils/verifiedPdf';
 import {WorkspaceNavigation} from './components/WorkspaceNavigation';
 import {advanceTrail,backDestination} from './utils/workspaceTrail.mjs';
@@ -109,8 +110,8 @@ export default function App() {
     if(!sessionToken||!['localhost','127.0.0.1'].includes(window.location.hostname))return;
     const monitor=createDesktopReadinessMonitor({
       read:(signal:AbortSignal)=>fetch('/api/ready',{cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(8000)])}),
-      onPause:()=>{pauseGeneration.current++;},
-      show:(status:string)=>setDesktopConnection(status)
+      onPause:()=>{pauseGeneration.current++;setDesktopWritesPaused(window,true);},
+      show:(status:string)=>{setDesktopWritesPaused(window,status!=='ready');setDesktopConnection(status);}
     });
     const check=(force=false)=>{if(document.visibilityState!=='hidden')void monitor.tick(force);};
     const wake=()=>check(true);
@@ -122,7 +123,7 @@ export default function App() {
     const timer=window.setInterval(()=>check(),2000);
     window.addEventListener('focus',wake);
     document.addEventListener('visibilitychange',wake);
-    return ()=>{monitor.dispose();window.removeEventListener('ars-system-suspend',suspend);window.removeEventListener('ars-system-resume',resume);window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
+    return ()=>{monitor.dispose();setDesktopWritesPaused(window,false);window.removeEventListener('ars-system-suspend',suspend);window.removeEventListener('ars-system-resume',resume);window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
   },[sessionToken]);
   // Keep a manual close from racing an idle writer recheck. An operating
   // system shutdown still uses the existing native shutdown and evidence path.
@@ -1725,6 +1726,7 @@ export default function App() {
           <div className="max-w-[1800px] mx-auto">
             {currentRefresh?.pending && <p role="status" className="mb-2 text-xs text-slate-500">Refreshing records — your workspace stays open.</p>}
             {currentRefresh?.error && <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-slate-800"><span>{currentRefresh.error}</span><button type="button" onClick={()=>void handleRefreshDb()} className="font-semibold underline">Retry refresh</button></div>}
+            <div className="contents" inert={billingPaused} aria-busy={billingPaused}>
             <WorkRecovery key={JSON.stringify([authUser.email,currentRole,recoveryShop])} shop={recoveryShop} token={sessionToken} billingPaused={billingPaused}
               navigation={{tab:activeTab,allowed,enabled:sessionToken!==recoverySession&&!registrationGuide,
                 select:tab=>{if(allowed.includes(tab as AppTab))setActiveTab(tab as AppTab);}}}
@@ -1948,6 +1950,7 @@ export default function App() {
               )}
             </Suspense>
             </WorkRecovery>
+            </div>
           </div>
         )}
         </div>
