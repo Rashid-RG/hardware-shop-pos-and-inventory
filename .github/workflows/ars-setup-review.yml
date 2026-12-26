@@ -1,6 +1,7 @@
 name: Setup review TEST
 on:
   push:
+    paths-ignore: ['.github/workflows/dell-empty-install.yml']
     branches: ['codex/ars-setup-review-test']
 permissions:
   contents: read

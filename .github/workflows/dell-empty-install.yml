@@ -1,0 +1,67 @@
+name: Dell clean TEST installer
+on:
+  push:
+    branches: ['codex/ars-setup-review-test']
+    paths: ['.github/workflows/dell-empty-install.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2db1474f2e844910b27411bbdc6f3acf4d4d7e59
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-build-input-only
+          github-token: ${{ github.token }}
+          run-id: 51917745979
+          path: pilot-package
+      - name: Verify Windows TEST components for an offline update
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=Get-ChildItem pilot-package -Filter '*.zip'
+          if (@($zip).Count -ne 1) {throw 'Expected one package'}
+          $expected=(Get-Content -LiteralPath ($zip.FullName+'.sha256') -Raw).Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ine $expected) {throw 'Package checksum mismatch'}
+          $windowsPayload=Join-Path $env:RUNNER_TEMP ('ars-windows-payload-'+[guid]::NewGuid().ToString('N')+'.zip')
+          & ./scripts/package-windows-supervisor.ps1 -SourceZip $zip.FullName -OutputZip $windowsPayload
+          if ((git rev-parse HEAD) -cne '2db1474f2e844910b27411bbdc6f3acf4d4d7e59') {throw 'Wrong commit'}
+          if ((Get-Content package.json -Raw|ConvertFrom-Json).version -cne '1.1.4') {throw 'Wrong version'}
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive=[IO.Compression.ZipFile]::OpenRead($windowsPayload)
+          try {
+            $reader=New-Object IO.StreamReader($archive.GetEntry('ARS-Distributor/PILOT-RELEASE.json').Open())
+            try {$release=$reader.ReadToEnd()|ConvertFrom-Json} finally {$reader.Dispose()}
+            if ($release.commit -cne '2db1474f2e844910b27411bbdc6f3acf4d4d7e59' -or $release.liveUpdatesApproved -ne $false) {throw 'Wrong payload'}
+            foreach ($file in 'scripts/writer-loss-setup-review.mjs','scripts/show-windows-recovery-center.ps1','package.json','package-lock.json','scripts/setup-wizard.ps1','release-trust/release-signing-public.pem') {
+              if (!$archive.GetEntry('ARS-Distributor/'+$file)) {throw "Missing $file"}
+            }
+            if (@($archive.Entries|Where-Object {$_.FullName -match '/(\.env\.local|backups/|uploads/|\.ars-writer-loss\.json)'}).Count) {throw 'Unexpected runtime data'}
+          } finally {$archive.Dispose()}
+          $out=New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'clean-installer')
+          $exe=Join-Path $out.FullName 'ARS-Distributor-Setup.exe'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $icon=(Resolve-Path 'pilot-package/ars-desktop.ico').Path
+          & $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$exe" "/win32icon:$icon" "/resource:$windowsPayload,ARS.Payload.zip" /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll scripts/windows-native-setup.cs
+          if ($LASTEXITCODE -ne 0) {throw 'Setup compilation failed'}
+          foreach ($arg in '--verify-payload','--test-extraction') {
+            $process=Start-Process -FilePath $exe -ArgumentList $arg -Wait -PassThru
+            if ($process.ExitCode -ne 0) {throw "Installer validation failed $arg"}
+          }
+          $hash=(Get-FileHash $exe).Hash.ToLowerInvariant()
+          Write-Host "TEST installer SHA256 $hash"
+          Set-Content -LiteralPath "$exe.sha256" -Value "$hash  ARS-Distributor-Setup.exe" -Encoding ASCII
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ARS-Dell-1.1.4-Clean-TEST
+          path: ${{ runner.temp }}/clean-installer/
+          retention-days: 14
