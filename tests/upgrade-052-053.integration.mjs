@@ -6,17 +6,25 @@ import { readFileSync } from 'node:fs';
 
 const base = 'postgresql://postgres:ci-test-only-password@127.0.0.1:5432/';
 const container = process.env.ARS_UPGRADE_CONTAINER;
-if (process.env.GITHUB_ACTIONS !== 'true' || process.env.GITHUB_REF !== 'refs/heads/codex/windows-erp-resume-test'
+const wakeTest = process.env.GITHUB_REF === 'refs/heads/codex/ars-116-sleep-resume-test';
+if (process.env.GITHUB_ACTIONS !== 'true' || (!wakeTest && process.env.GITHUB_REF !== 'refs/heads/codex/windows-erp-resume-test')
     || process.env.DATABASE_URL !== base + 'hardware_pos_ci' || process.env.ARS_RUNTIME_ROOT
     || !/^[a-f0-9]{64}$/.test(container || '')) {
   throw Error('Upgrade rehearsal requires the isolated TEST Actions database service.');
 }
-const previous = '../.ars-previous-052/';
+// Keep the historical rehearsal pinned. The wake branch uses the actual
+// published Windows source and the last Dell TEST source in separate processes.
+const from = wakeTest ? process.env.ARS_UPGRADE_FROM : '1.0.52';
+assert.ok(from === '1.0.52' || from === '1.1.5');
+const directory = from === '1.1.5' ? '.ars-previous-115' : '.ars-previous-052';
+const expectedCommit = from === '1.1.5' ? '04c08c3af4c0e987167922ed0fda61bea5a12ba0'
+  : wakeTest ? 'c68597f08df6c706b57a0e057528d84f983023a6' : '0702c33ac94da2bb69dc61c53e1e221faff67dd1';
+const previous = '../' + directory + '/';
+const target = wakeTest ? '1.1.6' : '1.0.53';
 const version = root => JSON.parse(readFileSync(new URL(root + 'package.json', import.meta.url))).version;
-assert.equal(version(previous), '1.0.52');
-assert.equal(version('../'), '1.0.53');
-assert.equal(execFileSync('git', ['-C', '.ars-previous-052', 'rev-parse', 'HEAD'], {encoding:'utf8'}).trim(),
-  '0702c33ac94da2bb69dc61c53e1e221faff67dd1');
+assert.equal(version(previous), from);
+assert.equal(version('../'), target);
+assert.equal(execFileSync('git', ['-C', directory, 'rev-parse', 'HEAD'], {encoding:'utf8'}).trim(),expectedCommit);
 
 const randomKey = () => randomBytes(32).toString('hex');
 const date = '2026-06-01T10:00:00Z';
@@ -118,7 +126,7 @@ async function interruptMigration(db) {
   }
 }
 
-test('v1.0.52 checkout and ledger survive failed migration, retry, restart and independent restore', async t => {
+test(`v${from} to v${target} checkout and ledger survive failed migration, retry, restart and independent restore`, async t => {
   const network=t.mock.method(globalThis,'fetch',async()=>{throw Error('Offline TEST shop');});
   const {default:pg} = await import('pg');
   const {default:bcrypt} = await import('bcryptjs');
