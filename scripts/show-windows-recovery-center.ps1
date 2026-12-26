@@ -966,6 +966,11 @@ Do not repeat an unconfirmed sale or payment. Do not reinstall or restore a back
   $code='CHECKS'
   $help='Some records need a separate check. No form is needed now.'
  }
+ if ($code -ceq 'EVIDENCE' -and $Data.reviewEntry -ceq 'new' -and (Test-ArsSetupReviewProfile $Data) -and
+     $Data.checks.incidentRetained -eq $true -and $Data.checks.evidenceIntegrityMatched -eq $false -and
+     $Data.checks.restoreReceiptMatched -eq $false -and -not (Get-ArsReviewGuidance $Data)) {
+  $help='No sales or payments were found in the checked records. Ask your administrator to verify the backup, customers and starting stock.'
+ }
  if ($code -ceq 'REVIEW' -and $Data.reviewEntry -ceq 'retained') {
   $help='Your review is on file. Keep the backup. No new form or backup is needed.'
  }
@@ -984,6 +989,7 @@ Do not repeat an unconfirmed sale or payment. Do not reinstall or restore a back
  }
  # Use CRLF so the native multiline text box keeps sentence boundaries.
  return (@(
+  'Billing is paused.'
   $help
   ''
   'Select Copy support summary and share it with your administrator.'

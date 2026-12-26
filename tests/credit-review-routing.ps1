@@ -73,6 +73,7 @@ $d.reviewEntry='new'
 $d.checks.evidenceIntegrityMatched=$false
 $d.checks.restoreReceiptMatched=$false
 if (!(Test-ArsSetupReviewProfile $d) -or (Get-ArsReviewGuidance $d) -or (Get-ArsSupportSummary $d)) {throw 'Setup review blocked'}
+if ((Get-ArsCashierSummary $d) -notmatch 'verify the backup, customers and starting stock') {throw 'Missing setup guidance'}
 foreach ($key in @($d.reconciliation.sections.PSObject.Properties.Name)) {
  $old=$d.reconciliation.sections.$key
  $d.reconciliation.sections.$key='no-coverage'

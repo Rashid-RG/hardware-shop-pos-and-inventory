@@ -21,7 +21,6 @@ jobs:
         shell: powershell
         run: |
           ./tests/credit-review-routing.ps1
-          ./tests/windows-cashier-recovery.ps1
       - name: Read-only review of disposable Windows records
         shell: pwsh
         run: |
@@ -45,6 +44,10 @@ jobs:
             if ($LASTEXITCODE) {throw 'Record checks failed'}
           } finally { & "$bin\pg_ctl.exe" -D $dir -m fast -w stop }
 
+      - name: Cashier messages and incident form
+        if: success() || failure()
+        shell: powershell
+        run: ./tests/windows-cashier-recovery.ps1
   regression:
     runs-on: windows-latest
     timeout-minutes: 12
@@ -60,6 +63,9 @@ jobs:
       - name: Recovery and evidence regression
         shell: pwsh
         run: |
+          # Use canonical paths for disposable fixtures, just as in desktop acceptance.
+          $env:TEMP=$env:RUNNER_TEMP
+          $env:TMP=$env:RUNNER_TEMP
           $files=@(Get-ChildItem tests/writer-loss-*.test.mjs | ForEach-Object { $_.FullName })
           node --test tests/credit-authorization.test.mjs tests/recovery-guidance.test.mjs tests/windows-recovery-center.test.mjs @files
   native-recovery:
