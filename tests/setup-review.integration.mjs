@@ -1,4 +1,5 @@
-import {creditProfile} from '../scripts/writer-loss-credit-review.mjs';
+import {creditDetails} from './credit-review-reasons.mjs';
+import {creditProfile,creditSql} from '../scripts/writer-loss-credit-review.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -135,6 +136,18 @@ test('starting inventory review on the compiled Windows schema',async t=>{
    INSERT INTO sales_transaction_items(transaction_id,product_id,product_name,quantity,selling_price,selling_unit_id,selling_unit_label,base_units_per_sale_unit)
     VALUES('credit','item','Item',2,36,'box','Box',3),('credit','other','Other',4,12,'ea','Piece',1);
   `);
+  const details=creditDetails(creditSql);
+  const diagnose=async()=>{
+   await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   try{
+    await db.query('SET LOCAL search_path=pg_catalog,public');
+    const reasons=details.read((await db.query(details.sql)).rows);
+    const direct=(await db.query(creditSql)).rows[0];
+    assert.equal(reasons.length===0,direct.matched,JSON.stringify(reasons));
+    return reasons;
+   }finally{await db.query('ROLLBACK');}
+  };
+  assert.deepEqual(await diagnose(),[]);
   const sale=await inspect();
   assert.equal(creditProfile(sale.sections),true,JSON.stringify(sale));
   assert.equal(sale.reviewHints.recentInvoice,'credit-linked');
@@ -147,7 +160,28 @@ test('starting inventory review on the compiled Windows schema',async t=>{
   assert.equal(matchesProtectedObservation(review,saved,await inspectRecoveryReconciliation(db,id)),true);
   assert.equal(acceptableEvidence(saved,{...saleReport,checks:{...checks,restoreReceiptMatched:false}}),false);
   assert.equal(acceptableEvidence(saved,{...saleReport,unresolvedFindings:['inventory']}),false);
+  const labels={
+   'wrong factor':'Unit factor vs product',
+   'stock totals changed':'Product totals vs logs',
+   'wrong reference':'Checkout invoice references',
+   'missing stock movement despite balanced stock':'Missing expected deduction',
+   'extra checkout row':'Unexpected checkout deduction',
+   'swapped deductions despite balanced products':'Missing expected deduction',
+   'changed price':'Subtotal vs gross line prices',
+   'unmatched unit label':'Unit label vs product',
+   'partial snapshot':'Unit label saved',
+   'unmatched balance':'Customer balance vs invoice',
+   'subsequent payment':'Records present - customer credit payments',
+   'different intake':'Other stock-in reason',
+   'cash':'Cash received must be zero',
+   'invoice discount':'Invoice discount outside rule',
+   'line discount':'Item discount amount outside rule'
+  };
   const bad=[
+   ['different intake',cases.find(c=>c[0]==='stock adjustment')[1]+" WHERE type='Stock In'",cases.find(c=>c[0]==='stock adjustment')[2]+" WHERE type='Stock In'"],
+   ['cash','UPDATE sales_transactions SET cash_received=1','UPDATE sales_transactions SET cash_received=NULL'],
+   ['invoice discount','UPDATE sales_transactions SET discount_amount=1','UPDATE sales_transactions SET discount_amount=0'],
+   ['line discount','UPDATE sales_transaction_items SET discount_amount=1','UPDATE sales_transaction_items SET discount_amount=0'],
    ['wrong factor',"UPDATE sales_transaction_items SET base_units_per_sale_unit=2 WHERE product_id='item'","UPDATE sales_transaction_items SET base_units_per_sale_unit=3 WHERE product_id='item'"],
    ['stock totals changed',"UPDATE products SET quantity=4 WHERE id='item'","UPDATE products SET quantity=3 WHERE id='item'"],
    ['wrong reference',"UPDATE stock_logs SET reference_id='elsewhere' WHERE id='out2'","UPDATE stock_logs SET reference_id='credit' WHERE id='out2'"],
@@ -168,6 +202,10 @@ test('starting inventory review on the compiled Windows schema',async t=>{
   for(const [name,apply,undo] of bad)await t.test('credit evidence rejects '+name,async()=>{
    await db.query(apply);
    try{
+    const reasons=await diagnose();
+    assert.ok(reasons.includes(labels[name]),JSON.stringify(reasons));
+    if(['different intake','cash','invoice discount','line discount','subsequent payment'].includes(name))
+     assert.deepEqual(reasons,[labels[name]]);
     const changed=await inspect();
     assert.equal(creditProfile(changed.sections),false);
     assert.equal(matchesProtectedObservation(review,saved,changed),false);
