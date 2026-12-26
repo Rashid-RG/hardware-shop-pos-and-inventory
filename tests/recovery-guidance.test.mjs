@@ -279,17 +279,28 @@ test('restart confirmation requires a fresh business response bound to the consu
  };
  let middleware;
  const lease={};
+ const wake={writerHeartbeatRetrying:false,writerRecheckPending:undefined,stale:false};
  const ready=runInNewContext(
   slice('let recoveryBusinessReleased=false;', 'const NODE_ENV =')+
   slice('// Controlled test startup is a readiness-only','// Early admission checks')+
   '(async(req,res)=>{'+slice('const operationalReady=!nativeHandoffRequested()&&recoveryBusinessAllowed();','  } catch (error) {')+'})',
   {app:{use:fn=>{middleware=fn;}},recoveryColdStart:{...session,readinessProof:()=>({recoveryColdStartDigest:receipt.coldStartDigest})},
    nativeHandoffRequested:()=>false,process:{pid},buildPackage:{version},lease,singleWriterLease:lease,
+   get writerHeartbeatRetrying(){return wake.writerHeartbeatRetrying;},
+   get writerRecheckPending(){return wake.writerRecheckPending;},
+   registeredDesktopNeedsWriterCheck:()=>wake.stale,
    databaseWriteHealthy:true,shutdownRequested:false,interruptedWriteRequiresReview:false,observeRecoveryWriter:async()=>({})});
  const checkout=()=>middleware({method:'POST',path:'/api/checkout'},{setHeader(){},status(n){return {json:()=>n};}},()=>200);
- const response=async address=>{
-  let body;
-  await ready({socket:{remoteAddress:address}},{setHeader(){},json:v=>{body=v;}});
+ const response=async (address,expectedStatus=200)=>{
+  let body,code=200,cache;
+  await ready({socket:{remoteAddress:address}},{
+   status(n){code=n;return this;},
+   set(name,value){this.setHeader(name,value);return this;},
+   setHeader(name,value){if(name==='Cache-Control')cache=value;},
+   json:v=>{body=v;}
+  });
+  assert.equal(code,expectedStatus);
+  assert.equal(cache,'no-store');
   return body;
  };
  assert.equal(checkout(),503);
@@ -301,6 +312,15 @@ test('restart confirmation requires a fresh business response bound to the consu
  assert.equal(session.businessReleased(pid),false);
  assert.equal(session.releasedAcknowledgement(),undefined);
  stored=receipt;
+ // Even with a valid restart receipt, no intermediate wake state can
+ // advertise business readiness or acknowledge the restart.
+ for(const key of ['writerHeartbeatRetrying','writerRecheckPending','stale']){
+  const previous=wake[key];
+  wake[key]=key==='writerRecheckPending'?{client:lease}:true;
+  const checking=await response('127.0.0.1',503);
+  assert.deepEqual({...checking},{ok:false,status:'checking',database:'connection-checking'},key);
+  wake[key]=previous;
+ }
  const healthy=await response('127.0.0.1');
  assert.equal(healthy.operationalReady,true);
  assert.equal(checkout(),200);
