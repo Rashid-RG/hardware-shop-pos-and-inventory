@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,readFile,writeFile,readdir,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,readdir,realpath,rm} from 'node:fs/promises';
 import {generateKeyPairSync,sign,createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -8,7 +8,9 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {createDesktopDownload} from '../scripts/desktop-update-download.mjs';
 
 async function fixture(t,worker){
- const project=await mkdtemp(join(tmpdir(),'ars-worker-'));
+ // Windows runners can expose TEMP through an 8.3 alias. Only the fixture
+ // resolves its own fresh directory. The updater still rejects path aliases.
+ const project=await realpath(await mkdtemp(join(tmpdir(),'ars-worker-')));
  t.after(()=>rm(project,{recursive:true,force:true}));
  await mkdir(join(project,'scripts'));
  await writeFile(join(project,'scripts','download-signed-update.mjs'),worker);
@@ -60,11 +62,13 @@ for(const tamper of [false,true])test('Real worker with synthetic HTTPS response
    return new Response(body,{headers:{'content-length':String(body.length)}});
  };`;
  const worker=await readFile(new URL('../scripts/download-signed-update.mjs',import.meta.url),'utf8');
- const {job,trust,staged}=await fixture(t,mock+worker);
+ const {job,trust,staged,project}=await fixture(t,mock+worker);
  await writeFile(trust,publicKey.export({format:'pem',type:'spki'}));
  assert.ok(job.prepareOneClick('1.1.1'));
  await job.waitForIdle();
  assert.equal(job.status().phase,tamper?'failed':'build-staged');
  assert.equal(staged(),tamper?0:1);
- if(!tamper)assert.equal(job.status().receivedBytes,zip.length);
+ // A failure before worker startup must not count as tamper rejection.
+ if(tamper)assert.deepEqual(await readdir(join(project,'update-downloads')),[]);
+ else assert.equal(job.status().receivedBytes,zip.length);
 });
