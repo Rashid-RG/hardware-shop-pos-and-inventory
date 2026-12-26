@@ -33,6 +33,11 @@ jobs:
           node-version: '22'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Exercise automatic offers, worker crashes and cancellations
+        # Use the long temp directory name. The downloader rejects paths
+        # containing a Windows 8.3 alias or symlink, including RUNNER~1.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: node --test tests/automatic-desktop-update.test.mjs tests/windows-download-worker.test.mjs tests/windows-one-click-update-preparation.test.mjs tests/windows-offered-update-preparation.test.mjs
       - run: npm run build
       - name: Prepare portable Windows server
