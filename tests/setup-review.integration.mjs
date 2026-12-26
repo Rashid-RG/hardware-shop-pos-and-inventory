@@ -1,3 +1,4 @@
+import {creditProfile} from '../scripts/writer-loss-credit-review.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -109,6 +110,72 @@ test('starting inventory review on the compiled Windows schema',async t=>{
     if(name==='missing relation')assert.equal(result.consistentAcrossSections,true);
    }finally{await db.query(undo);}
    assert.equal(setupProfile((await inspect()).sections),true);
+  });
+
+  // A separate, synthetic two-product invoice. Prices are per selling unit,
+  // whereas both the checkout log and remaining stock are in base units.
+  const packs=JSON.stringify({baseUnit:'Piece',units:[
+   {id:'ea',label:'Piece',baseUnits:1,sellingPrice:12},
+   {id:'box',label:'Box',baseUnits:3,sellingPrice:36}
+  ]});
+  await db.query("UPDATE products SET shared_stock_units=$1::jsonb,quantity=3 WHERE id='item'",[packs]);
+  await db.query(`INSERT INTO products(id,shop_id,name,sku,brand,category,cost_price,selling_price,quantity,warranty,description,shared_stock_units)
+   VALUES('other','shop-main','Other','SKU2','Fixture','Category',10,12,6,'None','Fixture',$1::jsonb)`,[packs]);
+  await db.query(`
+   INSERT INTO stock_logs(id,shop_id,date,product_id,product_name,type,quantity,reason,user_name,reference_id) VALUES
+    ('initial-stock-other','shop-main',now(),'other','Other','Stock In',10,'Initial Product Registration Intake','Fixture',null),
+    ('out1','shop-main',now(),'item','Item','Stock Out',-6,'Invoice Sale Checkout','Fixture','credit'),
+    ('out2','shop-main',now(),'other','Other','Stock Out',-4,'Invoice Sale Checkout','Fixture','credit');
+   UPDATE customers SET credit_balance=120,purchase_count=1 WHERE id='buyer';
+   INSERT INTO sales_transactions(id,shop_id,invoice_number,date,customer_id,customer_name,cashier_name,subtotal,tax,total,payment_method,payment_status)
+    VALUES('credit','shop-main','INV-TEST',now(),'buyer','Fixture buyer','Clerk',120,0,120,'Credit Account','CREDIT SALE');
+   INSERT INTO ars_invoice_requests(id,shop_id,actor,fingerprint) VALUES('credit','shop-main','Clerk','fixture');
+   INSERT INTO ars_invoice_due_dates(invoice_id,shop_id,due_date,evidence,recorded_by)
+    VALUES('credit','shop-main',current_date+7,'fixture','Clerk');
+   INSERT INTO sales_transaction_items(transaction_id,product_id,product_name,quantity,selling_price,selling_unit_id,selling_unit_label,base_units_per_sale_unit)
+    VALUES('credit','item','Item',2,36,'box','Box',3),('credit','other','Other',4,12,'ea','Piece',1);
+  `);
+  const sale=await inspect();
+  assert.equal(creditProfile(sale.sections),true,JSON.stringify(sale));
+  assert.equal(sale.reviewHints.recentInvoice,'credit-linked');
+  assert.equal(sale.recoveryAllowed,false);
+  assert.equal(sale.startupAllowed,false);
+  assert.equal(sale.accountingVerified,false);
+  const saleReport={...r,reconciliation:sale};
+  const saved={...e,...summarizeEvidence(saleReport)};
+  assert.equal(matchesProtectedObservation(review,e,sale),false);
+  assert.equal(matchesProtectedObservation(review,saved,await inspectRecoveryReconciliation(db,id)),true);
+  assert.equal(acceptableEvidence(saved,{...saleReport,checks:{...checks,restoreReceiptMatched:false}}),false);
+  assert.equal(acceptableEvidence(saved,{...saleReport,unresolvedFindings:['inventory']}),false);
+  const bad=[
+   ['wrong factor',"UPDATE sales_transaction_items SET base_units_per_sale_unit=2 WHERE product_id='item'","UPDATE sales_transaction_items SET base_units_per_sale_unit=3 WHERE product_id='item'"],
+   ['stock totals changed',"UPDATE products SET quantity=4 WHERE id='item'","UPDATE products SET quantity=3 WHERE id='item'"],
+   ['wrong reference',"UPDATE stock_logs SET reference_id='elsewhere' WHERE id='out2'","UPDATE stock_logs SET reference_id='credit' WHERE id='out2'"],
+   ['missing stock movement despite balanced stock',"UPDATE products SET quantity=10 WHERE id='other'; DELETE FROM stock_logs WHERE id='out2'",
+    "UPDATE products SET quantity=6 WHERE id='other'; INSERT INTO stock_logs(id,shop_id,date,product_id,product_name,type,quantity,reason,user_name,reference_id) VALUES('out2','shop-main',now(),'other','Other','Stock Out',-4,'Invoice Sale Checkout','Fixture','credit')"],
+   ['extra checkout row',"INSERT INTO stock_logs(id,shop_id,date,product_id,product_name,type,quantity,reason,user_name,reference_id) VALUES('out3','shop-main',now(),'other','Other','Stock Out',-4,'Invoice Sale Checkout','Fixture','credit'); UPDATE products SET quantity=2 WHERE id='other'",
+    "DELETE FROM stock_logs WHERE id='out3'; UPDATE products SET quantity=6 WHERE id='other'"],
+   ['swapped deductions despite balanced products',`UPDATE stock_logs SET quantity=CASE WHEN id='out1' THEN -4 ELSE -6 END WHERE id IN ('out1','out2');
+    UPDATE products SET quantity=CASE WHEN id='item' THEN 5 ELSE 4 END`,
+    `UPDATE stock_logs SET quantity=CASE WHEN id='out1' THEN -6 ELSE -4 END WHERE id IN ('out1','out2');
+     UPDATE products SET quantity=CASE WHEN id='item' THEN 3 ELSE 6 END`],
+   ['changed price',"UPDATE sales_transaction_items SET selling_price=13 WHERE product_id='other'","UPDATE sales_transaction_items SET selling_price=12 WHERE product_id='other'"],
+   ['unmatched unit label',"UPDATE sales_transaction_items SET selling_unit_label='Bundle' WHERE product_id='item'","UPDATE sales_transaction_items SET selling_unit_label='Box' WHERE product_id='item'"],
+   ['partial snapshot',"UPDATE sales_transaction_items SET selling_unit_label=NULL WHERE product_id='item'","UPDATE sales_transaction_items SET selling_unit_label='Box' WHERE product_id='item'"],
+   ['unmatched balance','UPDATE customers SET credit_balance=121','UPDATE customers SET credit_balance=120'],
+   ['subsequent payment',cases.find(c=>c[0]==='payment')[1],cases.find(c=>c[0]==='payment')[2]]
+  ];
+  for(const [name,apply,undo] of bad)await t.test('credit evidence rejects '+name,async()=>{
+   await db.query(apply);
+   try{
+    const changed=await inspect();
+    assert.equal(creditProfile(changed.sections),false);
+    assert.equal(matchesProtectedObservation(review,saved,changed),false);
+    assert.equal(acceptableEvidence(saved,{...r,reconciliation:changed}),false);
+    assert.equal(changed.recoveryAllowed,false);
+    assert.equal(changed.startupAllowed,false);
+   }finally{await db.query(undo);}
+   assert.equal(creditProfile((await inspect()).sections),true);
   });
  }finally{await db.end();}
 });

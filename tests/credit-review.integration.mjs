@@ -34,13 +34,15 @@ test('unposted credit sale requires a complete same-snapshot review',async t=>{
     'CREDIT SALE' AS payment_status,'Credit Account' AS payment_method,null::numeric AS cash_received,
     null::numeric AS change_due,1500::numeric AS total,1500::numeric AS subtotal,0 AS tax,0 AS discount_amount;
    CREATE TEMP TABLE customers AS SELECT 'c' AS id,'s' AS shop_id,1500 AS credit_balance;
-   CREATE TEMP TABLE products AS SELECT 'p' AS id,'s' AS shop_id,8 AS quantity;
+   CREATE TEMP TABLE products AS SELECT 'p' AS id,'s' AS shop_id,8 AS quantity,
+    null::jsonb AS shared_stock_units,null::jsonb AS variants_json;
    CREATE TEMP TABLE ars_invoice_due_dates AS SELECT 'a' AS invoice_id,'s' AS shop_id,current_date+7 AS due_date;
    CREATE TEMP TABLE ars_invoice_requests AS SELECT 'a' AS id,'s' AS shop_id,'fp' AS fingerprint;
    CREATE TEMP TABLE sales_transaction_items AS SELECT 'a' AS transaction_id,'p' AS product_id,
-    2 AS quantity,750 AS selling_price,null::text AS variant_id,null::text AS selling_unit_id,null::integer AS base_units_per_sale_unit,0 AS discount,0 AS discount_amount;
+    2 AS quantity,750 AS selling_price,null::text AS variant_id,null::text AS selling_unit_id,null::text AS selling_unit_label,null::integer AS base_units_per_sale_unit,0 AS discount,0 AS discount_amount;
    CREATE TEMP TABLE stock_logs AS SELECT 'a' AS reference_id,'s' AS shop_id,'p' AS product_id,
-    -2 AS quantity,'Stock Out' AS type,'Invoice Sale Checkout' AS reason;
+    -2 AS quantity,'Stock Out' AS type,'Invoice Sale Checkout' AS reason,'out' AS id;
+   INSERT INTO stock_logs VALUES(null,'s','p',10,'Stock In','Initial Product Registration Intake','initial-stock-p');
    CREATE TEMP TABLE ars_financial_accounts(shop_id text);
   `);
   const s={business:'selected-checks-match',stockPayables:'estimate-review',partnerPayroll:'selected-checks-match',
@@ -103,6 +105,47 @@ test('unposted credit sale requires a complete same-snapshot review',async t=>{
     await db.query(change);
     assert.equal(await reviewCredit(db,s,f,v),false);
     await db.query('SELECT 1');
+   }finally{await db.query('ROLLBACK');}
+  });
+  await t.test('two selling units of the same product require the precise deductions',async()=>{
+   await db.query('BEGIN');
+   try{
+    await db.query(`
+     UPDATE products SET shared_stock_units='{"baseUnit":"Piece","units":[{"id":"ea","label":"Piece","baseUnits":1,"sellingPrice":100},{"id":"box","label":"Box","baseUnits":4,"sellingPrice":400}]}'::jsonb;
+     UPDATE sales_transaction_items SET quantity=3,selling_price=400,selling_unit_id='box',selling_unit_label='Box',base_units_per_sale_unit=4;
+     INSERT INTO sales_transaction_items(transaction_id,product_id,quantity,selling_price,selling_unit_id,selling_unit_label,base_units_per_sale_unit,discount,discount_amount)
+      VALUES('a','p',3,100,'ea','Piece',1,0,0);
+     UPDATE stock_logs SET quantity=23 WHERE type='Stock In';
+     UPDATE stock_logs SET quantity=-12 WHERE type='Stock Out';
+     INSERT INTO stock_logs VALUES('a','s','p',-3,'Stock Out','Invoice Sale Checkout','out2');
+    `);
+    assert.equal(creditProfile(await reviewCredit(db,s,f,v)),true);
+    for(const sql of [
+     "UPDATE stock_logs SET quantity=CASE WHEN id='out' THEN -10 ELSE -5 END WHERE type='Stock Out'",
+     "UPDATE stock_logs SET quantity=-15 WHERE id='out'; DELETE FROM stock_logs WHERE id='out2'",
+     "UPDATE sales_transaction_items SET variant_id='variant' WHERE selling_unit_id='ea'",
+     "UPDATE sales_transaction_items SET selling_unit_id='unknown' WHERE selling_unit_id='box'",
+     "UPDATE sales_transaction_items SET base_units_per_sale_unit=0 WHERE selling_unit_id='box'",
+     "UPDATE sales_transaction_items SET base_units_per_sale_unit=NULL WHERE selling_unit_id='box'",
+     "UPDATE sales_transaction_items SET quantity=2147483647 WHERE selling_unit_id='box'",
+     "UPDATE sales_transaction_items SET discount_amount=1 WHERE selling_unit_id='ea'",
+     "UPDATE sales_transaction_items SET transaction_id='other' WHERE selling_unit_id='ea'",
+     "UPDATE products SET shared_stock_units=jsonb_set(shared_stock_units,'{units,1,baseUnits}','5')",
+     "UPDATE products SET shared_stock_units=jsonb_set(shared_stock_units,'{units}',(shared_stock_units->'units')||(shared_stock_units->'units'))",
+     "UPDATE products SET shared_stock_units='{\"units\":false}'::jsonb"
+    ]){
+     await db.query('SAVEPOINT invalid_change');
+     await db.query(sql);
+     assert.equal(await reviewCredit(db,s,f,v),false,sql);
+     await db.query('ROLLBACK TO SAVEPOINT invalid_change');
+    }
+    await db.query(`
+     UPDATE sales_transaction_items SET quantity=1,selling_price=750,selling_unit_id='box',selling_unit_label='Box',base_units_per_sale_unit=4;
+     UPDATE stock_logs SET quantity=CASE WHEN type='Stock In' THEN 16 ELSE -4 END;
+    `);
+    assert.equal(creditProfile(await reviewCredit(db,s,f,v)),true);
+    await db.query("DELETE FROM stock_logs WHERE id='out2'; UPDATE products SET quantity=12");
+    assert.equal(await reviewCredit(db,s,f,v),false);
    }finally{await db.query('ROLLBACK');}
   });
  }finally{await db.end();}
