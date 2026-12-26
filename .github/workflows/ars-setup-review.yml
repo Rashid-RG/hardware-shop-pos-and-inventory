@@ -89,3 +89,254 @@ jobs:
           $bin=Get-ChildItem -LiteralPath $postgresRoot -Directory | Where-Object {Test-Path (Join-Path $_.FullName 'bin/initdb.exe')} | Sort-Object {[int]$_.Name} -Descending | Select-Object -First 1
           if (-not $bin) {throw 'Native PostgreSQL tools unavailable.'}
           ./scripts/test-windows-native-startup-ci.ps1 -Project (Get-Location).Path -PostgresBin (Join-Path $bin.FullName 'bin')
+
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Parse both dialogs and check idle incident routing in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($script in 'scripts/windows-maintenance-center.ps1','scripts/show-windows-recovery-center.ps1') {
+            $tokens=$null
+            $errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) {throw $errors[0]}
+          }
+          ./tests/credit-review-routing.ps1
+      - name: Worker crashes, cancellation, signature checks and update preparation
+        run: |
+          # The installed runtime rejects path aliases. Avoid the runner short TEMP name.
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          $tokens=$null
+          $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/show-windows-recovery-center.ps1).Path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw 'Recovery Center parsing failed' }
+          node --test tests/desktop-connection-presentation.test.mjs tests/windows-maintenance-usability.test.mjs tests/customer-consent-incarnation.test.mjs tests/customer-consent-review.test.mjs tests/customer-consent-sync.test.mjs tests/customer-email-consent-recovery.test.mjs tests/customer-email-preferences-ui.test.mjs tests/customer-email-preferences.test.mjs tests/idle-exception-restart.test.mjs tests/windows-desktop-close-lifecycle.test.mjs tests/windows-desktop-restart-checkpoint.test.mjs tests/windows-desktop-resume.test.mjs tests/windows-native-startup-progress.test.mjs tests/workspace-resume.test.mjs tests/idle-exception-guidance.test.mjs tests/idle-recovery-preparation.test.mjs tests/writer-loss-inspection.test.mjs tests/windows-download-worker.test.mjs tests/windows-one-click-update-preparation.test.mjs tests/download-signed-update.test.mjs tests/automatic-desktop-update.test.mjs tests/desktop-update-monitor.test.mjs tests/windows-offered-update-preparation.test.mjs tests/windows-update-status-and-menu.test.mjs tests/windows-update-feed-provisioning.test.mjs
+
+  desktop-host:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile the Windows host with a disposable icon and exercise its retry boundary
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Add-Type -AssemblyName System.Drawing
+          $icon=Join-Path $env:RUNNER_TEMP 'test.ico'
+          $file=[IO.File]::Create($icon)
+          try {[Drawing.SystemIcons]::Application.Save($file)} finally {$file.Dispose()}
+          $dest=Join-Path $env:RUNNER_TEMP 'temporary-host'
+          ./scripts/build-windows-desktop-host.ps1 -Destination $dest -Icon $icon
+          $assembly=[Reflection.Assembly]::LoadFrom((Join-Path $dest 'ARS-Distributors.exe'))
+          $method=$assembly.GetType('ArsDesktop',$true).GetMethod('ShouldRetry',[Reflection.BindingFlags]'NonPublic, Static')
+          $cases=0
+          foreach($code in 0,1,23,74) {
+            foreach($mask in 0..15) {
+              $prior=if ($mask -band 8) {'1'} else {''}
+              $retry=$method.Invoke($null,[object[]]@($code,[bool]($mask -band 1),[bool]($mask -band 2),[bool]($mask -band 4),$prior))
+              if ($retry -ne ($code -eq 74 -and $mask -eq 0)) {throw "Unexpected retry for $code mask $mask"}
+              $cases++
+            }
+          }
+          Write-Host "$cases compiled host retry cases passed"
+
+  test-source:
+    if: github.ref == 'refs/heads/codex/ars-setup-review-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare committed TEST source for native packaging
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends librsvg2-bin
+          mkdir pilot-package
+          python3 scripts/generate-desktop-icon.py public/ars-official.svg pilot-package/ars-desktop.ico
+          python3 scripts/package-shop-pilot.py "$GITHUB_SHA" pilot-package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-build-input-only
+          path: pilot-package/
+          retention-days: 1
+  test-native:
+    needs: test-source
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-build-input-only
+          path: pilot-package
+      - name: Verify Windows TEST components for an offline update
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=Get-ChildItem pilot-package -Filter '*.zip'
+          if (@($zip).Count -ne 1) {throw 'Expected one package'}
+          $expected=(Get-Content -LiteralPath ($zip.FullName+'.sha256') -Raw).Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ine $expected) {throw 'Package checksum mismatch'}
+          $windowsPayload=Join-Path $env:RUNNER_TEMP ('ars-windows-payload-'+[guid]::NewGuid().ToString('N')+'.zip')
+          & ./scripts/package-windows-supervisor.ps1 -SourceZip $zip.FullName -OutputZip $windowsPayload
+          & ./scripts/export-windows-update-native.ps1 -Payload $windowsPayload -Commit $env:GITHUB_SHA -Destination windows-update-native
+          $archive=Join-Path (Resolve-Path windows-update-native).Path 'windows-native-components.zip'
+          $hash=(Get-Content -LiteralPath ($archive+'.sha256') -Raw).Split(' ')[0]
+          $version=(Get-Content package.json -Raw|ConvertFrom-Json).version
+          if ($version -ne '1.1.4') {throw 'Unexpected TEST version'}
+          python scripts/verify-windows-update-native-artifact.py --archive $archive --sha256 $hash --commit $env:GITHUB_SHA --version $version
+          if ($LASTEXITCODE -ne 0) {throw 'Native update verification failed'}
+          Write-Host "Verified TEST components SHA256 $hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-windows-update-native-components
+          path: windows-update-native/
+          retention-days: 14
+  offline-preparation:
+    outputs:
+      checksum: ${{ steps.bundle.outputs.checksum }}
+    needs: [test, desktop-host, native-recovery, records, regression, test-native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ars-windows-update-native-components
+          path: native
+      - name: Verify Windows signing pipeline with a disposable key and discard the signature
+        id: bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          umask 077
+          python3 scripts/test-sign-update-release.py ReleaseSigningTests.test_windows_maintenance_inventory_is_complete ReleaseSigningTests.test_platform_bundles_and_tamper_rejection
+          curl -fsSL --retry 3 https://github.com/rclone/rclone/releases/download/v1.76.0/rclone-v1.76.0-windows-amd64.zip -o "$tmp/rclone.zip"
+          echo "8b4fd2737ade4e70c057ef4a49deb7cffe94b0fb9d7587c189d149823f21a1dc  $tmp/rclone.zip" | sha256sum -c -
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$tmp/fixture.pem" 2>/dev/null
+          openssl pkey -in "$tmp/fixture.pem" -pubout -out "$tmp/fixture.pub"
+          native=native/windows-native-components.zip
+          hash=$(awk 'NR==1 {print $1}' "$native.sha256" | tr -d '\r' | tr A-F a-f)
+          python3 scripts/prepare-update-feed.py --windows-only --version 1.1.4 --commit "$GITHUB_SHA" \
+            --windows-native-archive "$native" --windows-native-sha256 "$hash" --windows-rclone-archive "$tmp/rclone.zip" \
+            --private-key "$tmp/fixture.pem" --public-key "$tmp/fixture.pub" --output "$tmp/rehearsal"
+          cd "$tmp/rehearsal/windows"
+          if openssl dgst -sha256 -verify "$GITHUB_WORKSPACE/release-trust/release-signing-public.pem" -signature manifest.sig manifest.json; then exit 1; fi
+          mkdir "$GITHUB_WORKSPACE/unsigned"
+          cp release.zip manifest.json "$GITHUB_WORKSPACE/unsigned/"
+          cd "$GITHUB_WORKSPACE/unsigned"
+          sha256sum release.zip manifest.json | tee SHA256SUMS
+          openssl pkey -pubin -in "$GITHUB_WORKSPACE/release-trust/release-signing-public.pem" -outform DER | sha256sum | grep '^5585a52128cf936b283116885a9c6f47555827ea1f092e9e82651ef77a0a9fb6 '
+          echo "checksum=$(sha256sum release.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          unzip -tq release.zip
+          cat manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ARS-Dell-TEST-1.1.4-unsigned
+          path: unsigned/
+          retention-days: 14
+
+  transition:
+    needs: offline-preparation
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [customer-only, credit-sale]
+    env:
+      LAB_SCENARIO: ${{ matrix.scenario }}
+      LAB_SHA256: ${{ needs.offline-preparation.outputs.checksum }}
+    runs-on: windows-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ARS-Dell-TEST-1.1.0-unsigned
+          github-token: ${{ github.token }}
+          run-id: 51803908078
+          path: ${{ runner.temp }}/from110
+      - uses: actions/download-artifact@v4
+        with:
+          name: ARS-Dell-TEST-1.1.4-unsigned
+          path: ${{ runner.temp }}/to114
+      - name: Verify the baseline and this run's archive and build previous release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=$env:RUNNER_TEMP
+          if ((Get-FileHash "$root/from110/release.zip").Hash -ne '2ea79dc228ec89e1e0fd4ad130c9297c9e3857d212adce6d4e202e3e566ab450') {throw '110 mismatch'}
+          if ($env:LAB_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash "$root/to114/release.zip").Hash -ne $env:LAB_SHA256) {throw '1.1.4 mismatch'}
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) {throw 'test dependencies failed'}
+          [IO.Compression.ZipFile]::ExtractToDirectory("$root/from110/release.zip","$root/app110")
+          Set-Location "$root/app110"
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) {throw 'previous dependencies failed'}
+          npm run build
+          if ($LASTEXITCODE) {throw 'previous build failed'}
+      - name: Signed automatic offer, preparation, protected switch and restart
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:TEMP=$env:RUNNER_TEMP
+          $env:TMP=$env:TEMP
+          $bin=Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName bin } | Where-Object { Test-Path "$_\initdb.exe" } | Select-Object -First 1
+          if (!$bin) {throw 'PostgreSQL tools missing'}
+          $env:LAB_BIN=$bin
+          $dir=Join-Path $env:RUNNER_TEMP ('upgrade-'+[guid]::NewGuid())
+          & "$bin\initdb.exe" -D $dir -U postgres -A trust -E UTF8 --no-locale
+          if ($LASTEXITCODE) {throw 'initdb failed'}
+          & "$bin\pg_ctl.exe" -D $dir -l "$dir.log" -o '-p 55432 -h 127.0.0.1' -w start
+          if ($LASTEXITCODE) {throw 'cluster failed'}
+          try {
+            foreach ($db in @('hardware_pos_ars','hardware_pos_ci','backup_ci')){
+              & "$bin\createdb.exe" -h 127.0.0.1 -p 55432 -U postgres $db
+              if ($LASTEXITCODE) {throw 'database failed'}
+            }
+            $env:LAB_CLUSTER=(& "$bin\psql.exe" -X -h 127.0.0.1 -p 55432 -U postgres -d hardware_pos_ars -Atc 'SELECT system_identifier FROM pg_control_system()')
+            $env:DATABASE_URL='postgresql://postgres@127.0.0.1:55432/hardware_pos_ci'
+            # Do not pass PowerShell 7 module locations to the native Windows PowerShell 5.1 workers.
+            $env:PSModulePath=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
+            powershell.exe -NoProfile -NonInteractive -Command "Get-Command Get-FileHash -ErrorAction Stop | Out-Null"
+            if ($LASTEXITCODE) {throw 'Windows PowerShell hashing command missing'}
+            node --test tests/windows-protected-switch.integration.mjs tests/installed-update-coordinator.test.mjs tests/installed-update-transaction.test.mjs tests/installed-update-journal.test.mjs tests/installed-operational-restart.test.mjs
+            if ($LASTEXITCODE) {throw 'transaction tests failed'}
+            Remove-Item Env:DATABASE_URL
+            node tests/dell-release-transition.mjs
+            if ($LASTEXITCODE) {throw 'version transition failed'}
+          } finally { & "$bin\pg_ctl.exe" -D $dir -m fast -w stop }

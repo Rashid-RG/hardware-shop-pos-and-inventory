@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 
 export async function createLabFeed(local,state,ciRelease) {
  assert.equal(state,path.join(local,'RS Nextward','ARS Distributor'));
- assert.match(path.basename(local),/^ars-113-lab-[a-z0-9]+$/i);
+ assert.match(path.basename(local),/^ars-114-lab-[a-z0-9]+$/i);
  const openssl=path.join(process.env.ProgramFiles,'Git','usr','bin','openssl.exe');
  const cert=path.join(local,'lab-cert.pem');
  const key=path.join(local,'lab-tls.pem');
@@ -25,7 +25,7 @@ export async function createLabFeed(local,state,ciRelease) {
  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
  assert.equal(process.platform,'win32');
  assert.equal(path.dirname(local),fs.realpathSync(process.env.RUNNER_TEMP));
- const version='1.1.3';
+ const version='1.1.4';
  const bytes=ciRelease;
  assert.match(process.env.LAB_SHA256,/^[0-9a-f]{64}$/);
  const sha256=createHash('sha256').update(bytes).digest('hex');

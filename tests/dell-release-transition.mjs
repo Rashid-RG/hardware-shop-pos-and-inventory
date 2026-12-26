@@ -35,7 +35,7 @@ const temp=fs.realpathSync(env.RUNNER_TEMP);
 assert.equal(temp,fs.realpathSync(os.tmpdir()));
 let project=path.join(temp,'app110'),version='1.1.0';
 const digest=b=>createHash('sha256').update(b).digest('hex');
-const makeLocal=()=>fs.realpathSync(fs.mkdtempSync(path.join(temp,'ars-113-lab-')));
+const makeLocal=()=>fs.realpathSync(fs.mkdtempSync(path.join(temp,'ars-114-lab-')));
 const first=makeLocal();
 let local=first,state,control,runtime,loc,record,marker,feed;
 function layout(){
@@ -197,8 +197,8 @@ try{
  await idle();
 
  await close();
- mark('launching 1.1.0 with local signed 1.1.3 offer');
- const archive=fs.readFileSync(path.join(temp,'to113','release.zip'));
+ mark('launching 1.1.0 with local signed 1.1.4 offer');
+ const archive=fs.readFileSync(path.join(temp,'to114','release.zip'));
  assert.equal(digest(archive),env.LAB_SHA256);
  feed=await createLabFeed(local,state,archive);
  launchOptions.env.NODE_EXTRA_CA_CERTS=feed.cert;
@@ -209,10 +209,10 @@ try{
   const phase=status.download?.phase;
   if(previous!==phase){console.log('1.1.0 automatic update',status.state,phase);previous=phase;}
   if(['failed','build-failed','stage-failed','cancelled'].includes(phase))throw Error('Preparation '+phase+' '+status.download.failureReason);
-  return phase==='build-staged' && status.version==='1.1.3' && status.download.version==='1.1.3';
+  return phase==='build-staged' && status.version==='1.1.4' && status.download.version==='1.1.4';
  },'No prepared build',720000,2000);
  await idle();
- assert.equal((await request('/api/desktop-update/status')).preparedUpdateOnClose,'1.1.3');
+ assert.equal((await request('/api/desktop-update/status')).preparedUpdateOnClose,'1.1.4');
  await verifySales(originalIds);
  await close();
  await feed.close();
@@ -222,7 +222,7 @@ try{
  const pgtool=(tool,...args)=>exec(path.join(env.LAB_BIN,tool+'.exe'),['-h','127.0.0.1','-p','55432','-U','postgres','-w',...args],{timeout:60000});
  const backup=path.join(first,'pre-switch.dump');
  const maintenance=createClient();
- const candidate=path.join(state,'prepared-releases','1.1.3');
+ const candidate=path.join(state,'prepared-releases','1.1.4');
  assert.equal(digest(fs.readFileSync(path.join(candidate,'.ars-release.zip'))),digest(archive));
  await withMaintenanceSession(maintenance,'hardware_pos_ars',session=>withMaintenanceTableFence(maintenance,session,async fence=>{
   await session.assertActive();
@@ -247,10 +247,10 @@ try{
  }));
  // No installed authorization is produced. Exercise the selected build under
  // a new CI-only desktop fixture against exactly the same PostgreSQL database.
- mark('starting prepared 1.1.3 in fresh lab registration on same cluster');
+ mark('starting prepared 1.1.4 in fresh lab registration on same cluster');
  local=makeLocal();layout();
  project=candidate;
- version='1.1.3';
+ version='1.1.4';
  register();
  await open();
  await verifySales(originalIds);
@@ -260,7 +260,7 @@ try{
  }else{
   assert.equal((await request('/api/transactions','POST',invoice)).id,originalIds[0]);
   await verifySales(originalIds);
-  mark('old sale retry deduplicated | creating second sale on 1.1.3');
+  mark('old sale retry deduplicated | creating second sale on 1.1.4');
   const next=await request('/api/transactions','POST',{...invoice,requestId:randomUUID()});
   assert.ok(next.id && next.id!==originalIds[0]);
   finalIds.push(next.id);
