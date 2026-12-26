@@ -78,9 +78,9 @@ function quiet(state){
  plain(state,true);plain(c,true);plain(rt,true);
  const names=fs.readdirSync(c);
  need(!names.some(n=>/^commit-intent-/i.test(n)),'Pending transaction marker');
- const busy=['installed-update-pending','maintenance','maintenance-shutdown','maintenance-hold','handoff-pending','runtime-activation-interrupted','runtime-switch-intent','repair-interrupted','cloud-recovery-pending','installed-selected-release','installed-operational-release'];
+ const busy=['activation','runtime-switch-journal','runtime-migration-interrupted','switch-journal','repair-operational-authorization','installed-update-pending','maintenance','maintenance-shutdown','maintenance-hold','handoff-pending','runtime-activation-interrupted','runtime-switch-intent','repair-interrupted','cloud-recovery-pending','installed-selected-release','installed-operational-release'];
  need(!busy.some(n=>exists(join(c,n+'.json'))),'Maintenance or release selection requires review');
- need(!['.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json'].some(n=>exists(join(rt,n))),'Recovery action already pending');
+ need(!['.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json','.ars-writer-cold-start.json'].some(n=>exists(join(rt,n))),'Recovery action already pending');
  for(const d of ['staged-releases','prepared-releases'])need(!exists(join(state,d,version)),'Existing managed 1.1.3 retained');
 }
 function incident(state){
@@ -154,7 +154,8 @@ async function compare(db,expected,r,inspect,fingerprintTables){
 function ps(project,command,extra={}){
  const exe=join(env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
  const vars={...env,...extra,ARS113_PROJECT:project};
- for(const k of Object.keys(vars))if(k.toLowerCase()==='path')delete vars[k];
+ for(const k of Object.keys(vars))if(['path','psmodulepath'].includes(k.toLowerCase()))delete vars[k];
+ vars.PSModulePath=join(dirname(exe),'Modules');
  vars.Path=[dirname(process.execPath),join(env.SystemRoot,'System32'),env.SystemRoot,dirname(exe)].join(';');
  execFileSync(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command',
   "$ErrorActionPreference='Stop'; $tools=Join-Path $env:ARS113_PROJECT 'scripts'; "+command],
