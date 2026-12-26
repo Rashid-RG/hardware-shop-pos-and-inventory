@@ -24,7 +24,7 @@ jobs:
           github-token: ${{ github.token }}
           run-id: 51917745979
           path: pilot-package
-      - name: Verify Windows TEST components for an offline update
+      - name: Compile and check the fresh Windows TEST setup
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -46,11 +46,12 @@ jobs:
               if (!$archive.GetEntry('ARS-Distributor/'+$file)) {throw "Missing $file"}
             }
             if (@($archive.Entries|Where-Object {$_.FullName -match '/(\.env\.local|backups/|uploads/|\.ars-writer-loss\.json)'}).Count) {throw 'Unexpected runtime data'}
+            $icon=Join-Path $env:RUNNER_TEMP 'desktop.ico'
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry('ARS-Distributor/public/ars-desktop.ico'),$icon)
           } finally {$archive.Dispose()}
           $out=New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'clean-installer')
           $exe=Join-Path $out.FullName 'ARS-Distributor-Setup.exe'
           $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          $icon=(Resolve-Path 'pilot-package/ars-desktop.ico').Path
           & $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$exe" "/win32icon:$icon" "/resource:$windowsPayload,ARS.Payload.zip" /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll scripts/windows-native-setup.cs
           if ($LASTEXITCODE -ne 0) {throw 'Setup compilation failed'}
           foreach ($arg in '--verify-payload','--test-extraction') {
