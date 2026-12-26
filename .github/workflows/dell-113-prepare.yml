@@ -1,0 +1,44 @@
+name: Isolated 1.1.3 preparation TEST
+on:
+  push:
+    branches: ['codex/ars-113-prepare-test']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prepare:
+    runs-on: windows-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Disposable damaged backup and pending transaction cases
+        run: node tests/dell113/Prepare113.test.cjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: ARS-Dell-TEST-1.1.0-unsigned
+          github-token: ${{ github.token }}
+          run-id: 51803908078
+          path: ${{ runner.temp }}/from110
+      - uses: actions/download-artifact@v4
+        with:
+          name: ARS-Dell-TEST-1.1.3-unsigned
+          github-token: ${{ github.token }}
+          run-id: 51905755317
+          path: ${{ runner.temp }}/input
+      - name: Rehearse separate build with disposable trust, Windows PowerShell and pinned archives
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=$env:RUNNER_TEMP
+          $env:TEMP=$root
+          $env:TMP=$root
+          $old="$root/from110/release.zip"
+          if ((Get-FileHash $old).Hash -ne '2ea79dc228ec89e1e0fd4ad130c9297c9e3857d212adce6d4e202e3e566ab450') {throw 'Unexpected previous release'}
+          [IO.Compression.ZipFile]::ExtractToDirectory($old,"$root/app110")
+          node tests/dell113/Prepare113.test.cjs --windows-build
+          if ($LASTEXITCODE) {throw 'Preparation failed'}
