@@ -52,7 +52,7 @@ jobs:
           $out=New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'clean-installer')
           $exe=Join-Path $out.FullName 'ARS-Distributor-Setup.exe'
           $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          & $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$exe" "/win32icon:$icon" "/resource:$windowsPayload,ARS.Payload.zip" /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll scripts/windows-native-setup.cs
+          & $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$exe" "/win32icon:$icon" "/resource:$windowsPayload,ARS.Payload.zip" /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll (Resolve-Path -LiteralPath 'scripts\windows-native-setup.cs').Path
           if ($LASTEXITCODE -ne 0) {throw 'Setup compilation failed'}
           foreach ($arg in '--verify-payload','--test-extraction') {
             $process=Start-Process -FilePath $exe -ArgumentList $arg -Wait -PassThru
