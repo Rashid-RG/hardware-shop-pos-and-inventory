@@ -1,5 +1,5 @@
 import {creditDetails} from './credit-review-reasons.mjs';
-import {creditProfile,creditSql} from '../scripts/writer-loss-credit-review.mjs';
+import {creditProfile,creditSql,editCreditSql,describeCreditEdit} from '../scripts/writer-loss-credit-review.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -214,6 +214,81 @@ test('starting inventory review on the compiled Windows schema',async t=>{
     assert.equal(changed.startupAllowed,false);
    }finally{await db.query(undo);}
    assert.equal(creditProfile((await inspect()).sections),true);
+  });
+
+  // One product created empty, increased through the product editor and then sold.
+  // The other product had positive stock at registration.
+  await db.query(`
+   INSERT INTO store_settings(id,tax_rate,store_name,currency,invoice_prefix,shop_profiles)
+    VALUES('default',0,'Example','USD','T','[{"id":"shop-main","name":"Fixture Shop"}]')
+    ON CONFLICT(id) DO UPDATE SET shop_profiles=excluded.shop_profiles;
+   UPDATE products SET created_at=now()-interval '3 days' WHERE id='item';
+   UPDATE stock_logs SET date=now()-interval '3 days' WHERE id='initial-stock-other';
+   DELETE FROM stock_logs WHERE id='initial-stock-item';
+   INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details,created_at) VALUES
+    ('product-created-item','shop-main',now()-interval '3 days','Staff','Store Manager','Added Product',
+    'Added Item (SKU: SKU) to Fixture Shop. Shared stock: {"baseUnit":"Piece"}; opening base quantity 0.',now()-interval '3 days'),
+    ('edit-item-1700000000001','shop-main',now()-interval '2 days','Staff','Store Manager','Updated Product',
+    'Updated Item in Fixture Shop; stock changed by 9.',now()-interval '2 days');
+   INSERT INTO stock_logs(id,shop_id,date,product_id,product_name,type,quantity,reason,user_name,created_at) VALUES
+    ('adjust-item-1700000000000','shop-main',now()-interval '2 days','item','Item','Stock Adjust',9,
+     'Modified catalog specifications','Staff',now()-interval '2 days')
+  `);
+  const observe=async()=>{
+   const report=describeCreditEdit((await db.query(editCreditSql)).rows);
+   assert.equal(report.startupAllowed,false);
+   assert.equal(report.recoveryAllowed,false);
+   assert.equal(report.accountingVerified,false);
+   return report;
+  };
+  assert.equal((await observe()).matched,false,'reject read-write observation');
+  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  try{
+   await db.query('SET LOCAL search_path=pg_catalog,public');
+   const positive=await observe();
+   assert.deepEqual(positive.reasons,[]);
+   assert.equal(positive.matched,true);
+   assert.equal((await db.query(creditSql)).rows[0].matched,false);
+  }finally{await db.query('ROLLBACK');}
+  assert.equal(creditProfile((await inspect()).sections),false,'cannot reuse ordinary review');
+  const stock=" WHERE type='Stock Adjust'";
+  const edit=" WHERE action='Updated Product'";
+  const negatives=[
+   ['return',"UPDATE stock_logs SET type='Return'"+stock,'Only intake, checkout and product edits'],
+   ['inventory return reason',"UPDATE stock_logs SET reason='Return: fixture'"+stock,'Product editor reason'],
+   ['bad link',"UPDATE stock_logs SET reference_id='credit'"+stock,'Positive quantity without refund or reference'],
+   ['refund snapshot',"UPDATE stock_logs SET refund_costing_snapshot='{}'"+stock,'Positive quantity without refund or reference'],
+   ['opening quantity',"UPDATE activity_logs SET details=replace(details,'quantity 0.','quantity 9.') WHERE action='Added Product'",'Zero opening quantity evidence'],
+   ['missing creation',"DELETE FROM activity_logs WHERE action='Added Product'",'Product creation record'],
+   ['missing edit','DELETE FROM activity_logs'+edit,'One matching update at the same time'],
+   ['wrong shop',"UPDATE activity_logs SET shop_id='other'"+edit,'One matching update at the same time'],
+   ['wrong editor',"UPDATE activity_logs SET user_name='Different'"+edit,'Product editor and role'],
+   ['incorrect quantity',"UPDATE activity_logs SET details=replace(details,'by 9.','by 8.')"+edit,'Shop, product and exact quantity in update'],
+   ['wrong product',"UPDATE activity_logs SET id='edit-other-1700000000001'"+edit,'One matching update at the same time'],
+   ['wrong role',"UPDATE activity_logs SET role='Cashier'"+edit,'Product editor and role'],
+   ['late edit',"UPDATE stock_logs SET date=now()-interval '4 days' WHERE id='out1'",'Stock available before each checkout'],
+   ['duplicate audit',`INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details,created_at)
+     SELECT 'edit-item-1700000000002',shop_id,date,user_name,role,action,details,created_at FROM activity_logs`+edit,'One matching update at the same time'],
+   ['duplicate adjustment',`INSERT INTO stock_logs(id,shop_id,date,product_id,product_name,type,quantity,reason,user_name,created_at)
+     SELECT 'adjust-item-1700000000002',shop_id,date,product_id,product_name,type,quantity,reason,user_name,created_at FROM stock_logs`+stock+
+     "; UPDATE products SET quantity=12 WHERE id='item'",'One edit per affected product'],
+   ['opening intake plus edit',`INSERT INTO stock_logs(id,shop_id,date,product_id,product_name,type,quantity,reason,user_name)
+     VALUES('initial-stock-item','shop-main',now(),'item','Item','Stock In',1,'Initial Product Registration Intake','Staff');
+     UPDATE products SET quantity=4 WHERE id='item'`,'No opening intake for edited products'],
+   ['unmatched second change',`INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details,created_at)
+     SELECT 'edit-other-1700000000003',shop_id,date,user_name,role,action,details,created_at FROM activity_logs`+edit,'No unpaired stock-changing product updates'],
+   ['wrong deduction with balanced stock',"UPDATE stock_logs SET quantity=-5 WHERE id='out1'; UPDATE products SET quantity=4 WHERE id='item'",'Invoice, stock and other records'],
+   ['another payment',cases.find(c=>c[0]==='payment')[1],'Invoice, stock and other records']
+  ];
+  for(const [name,change,expected] of negatives)await t.test('edited opening stock rejects '+name,async()=>{
+   await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+   try{
+    await db.query(change);
+    const rejected=await observe();
+    assert.equal(rejected.matched,false);
+    assert.ok(rejected.reasons.includes(expected),JSON.stringify(rejected.reasons));
+    assert.ok(rejected.reasons.some(x=>x!=='Read-only snapshot'));
+   }finally{await db.query('ROLLBACK');}
   });
  }finally{await db.end();}
 });

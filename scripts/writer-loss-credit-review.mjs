@@ -30,7 +30,8 @@ const emptyTables=[
 // movements use the factor saved at checkout, never a replacement factor.
 // Check both directions with EXCEPT ALL so duplicate quantities, split rows,
 // or different products with the same total cannot hide a missing deduction.
-export const creditSql=`WITH lines AS (
+function buildCreditSql(observeEdits){
+ return `WITH lines AS (
  SELECT i.*, i.quantity::numeric*coalesce(i.base_units_per_sale_unit,1) AS base_qty
  FROM sales_transaction_items i
 ), expected AS (
@@ -56,7 +57,7 @@ SELECT
   WHERE p.id IS NULL OR (
    (l.type='Stock Out' AND l.reason='Invoice Sale Checkout' AND l.quantity<0 AND l.reference_id IS NOT NULL)
    OR (l.type='Stock In' AND l.reason='Initial Product Registration Intake' AND l.quantity>0
-       AND l.id='initial-stock-'||p.id AND l.reference_id IS NULL)
+       AND l.id='initial-stock-'||p.id AND l.reference_id IS NULL)${observeEdits?" OR l.type='Stock Adjust'":''}
   ) IS NOT TRUE
  )
  AND NOT EXISTS (
@@ -98,6 +99,78 @@ SELECT
  AND NOT EXISTS (SELECT 1 FROM products x WHERE x.shop_id IS DISTINCT FROM t.shop_id OR (x.quantity>=0) IS NOT TRUE)
  AND NOT EXISTS (SELECT 1 FROM ars_financial_accounts x WHERE x.shop_id IS DISTINCT FROM t.shop_id)
  ) AS matched`;
+}
+export const creditSql=buildCreditSql(false);
+
+// A separate observation, never an approval profile. An edited opening
+// quantity needs the original creation record, one update and one movement.
+// Dates are the PostgreSQL transaction times, not the clocks in the JS IDs.
+const editChecks={
+ snapshot:["Read-only snapshot", "current_setting('transaction_read_only')='on' AND current_setting('transaction_isolation')='repeatable read'"],
+ sale:["Invoice, stock and other records", "(SELECT matched FROM sale_check)"],
+ types:["Only intake, checkout and product edits", "NOT EXISTS (SELECT FROM stock_logs WHERE type NOT IN ('Stock In','Stock Out','Stock Adjust') OR type IS NULL)"],
+ found:["Positive product edit present", "EXISTS (SELECT FROM edits)"],
+ unique_edit:["One edit per affected product", "NOT EXISTS (SELECT product_id FROM edits GROUP BY product_id HAVING count(*)<>1)"],
+ no_intake:["No opening intake for edited products", "NOT EXISTS (SELECT FROM edits e JOIN stock_logs l ON l.product_id=e.product_id WHERE l.type='Stock In')"],
+ reason:["Product editor reason", "EVERY_EDIT e.reason IN ('Modified catalog specifications','Manual Product Adjustment')"],
+ movement:["Positive quantity without refund or reference", "EVERY_EDIT e.quantity>0 AND e.reference_id IS NULL AND e.refund_costing_snapshot IS NULL"],
+ item:["Same product and shop without variants", "EVERY_EDIT e.product_name=e.current_name AND trim(e.current_name)<>'' AND coalesce(e.variants_json,'[]'::jsonb)='[]'::jsonb"],
+ identity:["Product edit identifier", "EVERY_EDIT starts_with(e.id,'adjust-'||e.product_id||'-') AND substring(e.id FROM length(e.product_id)+9) ~ '^[0-9]{13}$'"],
+ created:["Product creation record", "EVERY_EDIT e.created_ok"],
+ zero_open:["Zero opening quantity evidence", "EVERY_EDIT e.zero_ok"],
+ timing:["Creation before edit", "EVERY_EDIT isfinite(e.date) AND e.created_at=e.date AND e.product_created<e.date"],
+ sequence:["Stock available before each checkout", `NOT EXISTS (
+   SELECT FROM stock_logs s WHERE s.type='Stock Out' AND NOT EXISTS (
+    SELECT FROM stock_logs o WHERE o.shop_id=s.shop_id AND o.product_id=s.product_id
+    AND o.type IN ('Stock Adjust','Stock In') AND o.date<s.date AND isfinite(o.date) AND isfinite(s.date)
+   ))`],
+ pair:["One matching update at the same time", "EVERY_EDIT e.audit_count=1"],
+ actor:["Product editor and role", "EVERY_EDIT e.actor_ok"],
+ details:["Shop, product and exact quantity in update", "EVERY_EDIT e.details_ok"],
+ extra:["No unpaired stock-changing product updates", `NOT EXISTS (
+    SELECT FROM activity_logs a WHERE a.action='Updated Product'
+    AND NOT (right(a.details,length('; stock changed by 0.'))='; stock changed by 0.')
+    AND (SELECT count(*) FROM edits e WHERE e.audit_id=a.id)<>1)`]
+};
+const editPredicates=Object.entries(editChecks).map(([key,[,expr]])=>{
+ const test=expr.startsWith('EVERY_EDIT ')?'NOT EXISTS (SELECT FROM edits e WHERE ('+expr.slice(11)+') IS NOT TRUE)':expr;
+ return '('+test+') IS TRUE AS '+key;
+});
+export const editCreditSql=`WITH sale_check AS (${buildCreditSql(true)}),
+locations AS (
+ SELECT s.store_name,s.shop_profiles FROM store_settings s WHERE s.id='default'
+), edits AS (
+ SELECT l.*,p.created_at AS product_created,p.name AS current_name,p.variants_json,
+    (c.action='Added Product' AND c.date=p.created_at AND c.created_at=c.date
+      AND starts_with(c.details,'Added '||p.name||' (SKU: '||p.sku||') to '||shop.title||'.')) AS created_ok,
+    (CASE WHEN p.shared_stock_units IS NOT NULL THEN
+       (right(c.details,length('; opening base quantity 0.'))='; opening base quantity 0.') AND strpos(c.details,' Shared stock: {')>0
+     ELSE c.details='Added '||p.name||' (SKU: '||p.sku||') to '||shop.title||'.' END) AS zero_ok,
+    a.*
+ FROM stock_logs l LEFT JOIN products p ON p.id=l.product_id AND p.shop_id=l.shop_id
+ LEFT JOIN activity_logs c ON c.id='product-created-'||p.id AND c.shop_id=l.shop_id
+ LEFT JOIN LATERAL (
+   SELECT coalesce(nullif((SELECT x->>'name' FROM jsonb_array_elements(s.shop_profiles) x WHERE x->>'id'=l.shop_id),''),s.store_name) AS title FROM locations s
+ ) shop ON true
+ CROSS JOIN LATERAL (
+   SELECT count(*) AS audit_count,min(u.id) AS audit_id,
+    bool_and(u.user_name=l.user_name AND trim(l.user_name)<>'' AND u.role IN ('Super Admin','Store Manager','Inventory Staff')) AS actor_ok,
+    bool_and(u.details='Updated '||l.product_name||' in '||shop.title||'; stock changed by '||l.quantity::text||'.') AS details_ok
+   FROM activity_logs u
+   WHERE u.action='Updated Product' AND u.shop_id=l.shop_id AND u.date=l.date AND u.created_at=u.date
+    AND starts_with(u.id,'edit-'||l.product_id||'-') AND substring(u.id FROM length(l.product_id)+7) ~ '^[0-9]{13}$'
+ ) a
+ WHERE l.type='Stock Adjust'
+)
+SELECT ${editPredicates.join(',\n')}`;
+
+// Keep the check independent of existing evidence / authorization schemas.
+export function describeCreditEdit(rows){
+ const keys=Object.keys(editChecks);
+ if(rows.length!==1||Object.keys(rows[0]).length!==keys.length||keys.some(k=>typeof rows[0][k]!=='boolean'))throw Error('Missing observation');
+ const reasons=keys.filter(k=>!rows[0][k]).map(k=>editChecks[k][0]);
+ return {matched:reasons.length===0,reasons,startupAllowed:false,recoveryAllowed:false,accountingVerified:false};
+}
 
 export async function reviewCredit(client,s,f,v){
  if(s.business!==profile.business||s.stockPayables!==profile.stockPayables||
