@@ -61,12 +61,16 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
   const [uncertain,setUncertain]=useState(false);
   const [closingShiftId,setClosingShiftId]=useState('');
   useResumeSection(workspace,['current','close','history'] as const,setWorkspace);
-  useWorkCopy('Cash drawer',true,{floatAmount,actualCash,closingNote,closingShiftId});
+  const finishCashDrawerDraft=useWorkCopy('Cash drawer',true,{floatAmount,actualCash,closingNote,closingShiftId},d=>{
+    if(uncertain||d.closingShiftId&&openShift?.id!==d.closingShiftId)return false;
+    setFloatAmount(d.floatAmount);setActualCash(d.actualCash);setClosingNote(d.closingNote);
+    setClosingShiftId(d.closingShiftId);
+  });
 
   const shiftDraftDirty=!!(floatAmount||actualCash||closingNote);
   useWorkspaceBlocker(()=>shiftLock.current||isBusy||shiftDraftDirty||uncertain);
   const switchWorkspace=(id:'current'|'close'|'history')=>{if(shiftLock.current||isBusy)return;setWorkspace(id);};
-  const discardShiftDraft=()=>{if(shiftLock.current||isBusy||uncertain||!window.confirm('Discard unrecorded cash shift details? No shift will be opened or closed.'))return;setFloatAmount('');setActualCash('');setClosingNote('');setClosingShiftId('');};
+  const discardShiftDraft=()=>{if(shiftLock.current||isBusy||uncertain||!window.confirm('Discard unrecorded cash shift details? No shift will be opened or closed.'))return;finishCashDrawerDraft();setFloatAmount('');setActualCash('');setClosingNote('');setClosingShiftId('');};
 
   const handleOpenShift = async () => {
     if(shiftLock.current||isBusy||uncertain||openShift||!taxConfig?.activeShopId)return;
@@ -81,7 +85,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
         if(res.status>=500)setUncertain(true);
         return;
       }
-      notify.success('Cash shift opened successfully.');
+      finishCashDrawerDraft();notify.success('Cash shift opened successfully.');
       setFloatAmount('');
       await onRefreshDb();
     } catch {
@@ -107,7 +111,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
         if(res.status>=500)setUncertain(true);
         return;
       }
-      notify.success('Cash shift closed and reconciliation saved.');
+      finishCashDrawerDraft();notify.success('Cash shift closed and reconciliation saved.');
       setWorkspace('history');
       setActualCash('');
       setClosingNote('');setClosingShiftId('');
@@ -132,7 +136,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
 
       {workspace==='history'&&taxConfig&&<ReportExportMenu settings={taxConfig} report={()=>({title:'Closed cash shift reconciliation',filename:'ars-cash-shifts',period:'All closed shifts available to this workspace',headers:['Cashier','Opened','Closed','Opening float (LKR)','Expected cash (LKR)','Closing cash (LKR)','Difference (LKR)','Notes'],moneyColumns:[3,4,5,6],rows:closedShifts.map(s=>[s.cashierName,reportTime(s.openedAt),reportTime(s.closedAt||''),s.openingFloat,s.expectedCash??'',s.closingCash??'',s.cashDifference??'',s.notes||'']),summary:[{label:'Closed shifts',value:closedShifts.length},{label:'Recorded net variance (LKR)',value:closedShifts.reduce((a,s)=>a+(s.cashDifference??0),0)}]})}/>}
       {shiftDraftDirty&&!uncertain&&<div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs"><span>Unrecorded cash shift details are retained until you record or discard them.</span><button type="button" disabled={isBusy} onClick={discardShiftDraft} className="font-semibold underline">Discard unrecorded details</button></div>}
-      {uncertain&&<div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">Shift result not confirmed. Review the current shift and history before recording another action. <button type="button" disabled={isBusy} onClick={async()=>{if(shiftLock.current)return;shiftLock.current=true;setIsBusy(true);try{await onRefreshDb();}catch{notify.warning('Refresh unavailable.');}finally{shiftLock.current=false;setIsBusy(false);}}} className="underline">Refresh records</button> <button type="button" disabled={isBusy} onClick={()=>{if(shiftLock.current||!window.confirm('Have you independently verified the recorded shift and cash details? This does not retry or submit an operation.'))return;setUncertain(false);setFloatAmount('');setActualCash('');setClosingNote('');setClosingShiftId('');}} className="underline">Acknowledge after review</button></div>}
+      {uncertain&&<div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">Shift result not confirmed. Review the current shift and history before recording another action. <button type="button" disabled={isBusy} onClick={async()=>{if(shiftLock.current)return;shiftLock.current=true;setIsBusy(true);try{await onRefreshDb();}catch{notify.warning('Refresh unavailable.');}finally{shiftLock.current=false;setIsBusy(false);}}} className="underline">Refresh records</button> <button type="button" disabled={isBusy} onClick={()=>{if(shiftLock.current||!window.confirm('Have you independently verified the recorded shift and cash details? This does not retry or submit an operation.'))return;setUncertain(false);finishCashDrawerDraft();setFloatAmount('');setActualCash('');setClosingNote('');setClosingShiftId('');}} className="underline">Acknowledge after review</button></div>}
       {/* Current shift card */}
       <div className={workspace==='history'?'hidden':'grid grid-cols-1 lg:grid-cols-2 gap-3'}>
         <div className={`rounded-xl border p-3 shadow-xs ${openShift ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-100'}`}>

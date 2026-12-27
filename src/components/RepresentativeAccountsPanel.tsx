@@ -16,7 +16,11 @@ export default function RepresentativeAccountsPanel({authToken,shopId}:{authToke
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
   const [revision,setRevision]=useState(0);
-  useWorkCopy('Representative account',!!open,{employeeId,accountId});
+  const finishRepresentativeAccountDraft=useWorkCopy('Representative account',!!open,{employeeId,accountId},d=>{
+    if(loading||!data)return false;
+    setOpen(true);
+    setEmployeeId(d.employeeId);setAccountId(d.accountId);
+  });
 
   const lock=useRef(false);
   const dirty=!!(employeeId||accountId);
@@ -45,7 +49,7 @@ export default function RepresentativeAccountsPanel({authToken,shopId}:{authToke
       const response=await fetch('/api/representative-accounts',{method:'POST',headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'},body:JSON.stringify({employeeId,accountId})});
       const result=await response.json();if(!response.ok)throw Error(result.error||'Assignment could not be confirmed.');
       if(scope.current!==shopId)return;
-      setOpen(false);setEmployeeId('');setAccountId('');setMessage('Representative cash account assigned.');setRevision(n=>n+1);
+      finishRepresentativeAccountDraft();setOpen(false);setEmployeeId('');setAccountId('');setMessage('Representative cash account assigned.');setRevision(n=>n+1);
     }catch(e){if(scope.current===shopId)setError(e instanceof Error?e.message:'Assignment uncertain. Refresh or retry the same selection.');}
     finally{lock.current=false;setBusy(false);}
   };

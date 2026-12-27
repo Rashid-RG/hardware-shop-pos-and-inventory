@@ -112,7 +112,7 @@ export default function QuotationView({
   const [creditEvidence,setCreditEvidence]=useState('');
   const [accountError,setAccountError]=useState('');
   const [accountsLoading,setAccountsLoading]=useState(false);
-  useWorkCopy('Quotation',isComposing,{quoteItems,quoteDiscount,quoteNotes,validUntil,selectedSalesRepId,customerId:selectedCustomer?.id,paymentMethod,accountId,dueDate,creditEvidence});
+  const finishQuotationDraft=useWorkCopy('Quotation',isComposing,{quoteItems,quoteDiscount,quoteNotes,validUntil,selectedSalesRepId,customerId:selectedCustomer?.id,paymentMethod,accountId,dueDate,creditEvidence});
 
   React.useEffect(()=>{
     setAccounts([]);setAccountId('');setSelectedSalesRepId('');setDueDate('');setCreditEvidence('');setAccountError('');
@@ -228,7 +228,7 @@ export default function QuotationView({
           notes: quoteNotes,
         }),
       });
-      resetQuotationComposer();
+      finishQuotationDraft();resetQuotationComposer();
       onRefreshDb();
     } catch (error) {
       notify.warning(error instanceof Error ? error.message : 'Quotation was not saved.');

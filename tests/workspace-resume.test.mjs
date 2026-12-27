@@ -80,3 +80,20 @@ test('normal shortcut only signals the live main window and leaves startup and s
  assert.doesNotMatch(foreground,/Navigate|Reload|Process.Start|ExecuteScript/);
  assert.ok(host.includes('Application.Run(new ArsStartupWindow(project))'));
 });
+test('only retiring the focused draft clears its foreground editor, even during encryption',async()=>{
+ const storage=disk(),journal=await open(storage),allowed=['customers','finance'];
+ await journal.save('finance',{section:'ledger'});
+ await journal.focus('finance','edit-ledger');
+ journal.retire('edit-previous');
+ assert.deepEqual(await journal.read(allowed),{tab:'finance',form:{section:'ledger'},focus:'edit-ledger'});
+ const late=journal.save('finance',{section:'ledger',note:'last change'});
+ journal.retire('edit-ledger');await late;
+ await journal.save('finance');
+ const after=await journal.read(allowed);
+ assert.ok(!after?.focus&&!after?.form);
+ await journal.focus('customers','edit-credit');
+ assert.deepEqual(await journal.read(allowed),{tab:'customers',form:null,focus:'edit-credit'});
+ journal.stop();
+ await journal.focus('customers','edit-credit');
+ assert.equal(await journal.read(allowed),null);
+});

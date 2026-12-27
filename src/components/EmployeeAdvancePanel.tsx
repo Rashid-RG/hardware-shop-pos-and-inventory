@@ -14,7 +14,12 @@ export default function EmployeeAdvancePanel({shopId,authToken,owner,employees}:
  const [data,setData]=useState<{requests:Advance[];balances:Balance[]}|null>(null),[version,setVersion]=useState(0),[tab,setTab]=useState<'requests'|'balances'>('requests'),[search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
  const [dialog,setDialog]=useState<'new'|Advance|null>(null),[employeeId,setEmployeeId]=useState(''),[amount,setAmount]=useState(''),[date,setDate]=useState(today),[evidence,setEvidence]=useState(''),[decision,setDecision]=useState<'Approved'|'Rejected'>('Approved');
  const [ready,setReady]=useState(false),[pending,setPending]=useState<Request|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
-  useWorkCopy('Employee advance',!!dialog,{employeeId,amount,date,evidence});
+  const finishEmployeeAdvanceDraft=useWorkCopy('Employee advance',!!dialog,{employeeId,amount,date,evidence,dialogId:typeof dialog==='string'?dialog:dialog?.id},d=>{
+    if(!ready||pending||!data)return false;
+    const choice=d.dialogId==='new'?'new':data.requests.find(x=>x.id===d.dialogId);if(!choice)return false;setDialog(choice);
+    setEmployeeId(d.employeeId);setAmount(d.amount);setDate(d.date);
+    setEvidence(d.evidence);
+  },!!pending);
 
  const lock=useRef(false),headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'};
  const base='/api/ars/payroll/advances';
@@ -25,7 +30,7 @@ export default function EmployeeAdvancePanel({shopId,authToken,owner,employees}:
   try{const r=await fetch(base+(p.kind==='review'?'/'+encodeURIComponent(p.id)+'/review':''),{method:'POST',headers,body:JSON.stringify(p.body)}),d=await r.json();
    if(!r.ok)throw Error(d.error||'Request not confirmed.');
    if(d.id!==(p.kind==='prepare'?p.body.requestId:p.id)||typeof d.replayed!=='boolean'||localStorage.getItem(key)!==JSON.stringify(p))throw Error('Advance response requires reconciliation.');
-   localStorage.removeItem(key);setPending(null);setDialog(null);setNotice('Advance evidence saved. No money was moved.');setVersion(v=>v+1);
+   localStorage.removeItem(key);setPending(null);finishEmployeeAdvanceDraft();setDialog(null);setNotice('Advance evidence saved. No money was moved.');setVersion(v=>v+1);
   }catch(e){setError(e instanceof Error?e.message:'Request not confirmed.');}finally{lock.current=false;setBusy(false);}
  };
  const submit=(e:React.FormEvent)=>{

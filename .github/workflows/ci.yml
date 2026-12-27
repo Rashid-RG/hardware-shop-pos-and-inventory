@@ -69,6 +69,7 @@ on:
       - codex/ars-116-sleep-resume-test
       - codex/ars-117-recovery-test
       - codex/ars-118-recovery-test
+      - codex/ars-119-draft-recovery-test
       - codex/dell-110-consent-fix-test
       - codex/windows-v1.0.10-recovery-reliability
       - codex/windows-v1.0.11-reliability
@@ -329,13 +330,13 @@ jobs:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
         run: node --test tests/server-writer-lease-loss.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/desktop-connection-presentation.test.mjs tests/postgres-wake-heartbeat.integration.mjs
       - name: Check shutdown during wake retries and payment rollback across private PostgreSQL restart
-        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test')
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || github.ref == 'refs/heads/codex/ars-119-draft-recovery-test')
         timeout-minutes: 3
         env:
           ARS_WAKE_RESTART_CI: '1'
         run: node --test tests/desktop-wake-restart.integration.mjs
       - name: Verify invoice, stock and cash across abrupt checkout and PostgreSQL crashes
-        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test')
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || github.ref == 'refs/heads/codex/ars-119-draft-recovery-test')
         timeout-minutes: 4
         env:
           ARS_CHECKOUT_CRASH_CI: '1'
@@ -374,6 +375,13 @@ jobs:
           node -e "const p=require('./package.json'), l=require('./package-lock.json'); if (!p.version || p.version!==l.version || p.version!==l.packages[''].version) throw Error('Application version mismatch')"
       - name: Install locked dependencies
         run: npm ci
+      - name: Check unfinished drafts, resume after restart and confirmed saves
+        if: github.ref == 'refs/heads/codex/ars-119-draft-recovery-test'
+        run: |
+          node --test tests/work-recovery.test.mjs tests/workspace-resume.test.mjs
+          node tests/ui/check-workspace-resume.cjs
+          node tests/ui/check-first-login-resume.cjs
+          node tests/ui/check-draft-lifecycle.cjs
       - name: Check cross-module desktop refusals, interrupted writes and restart evidence
         run: node --test tests/installed-cloud-quota.test.mjs tests/windows-desktop-restart-checkpoint.test.mjs tests/backup-health-ui.test.mjs tests/mutation-admission-evidence.test.mjs tests/workspace-resume.test.mjs tests/operational-background-guard.test.mjs tests/windows-desktop-commit-evidence.test.mjs
       - name: Check owner signup, proof renewal, reviewed moves, invoice OTP consent and all 25 staging migrations
@@ -444,7 +452,7 @@ jobs:
       - name: Frontend and server production build
         run: npm run build
       - name: Verify pending checkout and automatic draft restoration after wake and restart in isolated Chrome
-        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test'))
+        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || github.ref == 'refs/heads/codex/ars-119-draft-recovery-test'))
         run: node tests/ui/check-checkout-wake.cjs
       - name: Check ERP layouts, email, customer registration, offline practice and cleanup
         id: screen_review
@@ -493,7 +501,7 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
       - name: Prepare offline PDF inspection and encrypted replacement fixtures on TEST
-        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test'))
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || github.ref == 'refs/heads/codex/ars-119-draft-recovery-test'))
         run: |
           if ! command -v pdftotext || ! command -v pdfinfo || ! command -v rclone; then
             sources=/etc/apt/sources.list.d/ubuntu.sources
@@ -595,21 +603,21 @@ jobs:
           ARS_UPGRADE_CONTAINER: ${{ job.services.postgres.id }}
         run: node --import tsx --test tests/upgrade-052-053.integration.mjs
       - name: Check out the published Windows 1.0.52 source
-        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test'))
+        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || github.ref == 'refs/heads/codex/ars-119-draft-recovery-test'))
         uses: actions/checkout@v4
         with:
           ref: c68597f08df6c706b57a0e057528d84f983023a6
           path: .ars-previous-052
           persist-credentials: false
       - name: Check out Dell TEST 1.1.5 source
-        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test'))
+        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || github.ref == 'refs/heads/codex/ars-119-draft-recovery-test'))
         uses: actions/checkout@v4
         with:
           ref: 04c08c3af4c0e987167922ed0fda61bea5a12ba0
           path: .ars-previous-115
           persist-credentials: false
       - name: Rehearse both database upgrades to the recovery build with rollback and encrypted restore
-        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test'))
+        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || github.ref == 'refs/heads/codex/ars-119-draft-recovery-test'))
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
           JWT_SECRET: ci-secret-not-for-production-long-random-placeholder
@@ -824,7 +832,7 @@ jobs:
           retention-days: 14
 
   windows:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test')))
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || github.ref == 'refs/heads/codex/ars-119-draft-recovery-test')))
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -916,7 +924,7 @@ jobs:
             & "$bin\pg_ctl.exe" -D $data -m fast -w stop
           }
   native-recovery:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test')))
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || github.ref == 'refs/heads/codex/ars-119-draft-recovery-test')))
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -938,7 +946,7 @@ jobs:
           ./scripts/test-windows-native-startup-ci.ps1 -Project (Get-Location).Path -PostgresBin (Join-Path $bin.FullName 'bin')
 
   offline-preparation:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test')))
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || github.ref == 'refs/heads/codex/ars-119-draft-recovery-test')))
     needs: [windows, native-recovery, package-windows-exe, package-mint-deb]
     runs-on: ubuntu-24.04
     timeout-minutes: 15

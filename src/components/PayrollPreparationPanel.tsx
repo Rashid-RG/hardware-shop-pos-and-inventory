@@ -63,7 +63,13 @@ function PayrollWorkspace({shopId,authToken,owner,employees}:Props){
  const [advanced,setAdvanced]=useState(false),[amounts,setAmounts]=useState<Record<string,string>>({}),[policy,setPolicy]=useState(''),[preview,setPreview]=useState<{key:string;result:Preview;policyId?:string;eligibilityId?:string}|null>(null);
  const [statutory,setStatutory]=useState(false),[eligibility,setEligibility]=useState('');
  const [advances,setAdvances]=useState<AdvanceBalance[]|null>(null),[recoveries,setRecoveries]=useState<Record<string,string>>({}),[advanceError,setAdvanceError]=useState('');
-  useWorkCopy('Payroll',!!dialog,{period,employeeId,date,evidence,amounts,policy,recoveries});
+  const finishPayrollDraft=useWorkCopy('Payroll',!!dialog,{period,employeeId,date,evidence,amounts,policy,recoveries,dialogId:typeof dialog==='string'?dialog:dialog?.id},d=>{
+    if(!ready||pending||!rows)return false;
+    const choice=d.dialogId==='prepare'?'prepare':rows.find(x=>x.id===d.dialogId);if(!choice)return false;setDialog(choice);
+    setPeriod(d.period);setEmployeeId(d.employeeId);setDate(d.date);
+    setEvidence(d.evidence);setAmounts(d.amounts);setPolicy(d.policy);
+    setRecoveries(d.recoveries);
+  },!!pending);
 
  const lock=useRef(false);
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'};
@@ -93,7 +99,7 @@ function PayrollWorkspace({shopId,authToken,owner,employees}:Props){
    if(!r.ok)throw Error(d.error||'Payroll request not confirmed.');
    if(d.id!==(p.kind==='prepare'?p.body.requestId:p.id)||typeof d.replayed!=='boolean')throw Error('Payroll response not verified.');
    if(localStorage.getItem(storageKey)!==JSON.stringify(p))throw Error('Saved request changed. Administrator review required.');
-   localStorage.removeItem(storageKey);setPending(null);setDialog(null);setNotice('Payroll evidence saved. No salary payment or journal was created.');setRevision(v=>v+1);
+   localStorage.removeItem(storageKey);setPending(null);finishPayrollDraft();setDialog(null);setNotice('Payroll evidence saved. No salary payment or journal was created.');setRevision(v=>v+1);
   }catch(e){setError(e instanceof Error?e.message:'Payroll request not confirmed.');}finally{lock.current=false;setBusy(false);}
  };
  const submit=(e:React.FormEvent)=>{

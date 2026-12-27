@@ -45,7 +45,7 @@ export default function DBAdminView({ draftOwner, authToken, shopId, shopName, o
 
   const [addingSamples, setAddingSamples] = useState(false);
   const [adminWorkspace,setAdminWorkspace]=useState<'accounts'|'editor'|'samples'>('accounts');
-  useWorkCopy('Account contact',adminWorkspace==='editor',{name:userForm.name,email:userForm.email});
+  const finishAccountContactDraft=useWorkCopy('Account contact',adminWorkspace==='editor',{name:userForm.name,email:userForm.email});
 
   async function addSamples() {
     if (!window.confirm('Add 8 labeled test records to ' + shopName + '? Sample stock will count toward this branch’s inventory.')) return;
@@ -206,7 +206,7 @@ export default function DBAdminView({ draftOwner, authToken, shopId, shopName, o
       if (!res.ok) {
         throw new Error(data.error || 'Failed to save user');
       }
-      setUserStatus(editingUserId ? (payload.password ? 'Password reset successfully. Existing sessions are no longer valid. Ask the user to sign in again.' : 'User updated successfully.') : 'User created successfully.');
+      finishAccountContactDraft();setUserStatus(editingUserId ? (payload.password ? 'Password reset successfully. Existing sessions are no longer valid. Ask the user to sign in again.' : 'User updated successfully.') : 'User created successfully.');
       resetUserForm();
       setAdminWorkspace('accounts');
       await loadUsers();

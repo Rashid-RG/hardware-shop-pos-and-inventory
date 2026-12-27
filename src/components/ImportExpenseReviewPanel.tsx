@@ -1,4 +1,4 @@
-import {useWorkCopy} from './WorkRecovery';
+import {useDraftParent,useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -14,7 +14,19 @@ const money=(n:number)=>Number(n).toLocaleString('en-LK',{minimumFractionDigits:
 export default function ImportExpenseReviewPanel({authToken,shopId,owner,canApprove,onChanged}:{authToken:string;shopId:string;owner?:string;canApprove:boolean;onChanged:()=>void}){
  const [loaded,setLoaded]=useState<{scope:string;data:{approvals:Approval[];expenses:Expense[]}}|null>(null),[revision,setRevision]=useState(0),[error,setError]=useState(''),[approvalId,setApprovalId]=useState(''),[kind,setKind]=useState<Kind>('Freight'),[expenseId,setExpenseId]=useState(''),[evidence,setEvidence]=useState(''),[search,setSearch]=useState(''),[pending,setPending]=useState<Pending|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
  const [editorOpen,setEditorOpen]=useState(false);
-  useWorkCopy('Import expense',true,{approvalId,kind,expenseId,evidence});
+ const openApproval=(d:Record<string,unknown>)=>{
+   const approved=data?.approvals.find(a=>a.id===d.approvalId);
+   if(!canApprove||!ready||!approved||pending)return false;
+   setApprovalId(approved.id);return true;
+ };
+ useDraftParent('Import obligation',openApproval);
+ useDraftParent('Creditor payment',openApproval);
+  const finishImportExpenseDraft=useWorkCopy('Import expense',editorOpen,{approvalId,kind,expenseId,evidence},d=>{
+    if(!ready||pending||!canApprove||!loaded)return false;
+    setEditorOpen(true);
+    setApprovalId(d.approvalId);setKind(d.kind);setExpenseId(d.expenseId);
+    setEvidence(d.evidence);
+  },!!pending);
 
  const key='ars:import-expense:'+JSON.stringify([owner||'',shopId]),scope=JSON.stringify([key,authToken,revision]),live=useRef(key),lock=useRef(false);live.current=key;
  const closeEditor=()=>{if(lock.current||busy||pending)return;if((kind!=='Freight'||expenseId||evidence||search)&&!window.confirm('Discard unrecorded import expense reconciliation? No payment will be linked.'))return;setEditorOpen(false);setKind('Freight');setExpenseId('');setEvidence('');setSearch('');setError('');};
@@ -29,7 +41,7 @@ export default function ImportExpenseReviewPanel({authToken,shopId,owner,canAppr
  const linked=(a:Approval,k:Kind)=>a.links.filter(l=>l.kind===k).reduce((n,l)=>n+Number(l.amount),0);
  const remaining=(a:Approval,k:Kind)=>Math.round((cap(a,k)-linked(a,k))*100)/100;
  const expenses=(data?.expenses||[]).filter(e=>(!a||Number(e.amount)<=remaining(a,kind))&&[e.description,e.category,e.id,e.day].some(x=>String(x).toLowerCase().includes(search.toLowerCase())));
- const send=async(p:Pending)=>{if(lock.current||!canApprove||!owner)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch('/api/import-expense-reconciliation',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(p)});const d=await r.json();if(!r.ok||d.id!==p.requestId)throw Error(d.error||'Reconciliation not confirmed.');localStorage.removeItem(key);if(live.current!==key)return;setPending(null);setExpenseId('');setEvidence('');setRevision(n=>n+1);onChanged();}catch(err){if(live.current===key)setError(err instanceof Error?err.message:'Retry the exact saved request.');}finally{lock.current=false;setBusy(false);if(live.current===key)setEditorOpen(false);}};
+ const send=async(p:Pending)=>{if(lock.current||!canApprove||!owner)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch('/api/import-expense-reconciliation',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(p)});const d=await r.json();if(!r.ok||d.id!==p.requestId)throw Error(d.error||'Reconciliation not confirmed.');localStorage.removeItem(key);if(live.current!==key)return;finishImportExpenseDraft();setPending(null);setExpenseId('');setEvidence('');setRevision(n=>n+1);onChanged();}catch(err){if(live.current===key)setError(err instanceof Error?err.message:'Retry the exact saved request.');}finally{lock.current=false;setBusy(false);if(live.current===key)setEditorOpen(false);}};
  const submit=(event:React.FormEvent)=>{event.preventDefault();if(!editorOpen||busy||!ready||pending||!a||!e||Number(e.amount)>remaining(a,kind)||!evidence.trim()||!canApprove||lock.current)return;const p={requestId:crypto.randomUUID(),approvalId:a.id,expenseId:e.id,chargeKind:kind,expectedAmount:Number(e.amount),evidence:evidence.trim()};try{localStorage.setItem(key,JSON.stringify(p));}catch{setError('Cannot safely save reconciliation request.');return;}setPending(p);void send(p);};
  return <section className="rounded-xl border bg-white p-4 space-y-3"><h3 className="font-bold text-lg">Import expense reconciliation</h3><p className="text-xs text-slate-500">Match verified eligible payments already included in approved landed costs. No new cash movement is created. Latest 250 approvals and 500 unmatched verified payments.</p>
  {error&&<p role="alert" className="text-red-700 text-sm">{error}</p>}
@@ -49,7 +61,17 @@ function ImportObligations({authToken,shopId,approvalId,owner,canApprove,onChang
  const [pending,setPending]=useState<{path:string;body:Record<string,string>}|null>(null),[ready,setReady]=useState(false);
  const [payment,setPayment]=useState<Obligation|null>(null);
  const [obligationOpen,setObligationOpen]=useState(false);
-  useWorkCopy('Import obligation',!!obligationOpen,{kind,creditor,reference,amount,due,evidence});
+ useDraftParent('Creditor payment',d=>{
+   const item=rows?.find(o=>o.id===d.id&&o.decision==='Approved');
+   if(!ready||!canApprove||!item||pending||approvalId!==d.approvalId)return false;
+   setPayment(item);return true;
+ });
+  const finishImportObligationDraft=useWorkCopy('Import obligation',!!obligationOpen,{kind,creditor,reference,amount,due,evidence,approvalId},d=>{
+    if(!ready||pending||!canApprove||!rows||d.approvalId!==approvalId)return false;
+    setObligationOpen(true);
+    setKind(d.kind);setCreditor(d.creditor);setReference(d.reference);
+    setAmount(d.amount);setDue(d.due);setEvidence(d.evidence);
+  },!!pending);
 
  const obligationDirty=!!(creditor||reference||amount||due||evidence)||kind!=='Freight';
  const storage='ars:import-obligation:'+JSON.stringify([owner||'',shopId,approvalId]),lock=useRef(false),live=useRef(true);
@@ -59,7 +81,7 @@ function ImportObligations({authToken,shopId,approvalId,owner,canApprove,onChang
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'};
  useEffect(()=>{live.current=true;try{setPending(JSON.parse(localStorage.getItem(storage)||'null'));setReady(true);}catch{setError('Unable to recover saved obligation request.');}return()=>{live.current=false;};},[storage]);
  useEffect(()=>{const c=new AbortController();setRows(null);fetch('/api/import-obligations/'+encodeURIComponent(approvalId),{headers,signal:c.signal,cache:'no-store'}).then(async r=>{const d=await r.json();if(!r.ok||!Array.isArray(d))throw Error(d.error||'Unable to load obligations.');if(!c.signal.aborted)setRows(d);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[approvalId,revision]);
- const send=async(p:{path:string;body:Record<string,string>})=>{if(lock.current||!owner)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch(p.path,{method:'POST',headers,body:JSON.stringify(p.body)});const d=await r.json();if(!r.ok||d.id!==(p.body.requestId||p.path.split('/').at(-2)))throw Error(d.error||'Obligation request not confirmed.');localStorage.removeItem(storage);if(!live.current)return;setPending(null);setReview(null);setObligationOpen(false);setReviewEvidence('');setKind('Freight');setCreditor('');setReference('');setAmount('');setDue('');setEvidence('');refresh(n=>n+1);onChanged();}catch(e){if(live.current)setError(e instanceof Error?e.message:'Retry the saved request.');}finally{lock.current=false;if(live.current){setBusy(false);setObligationOpen(false);setReview(null);}}};
+ const send=async(p:{path:string;body:Record<string,string>})=>{if(lock.current||!owner)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch(p.path,{method:'POST',headers,body:JSON.stringify(p.body)});const d=await r.json();if(!r.ok||d.id!==(p.body.requestId||p.path.split('/').at(-2)))throw Error(d.error||'Obligation request not confirmed.');localStorage.removeItem(storage);if(!live.current)return;finishImportObligationDraft();setPending(null);setReview(null);setObligationOpen(false);setReviewEvidence('');setKind('Freight');setCreditor('');setReference('');setAmount('');setDue('');setEvidence('');refresh(n=>n+1);onChanged();}catch(e){if(live.current)setError(e instanceof Error?e.message:'Retry the saved request.');}finally{lock.current=false;if(live.current){setBusy(false);setObligationOpen(false);setReview(null);}}};
  const save=(p:{path:string;body:Record<string,string>})=>{if(!ready||pending||busy||lock.current||!owner)return;try{localStorage.setItem(storage,JSON.stringify(p));setPending(p);void send(p);}catch{setError('Unable to safely save request.');}};
  const field='block w-full border rounded p-2 text-sm';
  return <section className="border rounded-xl p-3 space-y-3"><h4 className="font-bold">Unpaid import creditor obligations</h4><p className="text-xs text-slate-500">Register documented unpaid freight, customs or clearance charges. Approval reserves the amount against the shipment. This does not pay the creditor or activate accounting.</p>
@@ -76,18 +98,22 @@ function ImportObligations({authToken,shopId,approvalId,owner,canApprove,onChang
  {error&&<p role="alert" className="text-red-700 text-sm">{error}</p>}</fieldset><footer className="shrink-0 flex justify-end gap-2 border-t bg-white p-4"><button type="button" disabled={busy} className="border rounded p-2" onClick={clearObligation}>Cancel</button><button type="submit" disabled={!ready||busy} className="bg-slate-900 text-white rounded p-2">Submit for independent approval</button></footer></form></AccountingEditorModal>}
  {rows===null&&!error&&<p role="status" className="text-sm">Loading obligations…</p>}
  {rows&&<div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr>{['Creditor / document','Charge','Approved (Rs.)','Recognized','Paid','Outstanding','Due date','Review','Action'].map(h=><th key={h} className="text-left p-2">{h}</th>)}</tr></thead><tbody>{rows.map(o=><tr key={o.id} className="border-t"><td className="p-2">{o.creditor_name}<p className="text-xs">{o.document_reference}</p></td><td className="p-2">{o.charge_kind}</td><td className="p-2">{o.amount}</td><td className="p-2">{o.recognized}</td><td className="p-2">{o.settled}</td><td className="p-2 font-semibold">{o.outstanding}</td><td className="p-2">{o.due_date.slice(0,10)}</td><td className="p-2">{o.decision||'Pending'}<p className="text-xs">{o.reviewed_by||o.submitted_by}</p></td><td className="p-2">{o.decision==='Approved'&&<button type="button" className="border rounded p-1" onClick={()=>{if(!lock.current&&!busy&&!obligationOpen&&!obligationDirty&&!review)setPayment(o);}}>Payments</button>}{canApprove&&owner&&!o.decision&&!pending&&<div className="flex gap-1"><button type="button" className="border rounded p-1" onClick={()=>{if(lock.current||busy||obligationOpen||obligationDirty||review||payment)return;setReview({id:o.id,decision:'Approved'});setReviewEvidence('');}}>Approve</button><button type="button" className="border rounded p-1" onClick={()=>{if(lock.current||busy||obligationOpen||obligationDirty||review||payment)return;setReview({id:o.id,decision:'Rejected'});setReviewEvidence('');}}>Reject</button></div>}</td></tr>)}</tbody></table>{!rows.length&&<p className="text-sm p-2">No creditor obligations registered.</p>}</div>}
- {payment&&<CreditorPayments key={payment.id} obligation={payment} authToken={authToken} shopId={shopId} owner={owner} canApprove={canApprove} onClose={()=>setPayment(null)} onChanged={()=>{refresh(n=>n+1);onChanged();}}/>}
+ {payment&&<CreditorPayments approvalId={approvalId} key={payment.id} obligation={payment} authToken={authToken} shopId={shopId} owner={owner} canApprove={canApprove} onClose={()=>setPayment(null)} onChanged={()=>{refresh(n=>n+1);onChanged();}}/>}
  {review&&canApprove&&owner&&!pending&&<AccountingEditorModal title={review.decision==='Approved'?'Approve documented obligation':'Reject documented obligation'} subtitle="Independent review is required; this does not pay the creditor." closeLabel="Close obligation review" busy={busy} onClose={closeReview}><form className="min-h-0 flex flex-1 flex-col" onSubmit={e=>{e.preventDefault();if(!canApprove||!review||obligationOpen||payment||!reviewEvidence.trim())return;save({path:'/api/import-obligations/'+encodeURIComponent(review.id)+'/review',body:{decision:review.decision,evidence:reviewEvidence.trim()}});}}><fieldset disabled={busy} className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3"><p className="text-xs">The reviewer must differ from the original submitter.</p><textarea className={field} aria-label="Review evidence" required maxLength={500} value={reviewEvidence} onChange={e=>setReviewEvidence(e.target.value)}/>{error&&<p role="alert" className="text-red-700 text-sm">{error}</p>}</fieldset><footer className="shrink-0 flex justify-end gap-2 border-t bg-white p-4"><button type="button" disabled={busy} className="border rounded p-2" onClick={closeReview}>Cancel</button><button type="submit" disabled={busy||!ready||!reviewEvidence.trim()} className="bg-slate-900 text-white rounded p-2">Confirm review</button></footer></form></AccountingEditorModal>}
  </section>;
 }
 
-function CreditorPayments({obligation,authToken,shopId,owner,canApprove,onClose,onChanged}:{key?:string;obligation:Obligation;authToken:string;shopId:string;owner?:string;canApprove:boolean;onClose:()=>void;onChanged:()=>void}){
+function CreditorPayments({approvalId,obligation,authToken,shopId,owner,canApprove,onClose,onChanged}:{key?:string;approvalId:string;obligation:Obligation;authToken:string;shopId:string;owner?:string;canApprove:boolean;onClose:()=>void;onChanged:()=>void}){
  type Account={id:string;name:string;kind:string;active:boolean;balance?:number};
  type Payment={id:string;amount:string;payment_date:string;account_name:string|null;evidence:string;recorded_by:string};
  type Request={requestId:string;accountId:string;amount:string;date:string;evidence:string};
  const [accounts,setAccounts]=useState<Account[]>([]),[history,setHistory]=useState<Payment[]|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[revision,refresh]=useState(0);
  const [accountId,setAccountId]=useState(''),[amount,setAmount]=useState(''),[date,setDate]=useState(''),[evidence,setEvidence]=useState(''),[pending,setPending]=useState<Request|null>(null),[ready,setReady]=useState(false);
-  useWorkCopy('Creditor payment',true,{accountId,amount,date,evidence});
+  const finishCreditorPaymentDraft=useWorkCopy('Creditor payment',true,{accountId,amount,date,evidence,id:obligation.id,approvalId},d=>{
+    if(!ready||pending||!canApprove||d.id!==obligation.id)return false;
+    setAccountId(d.accountId);setAmount(d.amount);setDate(d.date);
+    setEvidence(d.evidence);
+  },!!pending);
 
  const key='ars:import-settlement:'+JSON.stringify([owner||'',shopId,obligation.id]),lock=useRef(false),live=useRef(true);
  const paymentDirty=!!(accountId||amount||date||evidence);
@@ -96,7 +122,7 @@ function CreditorPayments({obligation,authToken,shopId,owner,canApprove,onClose,
  const url='/api/import-obligations/'+encodeURIComponent(obligation.id)+'/settlements',headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'};
  useEffect(()=>{live.current=true;if(owner)try{setPending(JSON.parse(localStorage.getItem(key)||'null'));setReady(true);}catch{setError('Unable to restore saved settlement request.');}return()=>{live.current=false;};},[key]);
  useEffect(()=>{const c=new AbortController();Promise.all([url,'/api/financial-accounts'].map(async path=>{const r=await fetch(path,{headers,signal:c.signal,cache:'no-store'});const d=await r.json();if(!r.ok||!Array.isArray(d))throw Error(d.error||'Unable to load creditor payments.');return d;})).then(([p,a])=>{if(!c.signal.aborted){setHistory(p);setAccounts(a.filter((x:Account)=>x.active&&['Office Cash','Bank'].includes(x.kind)));}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[url,revision]);
- const send=async(p:Request)=>{if(lock.current||!canApprove||!owner)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch(url,{method:'POST',headers,body:JSON.stringify(p)});const d=await r.json();if(!r.ok||d.id!==p.requestId)throw Error(d.error||'Settlement not confirmed.');localStorage.removeItem(key);if(!live.current)return;setPending(null);setAmount('');setEvidence('');refresh(n=>n+1);onChanged();onClose();}catch(e){if(live.current)setError(e instanceof Error?e.message:'Retry the saved payment request.');}finally{lock.current=false;if(live.current)setBusy(false);}};
+ const send=async(p:Request)=>{if(lock.current||!canApprove||!owner)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch(url,{method:'POST',headers,body:JSON.stringify(p)});const d=await r.json();if(!r.ok||d.id!==p.requestId)throw Error(d.error||'Settlement not confirmed.');localStorage.removeItem(key);if(!live.current)return;finishCreditorPaymentDraft();setPending(null);setAmount('');setEvidence('');refresh(n=>n+1);onChanged();onClose();}catch(e){if(live.current)setError(e instanceof Error?e.message:'Retry the saved payment request.');}finally{lock.current=false;if(live.current)setBusy(false);}};
  const submit=(e:React.FormEvent)=>{e.preventDefault();if(!ready||pending||!canApprove||!owner||lock.current)return;const p={requestId:crypto.randomUUID(),accountId,amount,date,evidence:evidence.trim()};try{localStorage.setItem(key,JSON.stringify(p));setPending(p);void send(p);}catch{setError('Unable to save payment safely.');}};
  const field='block w-full border rounded p-2 text-sm';
  return <AccountingEditorModal title="Creditor payments" subtitle={obligation.creditor_name+" · "+obligation.document_reference} closeLabel="Close creditor payments" busy={busy} onClose={closePayment}><div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3"><p>{obligation.creditor_name} · {obligation.document_reference}</p><p className="font-semibold">Recognized outstanding: Rs. {obligation.outstanding}</p><p className="text-xs">Payments settle recognized receipt liabilities only. Accounting must be active. No second expense is created.</p>{error&&<p role="alert" className="text-red-700">{error}</p>}

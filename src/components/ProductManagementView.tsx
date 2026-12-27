@@ -1,3 +1,4 @@
+import {workSnapshot} from '../utils/workRecovery.mjs';
 import {useResumeForm} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
 import React, { useState, useMemo, useEffect, useLayoutEffect } from 'react';
@@ -297,9 +298,17 @@ export default function ProductManagementView({
   const [packagingBusy, setPackagingBusy] = useState(false);
   const [packagingEligibility,setPackagingEligibility]=useState<{eligible:boolean;reasons:string[];pilotEnabled:boolean}|null>(null);
   const [savedPackaging,setSavedPackaging]=useState('');
-  useWorkCopy('Product',isFormOpen,{name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount});
-  useWorkCopy('Product category',isCategoryModalOpen,{newCategoryName});
-  useWorkCopy('Product packaging',!!packagingProduct,{packaging,legacyUnitId});
+  const finishProductDraft=useWorkCopy('Product',isFormOpen,{name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount});
+  const finishProductCategoryDraft=useWorkCopy('Product category',isCategoryModalOpen,{newCategoryName},d=>{
+    if(!canManageCategories)return false;
+    setIsCategoryModalOpen(true);
+    setNewCategoryName(d.newCategoryName);
+  });
+  const finishProductPackagingDraft=useWorkCopy('Product packaging',!!packagingProduct,{packaging,legacyUnitId,id:packagingProduct?.id},d=>{
+    if(!canModify||packagingBusy)return false;
+    const item=products.find(x=>x.id===d.id);if(!item)return false;setPackagingProduct(item);
+    setPackaging(d.packaging);setLegacyUnitId(d.legacyUnitId);
+  });
 
   const canActivatePackaging=['Super Admin','Store Manager'].includes(currentRole);
   const openPackaging = async (product: Product) => {
@@ -325,7 +334,7 @@ export default function ProductManagementView({
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'Unable to save selling units.');
-      notify.success('Packaging draft saved. Stock and billing remain unchanged.');
+      finishProductPackagingDraft();notify.success('Packaging draft saved. Stock and billing remain unchanged.');
       setPackaging(body.configuration);setSavedPackaging(JSON.stringify(body.configuration));setPackagingEligibility(null);
     } catch(error) { notify.error(error instanceof Error ? error.message : String(error)); }
     finally { setPackagingBusy(false); }
@@ -346,7 +355,7 @@ export default function ProductManagementView({
     if(!packagingProduct || packagingBusy || !canActivatePackaging || !packagingEligibility?.eligible || !packagingEligibility.pilotEnabled || savedPackaging!==JSON.stringify(packaging))return;
     if(!await confirmation.ask({title:'Activate shared stock',message:'Stock will remain unchanged. Packaging factors cannot be edited after activation.',confirmLabel:'Activate shared stock',facts:[{label:'Product',value:packagingProduct.name},{label:'Base unit',value:packaging.baseUnit}]}))return;
     setPackagingBusy(true);
-    try{const response=await authFetch('/api/products/'+encodeURIComponent(packagingProduct.id)+'/packaging-activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed:true})});const body=await response.json();if(!response.ok)throw Error(body.error);notify.success('Shared stock activated. Reloading product data.');window.location.reload();}
+    try{const response=await authFetch('/api/products/'+encodeURIComponent(packagingProduct.id)+'/packaging-activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed:true})});const body=await response.json();if(!response.ok)throw Error(body.error);finishProductPackagingDraft();notify.success('Shared stock activated. Reloading product data.');window.location.reload();}
     catch(error){notify.error(String(error));}finally{setPackagingBusy(false);setPackagingEligibility(null);}
   };
 
@@ -356,7 +365,7 @@ export default function ProductManagementView({
     try{
       const response=await authFetch('/api/products/'+encodeURIComponent(packagingProduct.id)+'/packaging-prices',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({expected:JSON.parse(savedPackaging),configuration:packaging})});
       const body=await response.json();if(!response.ok)throw Error(body.error||'Price update failed.');
-      notify.success('Packaging prices updated. Reloading product data.');window.location.reload();
+      finishProductPackagingDraft();notify.success('Packaging prices updated. Reloading product data.');window.location.reload();
     }catch(error){notify.error(String(error));}finally{setPackagingBusy(false);}
   };
 
@@ -385,7 +394,7 @@ export default function ProductManagementView({
       const response=await authFetch('/api/products/'+encodeURIComponent(packagingProduct.id)+'/packaging-convert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed:true,legacyUnitId,expected,configuration:packaging,historicalUnits:historyLines?.map(line=>({saleItemId:line.saleItemId,unitId:historyUnits[line.saleItemId]}))})});
       const body=await response.json();
       if(!response.ok)throw Error(body.error||'Conversion failed.');
-      notify.success('Inventory converted successfully. Reloading product data.');
+      finishProductPackagingDraft();notify.success('Inventory converted successfully. Reloading product data.');
       window.location.reload();
     }catch(error){notify.error(error instanceof Error?error.message:String(error));}
     finally{setPackagingBusy(false);setPackagingEligibility(null);}
@@ -781,7 +790,7 @@ export default function ProductManagementView({
       } else {
         await onAddProduct(payload);
       }
-      notify.success(editingProduct ? 'Product updated successfully.' : 'Product saved and ready for billing.');
+      finishProductDraft();notify.success(editingProduct ? 'Product updated successfully.' : 'Product saved and ready for billing.');
       setIsFormOpen(false);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -824,7 +833,7 @@ export default function ProductManagementView({
     setIsCategorySubmitting(true);
     try {
       await onAddCategory(normalized);
-      setNewCategoryName('');
+      finishProductCategoryDraft();setNewCategoryName('');
       handleCategoryChange(normalized);
       setIsCategoryModalOpen(false);
     } catch (err) {
@@ -864,12 +873,15 @@ export default function ProductManagementView({
 
   // A new product can resume without trusting an old stock baseline. Never
   // turn an existing product edit into a new product or restore local files.
-  useResumeForm(isFormOpen&&!editingProduct&&!imageUrl?{name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount,productTab}:null,saved=>{
+  useResumeForm(isFormOpen?{original:editingProduct,name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount,productTab}:null,saved=>{
     if(!canModify)return;
-    if(products.some(p=>p.sku&&p.sku===saved.sku)){
+    if(saved.original){
+      const item=products.find(p=>p.id===saved.original?.id);
+      if(!item||workSnapshot(item)!==workSnapshot(saved.original))return;
+      handleOpenEdit(item);
+    }else if(products.some(p=>p.sku&&p.sku===saved.sku)){
       notify.warning('This product code already exists. Check the catalog before continuing.');return;
-    }
-    handleOpenAdd();
+    }else handleOpenAdd();
     setName(saved.name);setSku(saved.sku);setBarcode(saved.barcode);
     setInternalCode(saved.internalCode);setBrand(saved.brand);setCategory(saved.category);
     setCostPrice(saved.costPrice);setSellingPrice(saved.sellingPrice);setQuantity(saved.quantity);

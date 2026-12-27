@@ -12,7 +12,12 @@ export default function PayrollEligibilityPanel({shopId,authToken,owner,employee
  const [rows,setRows]=useState<Entry[]|null>(null),[revision,setRevision]=useState(0),[search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
  const [dialog,setDialog]=useState<'prepare'|Entry|null>(null),[employeeId,setEmployeeId]=useState(''),[month,setMonth]=useState(reportDay(new Date()).slice(0,7)),[classification,setClassification]=useState<Entry['classification']>('RequiresSpecialReview'),[authority,setAuthority]=useState(''),[evidence,setEvidence]=useState(''),[decision,setDecision]=useState<'Approved'|'Rejected'>('Rejected');
  const [ready,setReady]=useState(false),[pending,setPending]=useState<Request|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
-  useWorkCopy('Payroll eligibility',!!dialog,{employeeId,month,classification,authority,evidence});
+  const finishPayrollEligibilityDraft=useWorkCopy('Payroll eligibility',!!dialog,{employeeId,month,classification,authority,evidence,dialogId:typeof dialog==='string'?dialog:dialog?.id},d=>{
+    if(!ready||pending||!rows)return false;
+    const choice=d.dialogId==='prepare'?'prepare':rows.find(x=>x.id===d.dialogId);if(!choice)return false;setDialog(choice);
+    setEmployeeId(d.employeeId);setMonth(d.month);setClassification(d.classification);
+    setAuthority(d.authority);setEvidence(d.evidence);
+  },!!pending);
 
  const lock=useRef(false);
  useEffect(()=>{try{if(!owner)throw Error('Identity required.');const raw=localStorage.getItem(storageKey);if(raw){const p=JSON.parse(raw);if(!p||!p.body||!['prepare','review'].includes(p.kind))throw Error('Invalid saved request.');setPending(p);}setReady(true);}catch{setError('Saved eligibility request requires administrator assistance.');}},[storageKey]);
@@ -23,7 +28,7 @@ export default function PayrollEligibilityPanel({shopId,authToken,owner,employee
    if(!r.ok)throw Error(d.error||'Eligibility request not confirmed.');
    if(d.id!==(p.kind==='prepare'?p.body.requestId:p.id)||typeof d.replayed!=='boolean')throw Error('Eligibility response not verified.');
    if(localStorage.getItem(storageKey)!==JSON.stringify(p))throw Error('Saved request changed. Administrator review required.');
-   localStorage.removeItem(storageKey);setPending(null);setDialog(null);setNotice('Eligibility evidence recorded. Financial posting remains disabled.');setRevision(v=>v+1);
+   localStorage.removeItem(storageKey);setPending(null);finishPayrollEligibilityDraft();setDialog(null);setNotice('Eligibility evidence recorded. Financial posting remains disabled.');setRevision(v=>v+1);
   }catch(e){setError(e instanceof Error?e.message:'Eligibility request not confirmed.');}finally{lock.current=false;setBusy(false);}
  };
  const selfReview=dialog&&dialog!=='prepare'&&dialog.submitted_by.trim().toLowerCase()===owner.trim().toLowerCase();

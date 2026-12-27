@@ -73,7 +73,7 @@ export default function InventoryView({
   const discard=useConfirmationDialog();
   const [reviewRequired,setReviewRequired]=useState(false);
   const [originalStock,setOriginalStock]=useState<{id:string;shopId:string|undefined;quantity:number;packaging:string}|null>(null);
-  useWorkCopy('Stock adjustment',isAdjustOpen,{selectedProductId,qtyDifference,adjustUnitId,adjustType,reason});
+  const finishStockAdjustmentDraft=useWorkCopy('Stock adjustment',isAdjustOpen,{selectedProductId,qtyDifference,adjustUnitId,adjustType,reason});
 
   const packagingSignature=(p:Product)=>JSON.stringify({shared:p.sharedStockUnits??null,variants:(p.variants||[]).map(v=>({id:v.id,quantity:v.quantity}))});
   const selectAdjustmentProduct=(id:string)=>{
@@ -138,7 +138,7 @@ export default function InventoryView({
         reason: `${adjustType}: ${adjustmentUnit ? `${qtyDifference} ${adjustmentUnit.label} (${baseDifference} base units); ` : ''}${reason.trim()}`,
         user: currentUser,
       });
-      notify.success('Inventory adjustment saved with audit reason.');
+      finishStockAdjustmentDraft();notify.success('Inventory adjustment saved with audit reason.');
       setIsAdjustOpen(false);
       setSelectedProductId('');
       setQtyDifference(0);

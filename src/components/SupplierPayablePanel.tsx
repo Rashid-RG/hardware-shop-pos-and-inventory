@@ -25,13 +25,17 @@ export default function SupplierPayablePanel({authToken,shopId,owner,canApprove,
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
  useEffect(()=>{setReady(false);setPending(null);setSelected(null);setSearch('');setBucket('');setPage(0);if(canApprove&&owner)try{setPending(JSON.parse(localStorage.getItem(key)||'null'));setReady(true);}catch{setError('Unable to read saved supplier request.');}},[key,canApprove]);
  useEffect(()=>{const c=new AbortController();setError('');fetch('/api/supplier-payable-aging',{headers,cache:'no-store',signal:c.signal}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error||'Unable to load supplier payables.');if(!c.signal.aborted)setLoaded({scope,data:d});}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[scope]);
- const send=async(p:Pending)=>{if(lock.current||busy||!canApprove||!owner)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch('/api/supplier-payable-aging/'+encodeURIComponent(p.purchaseOrderId)+'/due-date',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({dueDate:p.dueDate,evidence:p.evidence})});const d=await r.json();if(!r.ok||d.purchaseOrderId!==p.purchaseOrderId||d.dueDate!==p.dueDate)throw Error(d.error||'Due date not confirmed.');localStorage.removeItem(key);if(live.current!==key)return;setPending(null);setSelected(null);setRevision(n=>n+1);}catch(e){if(live.current===key)setError(e instanceof Error?e.message:'Retry the exact saved details.');}finally{lock.current=false;setBusy(false);if(live.current===key)setSelected(null);}};
+ const send=async(p:Pending)=>{if(lock.current||busy||!canApprove||!owner)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch('/api/supplier-payable-aging/'+encodeURIComponent(p.purchaseOrderId)+'/due-date',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({dueDate:p.dueDate,evidence:p.evidence})});const d=await r.json();if(!r.ok||d.purchaseOrderId!==p.purchaseOrderId||d.dueDate!==p.dueDate)throw Error(d.error||'Due date not confirmed.');localStorage.removeItem(key);if(live.current!==key)return;finishPayableFollowUpDraft();setPending(null);setSelected(null);setRevision(n=>n+1);}catch(e){if(live.current===key)setError(e instanceof Error?e.message:'Retry the exact saved details.');}finally{lock.current=false;setBusy(false);if(live.current===key)setSelected(null);}};
  const submit=(e:React.FormEvent)=>{e.preventDefault();if(!selected||selected.due_date||!ready||pending||busy||!canApprove||!owner||lock.current||!dueDate||dueDate<selected.order_day||!evidence.trim())return;const p={purchaseOrderId:selected.id,dueDate,evidence:evidence.trim()};try{localStorage.setItem(key,JSON.stringify(p));}catch{setError('Unable to persist supplier request safely.');return;}setPending(p);void send(p);};
  const [reconcile,setReconcile]=useState<{scope:string;id:string}|null>(null);
  const q=search.toLowerCase().trim(),size=40;
  const orders=(data?.orders||[]).filter(o=>(!bucket||o.bucket===bucket)&&[o.supplier_name,o.po_number].some(v=>String(v||'').toLowerCase().includes(q)));
  const [statementSupplier,setStatementSupplier]=useState<{scope:string;id:string}|null>(null);
-  useWorkCopy('Payable follow-up',!!selected,{dueDate,evidence});
+  const finishPayableFollowUpDraft=useWorkCopy('Payable follow-up',!!selected,{dueDate,evidence,id:selected?.id},d=>{
+    if(!ready||pending||!canApprove||!data)return false;
+    const row=data.orders.find(x=>x.id===d.id);if(!row)return false;setSelected(row);
+    setDueDate(d.dueDate);setEvidence(d.evidence);
+  },!!pending);
 
  const supplierOptions=(data?.supplierAccounts||[]).map(a=>[a.id,a.name]);
  const statementId=statementSupplier?.scope===scope?statementSupplier.id:'';

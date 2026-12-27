@@ -41,7 +41,14 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
   const [note,setNote]=useState('');
   const [pending,setPending]=useState<Saved|null>(null);
   const [ready,setReady]=useState(false);
-  useWorkCopy('Customer cheque',!!mode,{customerId,invoiceId,number,bank,drawer,amount,received,due,date,deposit,note});
+  const finishCustomerChequeDraft=useWorkCopy('Customer cheque',!!mode,{customerId,invoiceId,number,bank,drawer,amount,received,due,date,deposit,note,mode,selectedId:selected?.id},d=>{
+    if(!ready||pending||loading)return false;
+    const row=rows.find(x=>x.id===d.selectedId);if(d.selectedId&&!row)return false;setSelected(row||null);setMode(d.mode);
+    setCustomerId(d.customerId);setInvoiceId(d.invoiceId);setNumber(d.number);
+    setBank(d.bank);setDrawer(d.drawer);setAmount(d.amount);
+    setReceived(d.received);setDue(d.due);setDate(d.date);
+    setDeposit(d.deposit);setNote(d.note);
+  },!!pending);
 
   const storageKey='ars:pending-cheque:'+JSON.stringify([owner||'',shopId]);
   const today=reportDay(new Date());
@@ -106,7 +113,7 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
         if(r.status===400||r.status===403||r.status===404||r.status===409){localStorage.removeItem(storageKey);setPending(null);}
         throw Error(data.error||'Unable to confirm cheque operation.');
       }
-      localStorage.removeItem(storageKey);setPending(null);setMode('');setMessage(saved.label+' confirmed.');setVersion(v=>v+1);
+      localStorage.removeItem(storageKey);finishCustomerChequeDraft();setPending(null);setMode('');setMessage(saved.label+' confirmed.');setVersion(v=>v+1);
       if(onRefresh)try{await onRefresh();}catch{setMessage(saved.label+' confirmed. Refresh customer records before further collections.');}
     }catch(e){setError(e instanceof Error?e.message:'Unable to confirm operation. Check the saved request.');}
     finally{lock.current=false;setBusy(false);}

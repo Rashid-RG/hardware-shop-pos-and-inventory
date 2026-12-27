@@ -79,8 +79,6 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
  const editOwnership=(partner:Partner,value:string)=>setOwnershipDrafts(previous=>{const next={...previous};const baseline=previous[partner.id]?previous[partner.id].baseline:partner.ownership_percent;if(value===String(baseline??''))delete next[partner.id];else next[partner.id]={value,baseline};return next;});
  const discardOwnership=(id:string)=>{if(ownershipBusy.current||busy||!window.confirm('Discard this unrecorded ownership percentage? No ownership will change.'))return;setOwnershipDrafts(previous=>{const next={...previous};delete next[id];return next;});};
  const [agreementEdited,setAgreementEdited]=useState(false),[profitEdited,setProfitEdited]=useState(false);
-  useWorkCopy('Partner and capital',true,{name,ownership,partnerId,type,amount,reference,note,date,accountId,agreementMonth,agreementReference,agreementShares,profitPeriod,profitNote,ownershipDrafts});
-
  const partnerOperationBlocked=()=>busy||permanentLock.current||registrationLock.current||capitalLock.current||reviewLock.current||reviewBusy||partnerFormOpen||(capitalFormOpen&&!pending)||!!capitalDetail||!!discard.request||agreementEdited||profitEdited||ownershipDirty||ownershipBusy.current;
  useWorkspaceBlocker(partnerOperationBlocked);
  const discardAgreement=()=>{if(busy||permanentLock.current||!window.confirm('Discard unrecorded ownership agreement details? No ownership will change.'))return;setAgreementMonth(new Date().toISOString().slice(0,7));setAgreementReference('');setAgreementShares(Object.fromEntries(partners.filter(p=>p.is_active).map(p=>[p.id,String(p.ownership_percent??'')])));setAgreementEdited(false);};
@@ -135,7 +133,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
      await call('/api/ars/ownership-agreements',{method:'POST',body:JSON.stringify({
        effectivePeriod:agreementMonth,approvalReference:agreementReference.trim(),shares
      })});
-     setNotice('Effective-dated ownership agreement approved. Historical allocations remain unchanged.');
+     finishPartnerAndCapitalDraft();setNotice('Effective-dated ownership agreement approved. Historical allocations remain unchanged.');
      setAgreementReference('');setAgreementEdited(false);await refresh();
    }catch(e:any){setError(e.message)}finally{permanentLock.current=false;setBusy(false);}
  };
@@ -151,7 +149,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
        approvalReference:profitApproval,note:profitNote
      })});
      setApprovedProfit('');setProfitApproval('');setProfitNote('');setProfitEdited(false);
-     setNotice('Profit allocation recorded. Payout transfers must be reconciled separately.');
+     finishPartnerAndCapitalDraft();setNotice('Profit allocation recorded. Payout transfers must be reconciled separately.');
      await refresh();
    }catch(e:any){setError(e.message)}finally{permanentLock.current=false;setBusy(false);}
  };
@@ -159,6 +157,18 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
  const capitalInitialDate=useRef('');
  const capitalDirty=!!(partnerId||accountId||amount||reference||note||type!=='Contribution'||date!==capitalInitialDate.current);
  const partnerDirty=!!(name||ownership);
+  const finishPartnerAndCapitalDraft=useWorkCopy('Partner and capital',true,{name,ownership,partnerId,type,amount,reference,note,date,accountId,agreementMonth,agreementReference,agreementShares,profitPeriod,profitNote,ownershipDrafts,workspace,capitalFormOpen,partnerFormOpen,agreementEdited,profitEdited},d=>{
+    if(pending||!storageReady||reviewPending||workspace!==d.workspace)return false;
+    setAgreementEdited(d.agreementEdited);setProfitEdited(d.profitEdited);
+    setPartnerFormOpen(d.partnerFormOpen);setCapitalFormOpen(d.capitalFormOpen);
+    setName(d.name);setOwnership(d.ownership);setPartnerId(d.partnerId);
+    setType(d.type);setAmount(d.amount);setReference(d.reference);
+    setNote(d.note);setDate(d.date);setAccountId(d.accountId);
+    setAgreementMonth(d.agreementMonth);setAgreementReference(d.agreementReference);setAgreementShares(d.agreementShares);
+    setProfitPeriod(d.profitPeriod);setProfitNote(d.profitNote);setOwnershipDrafts(d.ownershipDrafts);
+  },!!pending,partnerDirty||capitalDirty||agreementEdited||profitEdited||ownershipDirty);
+
+
  const resetCapitalDraft=()=>{setCapitalFormOpen(false);setPartnerId('');setType('Contribution');setAccountId('');setAmount('');setReference('');setNote('');const day=reportDay(new Date());capitalInitialDate.current=day;setDate(day);};
  const openCapitalEditor=()=>{
    if(busy||capitalLock.current||pending||!storageReady||capitalFormOpen||partnerFormOpen||discard.request)return;
@@ -182,7 +192,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
    if(name.trim().length<2||name.trim().length>120||(ownership!==''&&(!/^\d{1,3}(?:\.\d{1,2})?$/.test(ownership)||Number(ownership)>100||Math.round((ownershipTotal+Number(ownership))*100)>10000))){setError('Enter a valid name and an agreed share within the remaining ownership.');return;}
    registrationLock.current=true;setBusy(true);setError('');setNotice('');
    try{await call('/api/ars/partners',{method:'POST',body:JSON.stringify({name,ownershipPercent:ownership===''?null:Number(ownership)})});
-     setName('');setOwnership('');setPartnerFormOpen(false);setNotice('Partner registered without any assumed ownership or capital.');await refresh();
+     setName('');setOwnership('');setPartnerFormOpen(false);finishPartnerAndCapitalDraft();setNotice('Partner registered without any assumed ownership or capital.');await refresh();
    }catch(e:any){setRegistrationUnconfirmed(true);setError(e.message+' Registration not confirmed. Refresh and review the directory before registering again.');}finally{registrationLock.current=false;setBusy(false);}
  };
  const updateOwnership=async(partner:Partner,value:string)=>{
@@ -200,7 +210,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
      method:'PUT',body:JSON.stringify({ownershipPercent:value===''?null:Number(value),expectedOwnershipPercent:draft.baseline===null?null:Number(draft.baseline),reference:reference.trim()})});
      if(result.id!==partner.id||result.ownership_percent!==(value===''?null:Number(value)))throw Error('Ownership update not confirmed.');
      setOwnershipDrafts(previous=>{const next={...previous};delete next[partner.id];return next;});
-     setNotice('Ownership updated; no profit distribution was posted.');await refresh();
+     finishPartnerAndCapitalDraft();setNotice('Ownership updated; no profit distribution was posted.');await refresh();
    }catch(e:any){setError(e.message+' Review refreshed ownership and audit history before another update.');await refresh();}finally{ownershipBusy.current=false;setBusy(false);}
  };
  const changeStatus=async(partner:Partner)=>{
@@ -223,7 +233,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
    if(capitalLock.current||!owner||!storageReady)return;capitalLock.current=true;setBusy(true);setError('');setNotice('');
    try{const result=await call('/api/ars/partner-capital/post',{method:'POST',body:JSON.stringify(p)});
      if(result.id!=='capital-'+p.requestId||typeof result.replayed!=='boolean')throw Error('Capital transaction not confirmed.');
-     localStorage.removeItem(storageKey);setPending(null);resetCapitalDraft();setNotice('Capital transaction and financial journal confirmed.');await refresh();
+     localStorage.removeItem(storageKey);setPending(null);finishPartnerAndCapitalDraft();resetCapitalDraft();setNotice('Capital transaction and financial journal confirmed.');await refresh();
    }catch(e:any){setError(e.message+' Original request retained for safe retry.');}finally{capitalLock.current=false;setBusy(false);}
  };
  const verifyCapital=async(p:CapitalRequest)=>{
@@ -235,7 +245,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
      const cents=(v:unknown)=>typeof v==='string'&&/^\d{1,12}(?:\.\d{1,2})?$/.test(v)?Math.round(Number(v)*100):null;
      if(result.status!=='Committed'||result.requestId!==p.requestId||result.id!=='capital-'+p.requestId||result.partnerId!==p.partnerId||result.accountId!==p.accountId||result.entryType!==p.entryType||cents(result.amountLkr)===null||cents(result.amountLkr)!==cents(p.amountLkr)||result.entryDate!==p.entryDate||result.reference!==p.reference||result.note!==p.note||result.consistent!==true||result.journalId!=='partner-capital:'+result.id||result.movementId!=='partner-capital:'+result.id)throw Error('Committed details do not match saved request. Accounting review required.');
      if(localStorage.getItem(storageKey)!==JSON.stringify(p))throw Error('Saved request changed. Review before clearing.');
-     localStorage.removeItem(storageKey);setPending(null);resetCapitalDraft();setNotice('Original capital transaction verified. No additional payment was posted.');await refresh();
+     localStorage.removeItem(storageKey);setPending(null);finishPartnerAndCapitalDraft();resetCapitalDraft();setNotice('Original capital transaction verified. No additional payment was posted.');await refresh();
    }catch(e:any){setError(e.message+' Original request retained.');}finally{capitalLock.current=false;setBusy(false);}
  };
  const postCapital=async(e:React.FormEvent)=>{

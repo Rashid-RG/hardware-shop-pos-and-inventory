@@ -21,7 +21,11 @@ function Mappings({authToken,shopId,canManage}:Props){
  const [data,setData]=useState<{accounts:Account[];financial:Financial[];mappings:Mapping[];partners:Partner[]}|null>(null);
  const [revision,setRevision]=useState(0),[error,setError]=useState(''),[message,setMessage]=useState(''),[search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
  const [selected,setSelected]=useState<Source|null>(null),[code,setCode]=useState(''),[evidence,setEvidence]=useState(''),[busy,setBusy]=useState(false);
-  useWorkCopy('Ledger mapping',!!selected,{code,evidence});
+  const finishLedgerMappingDraft=useWorkCopy('Ledger mapping',!!selected,{code,evidence,sourceId:selected?.sourceId,kind:selected?.kind},d=>{
+    if(!data)return false;
+    const target=sources.find(x=>x.sourceId===d.sourceId&&x.kind===d.kind);if(!target)return false;setSelected(target);
+    setCode(d.code);setEvidence(d.evidence);
+  });
 
  const live=useRef(true),lock=useRef(false);
  useWorkspaceBlocker(()=>lock.current||busy||!!selected);
@@ -38,7 +42,7 @@ function Mappings({authToken,shopId,canManage}:Props){
  const save=async(e:React.FormEvent)=>{e.preventDefault();if(!selected||!canManage||lock.current||!choices.some(a=>a.code===code)||!evidence.trim())return;
  if(!window.confirm('Save this permanent account mapping? Corrections require an audited amendment.'))return;
  lock.current=true;setBusy(true);setError('');setMessage('');
- try{const r=await fetch('/api/ledger/mappings',{method:'POST',headers,body:JSON.stringify({kind:selected.kind,sourceId:selected.sourceId,accountCode:code,evidence:evidence.trim()})});const d=await r.json();if(!r.ok||typeof d.replayed!=='boolean')throw Error(d.error||'Mapping not confirmed.');if(live.current){setSelected(null);setMessage('Mapping saved. Accounting activation is unchanged.');setRevision(n=>n+1);}}
+ try{const r=await fetch('/api/ledger/mappings',{method:'POST',headers,body:JSON.stringify({kind:selected.kind,sourceId:selected.sourceId,accountCode:code,evidence:evidence.trim()})});const d=await r.json();if(!r.ok||typeof d.replayed!=='boolean')throw Error(d.error||'Mapping not confirmed.');if(live.current){finishLedgerMappingDraft();setSelected(null);setMessage('Mapping saved. Accounting activation is unchanged.');setRevision(n=>n+1);}}
  catch(e){if(live.current)setError((e instanceof Error?e.message:'Mapping not confirmed.')+' Refresh before retrying if the outcome is uncertain.');}finally{lock.current=false;if(live.current)setBusy(false);}};
  return <section className="border rounded-xl bg-white p-4 space-y-3"><header className="flex flex-wrap justify-between gap-2"><div><h3 className="text-lg font-bold">Financial account mappings</h3><p className="text-xs text-slate-500">Connect operational balances to distinct general ledger accounts. Setup only; no posting or activation.</p></div><button className={button} disabled={busy} onClick={()=>setRevision(n=>n+1)}>Refresh</button></header>
  {error&&!selected&&<p role="alert" className="text-red-700 text-sm">{error}</p>}{message&&<p role="status" className="text-green-700 text-sm">{message}</p>}

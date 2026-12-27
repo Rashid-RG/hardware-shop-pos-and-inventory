@@ -1,4 +1,4 @@
-import {useWorkCopy} from './WorkRecovery';
+import {useDraftParent,useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import type {Customer,Role,StoreSettings} from '../types';
 import HistoricalCollectionDialog from './HistoricalCollectionDialog';
@@ -17,7 +17,16 @@ export default function HistoricalOutstandingPanel({authToken,shopId,customers,r
  const [activation,setActivation]=useState<Bill|null>(null),[activationEvidence,setActivationEvidence]=useState(''),[confirmed,setConfirmed]=useState(false),[activationBusy,setActivationBusy]=useState(false),[activationError,setActivationError]=useState('');
  const activationLock=useRef(false);
  const [collection,setCollection]=useState<{bill:Bill;scope:string}|null>(null);
-  useWorkCopy('Historical outstanding',!!open,{form});
+ useDraftParent('Historical collection',d=>{
+   const bill=rows.find(b=>b.id===d.billId&&b.activated_at);
+   if(!loaded||!bill||!['Super Admin','Store Manager'].includes(role))return false;
+   setCollection({bill,scope:scopeKey});return true;
+ });
+  const finishHistoricalOutstandingDraft=useWorkCopy('Historical outstanding',!!open,{form},d=>{
+    if(!loaded||role!=='Super Admin')return false;
+    setOpen(true);
+    setForm(d.form);
+  });
 
  const scopeKey=JSON.stringify([shopId,authToken,role]);
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
@@ -27,7 +36,7 @@ export default function HistoricalOutstandingPanel({authToken,shopId,customers,r
  const original=Number(form.originalAmount),paid=Number(form.previouslyPaid),remaining=(Math.round(original*100)-Math.round(paid*100))/100;
  const valid=!!form.customerId&&!!form.billNumber.trim()&&!!form.billDate&&(!form.dueDate||form.dueDate>=form.billDate)&&!!form.originalAmount&&!!form.previouslyPaid&&[original,paid].every(n=>Number.isFinite(n)&&n>=0&&n<=9999999999.99&&Math.abs(n*100-Math.round(n*100))<0.0001)&&remaining>0&&!!form.evidence.trim();
  const change=(k:keyof typeof form,v:string)=>{setForm(f=>({...f,[k]:v}));};
- async function save(e:React.FormEvent){e.preventDefault();if(lock.current||!valid||role!=='Super Admin')return;lock.current=true;setBusy(true);setMessage('');if(!request.current)request.current=crypto.randomUUID();try{const r=await fetch('/api/historical-receivables',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({...form,id:request.current,originalAmount:original,previouslyPaid:paid})});const d=await r.json();if(!r.ok)throw Error(d.error||'Historical bill not confirmed.');request.current='';setForm(empty());setOpen(false);setMessage('Historical bill saved for reconciliation. No financial posting was made.');setRevision(v=>v+1);}catch(e){setMessage(e instanceof Error?e.message:'Unable to confirm save. Retry the same details.');}finally{lock.current=false;setBusy(false);}}
+ async function save(e:React.FormEvent){e.preventDefault();if(lock.current||!valid||role!=='Super Admin')return;lock.current=true;setBusy(true);setMessage('');if(!request.current)request.current=crypto.randomUUID();try{const r=await fetch('/api/historical-receivables',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({...form,id:request.current,originalAmount:original,previouslyPaid:paid})});const d=await r.json();if(!r.ok)throw Error(d.error||'Historical bill not confirmed.');request.current='';setForm(empty());setOpen(false);finishHistoricalOutstandingDraft();setMessage('Historical bill saved for reconciliation. No financial posting was made.');setRevision(v=>v+1);}catch(e){setMessage(e instanceof Error?e.message:'Unable to confirm save. Retry the same details.');}finally{lock.current=false;setBusy(false);}}
  async function saveReview(e:React.FormEvent){e.preventDefault();if(!review||role!=='Super Admin'||!reviewEvidence.trim()||reviewLock.current)return;reviewLock.current=true;setReviewBusy(true);setReviewError('');try{const r=await fetch('/api/historical-receivables/'+encodeURIComponent(review.id)+'/review',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({decision,evidence:reviewEvidence})});const d=await r.json();if(!r.ok)throw Error(d.error||'Review could not be confirmed.');setReview(null);setMessage('Review recorded. No financial posting was made.');setRevision(v=>v+1);}catch(e){setReviewError(e instanceof Error?e.message:'Review could not be confirmed.');}finally{reviewLock.current=false;setReviewBusy(false);}}
  async function activate(e:React.FormEvent){e.preventDefault();if(!activation||role!=='Super Admin'||!confirmed||!activationEvidence.trim()||activationLock.current)return;activationLock.current=true;setActivationBusy(true);setActivationError('');try{const r=await fetch('/api/historical-receivables/'+encodeURIComponent(activation.id)+'/activate',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({evidence:activationEvidence,confirmNewDebt:true})});const d=await r.json();if(!r.ok)throw Error(d.error||'Activation could not be confirmed.');setActivation(null);setMessage('Historical debt activated. Customer balance updated.');setRevision(v=>v+1);}catch(e){setActivationError(e instanceof Error?e.message:'Activation could not be confirmed.');}finally{activationLock.current=false;setActivationBusy(false);}}
  const report=():BusinessReport=>({title:'Historical outstanding register',filename:'ars-historical-outstanding-drafts',period:'Draft and activated balances',headers:['Bill date','Bill no.','Customer','Due date','Original amount','Previously paid','Remaining','Evidence','Status','Reviewer','Review evidence'],rows:filtered.map(r=>[r.bill_date,r.bill_number,r.customer_name||r.customer_id,r.due_date||'Not set',r.original_amount,r.previously_paid,r.outstanding,r.evidence,r.status,r.reviewed_by||'',r.review_evidence||'']),moneyColumns:[4,5,6],summary:[{label:'Remaining excluding rejected (LKR)',value:total}]});

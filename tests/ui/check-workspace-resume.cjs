@@ -18,6 +18,9 @@ async function fixture(){
  };
  const observe=createResumeJournal(await openVault(secret,localStorage,true),()=>{throw Error('Storage failure');});
  const allowed=['customers','dashboard'];
+ const drafts=await openVault(secret,localStorage);
+ await drafts.put('legacy','Customer',{custName:'Unknown status'});
+ const active=async()=> (await drafts.list()).filter(r=>r.slot.startsWith('edit-'));
  const wait=async(label,check)=>{
   for(let n=0;n<160;n++){
    const value=await check();
@@ -46,6 +49,7 @@ async function fixture(){
  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(name,'Demo hardware shop');
  name.dispatchEvent(new Event('input',{bubbles:true}));
  await wait('encrypted customer draft',async()=>(await observe.read(allowed))?.form?.customer?.custName==='Demo hardware shop');
+ await wait('one active entry',async()=>(await active()).length===1&&document.body.innerText.includes('Unfinished entries (1)'));
  close(original);
  const resumed=launch('dashboard');
  await wait('automatic return to editor',()=>input()?.value==='Demo hardware shop');
@@ -53,6 +57,8 @@ async function fixture(){
  document.querySelector('#btn-cust-onboard-submit').click();
  await wait('single explicit submission',()=>saves===1&&!input());
  await wait('submitted form retired',async()=>(await observe.read(allowed))?.form===null);
+ await wait('completed draft removed',async()=>!(await active()).length&&!document.body.innerText.includes('Unfinished entries'));
+ if((await drafts.list()).length!==1)throw Error('Older unknown copy incorrectly erased');
  close(resumed);
  const final=launch('dashboard');
  await wait('return to directory',register);

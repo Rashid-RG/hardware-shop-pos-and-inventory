@@ -16,7 +16,11 @@ function Accounts({authToken,shopId,canManage}:{authToken:string;shopId:string;c
  const [search,setSearch]=useState(''),[kind,setKind]=useState(''),[status,setStatus]=useState(''),[page,setPage]=useState(0);
  const [draft,setDraft]=useState<Account|null>(null),[editing,setEditing]=useState(false),[seed,setSeed]=useState(false),[busy,setBusy]=useState(false);
  const [history,setHistory]=useState<{account:Account;rows:Audit[]|null;error:string}|null>(null);
-  useWorkCopy('Ledger account',!!draft,{draft});
+  const finishLedgerAccountDraft=useWorkCopy('Ledger account',!!draft,{draft,editing},d=>{
+    if(!canManage||!rows||!d.draft)return false;
+    setEditing(d.editing);
+    setDraft(d.draft);
+  });
 
  const lock=useRef(false),live=useRef(true);
  const baseline=useRef<Account>(empty);
@@ -39,7 +43,7 @@ function Accounts({authToken,shopId,canManage}:{authToken:string;shopId:string;c
   try{
    const data=seed?await request('/defaults',{method:'POST',body:JSON.stringify({confirm:true})}):await request(editing?'/'+encodeURIComponent(draft!.code):'',{method:editing?'PUT':'POST',body:JSON.stringify(draft)});
    if(!live.current)return;
-   setMessage(seed?'Created '+data.created+' accounts; existing codes preserved.':'Account saved.');setDraft(null);setSeed(false);setPage(0);setRevision(n=>n+1);
+   if(!seed)finishLedgerAccountDraft();setMessage(seed?'Created '+data.created+' accounts; existing codes preserved.':'Account saved.');setDraft(null);setSeed(false);setPage(0);setRevision(n=>n+1);
   }catch(e){if(live.current)setError((e instanceof Error?e.message:'Request failed.')+' Refresh accounts before retrying if the outcome is uncertain.');}
   finally{lock.current=false;if(live.current)setBusy(false);}
  };

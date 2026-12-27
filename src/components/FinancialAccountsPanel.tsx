@@ -29,7 +29,13 @@ export default function FinancialAccountsPanel({authToken,shopId,owner}:{authTok
   const transferKey='ars:pending-transfer:'+JSON.stringify([owner||'',shopId]);
   const [pendingTransfer,setPendingTransfer]=useState<TransferRequest|null>(null);
   const [storageReady,setStorageReady]=useState(false);
-  useWorkCopy('Financial account',!!mode,{name,kind,accountId,amount,date,note,toAccountId});
+  const finishFinancialAccountDraft=useWorkCopy('Financial account',!!mode,{name,kind,accountId,amount,date,note,toAccountId,mode},d=>{
+    if(!storageReady||pendingTransfer||loading||!d.mode)return false;
+    setMode(d.mode);
+    setName(d.name);setKind(d.kind);setAccountId(d.accountId);
+    setAmount(d.amount);setDate(d.date);setNote(d.note);
+    setToAccountId(d.toAccountId);
+  },!!pendingTransfer);
 
   const transferLock=useRef(false),accountLock=useRef(false);
   const openingAccount=useRef(''),openingDate=useRef('');
@@ -57,7 +63,7 @@ export default function FinancialAccountsPanel({authToken,shopId,owner}:{authTok
       const r=await fetch('/api/financial-transfers',{method:'POST',headers,body:JSON.stringify(request)});
       const data=await r.json();
       if(!r.ok||data?.sourceId!=='transfer-'+shopId+'-'+request.requestId||typeof data.replayed!=='boolean')throw Error(data?.error||'Transfer identity was not confirmed.');
-      localStorage.removeItem(transferKey);setPendingTransfer(null);setMode(null);
+      localStorage.removeItem(transferKey);finishFinancialAccountDraft();setPendingTransfer(null);setMode(null);
       setMessage('Transfer confirmed.');setRevision(x=>x+1);
     }catch(e){setError((e instanceof Error?e.message:'Unable to confirm transfer.')+' Review the saved request before retrying.');}
     finally{transferLock.current=false;setBusy(false);setMode(null);}
@@ -99,7 +105,7 @@ export default function FinancialAccountsPanel({authToken,shopId,owner}:{authTok
       const url='/api/financial-accounts'+(opening?'/'+encodeURIComponent(accountId)+'/opening-balance':'');
       const r=await fetch(url,{method:'POST',headers,body:JSON.stringify(opening?{amount:Number(amount),effectiveDate:date,note}:{name:name.trim(),kind})});
       const data=await r.json();if(!r.ok)throw Error(data.error||'Unable to save.');
-      setMode(null);setMessage(opening?'Opening balance registered.':'Financial account created.');setRevision(x=>x+1);
+      finishFinancialAccountDraft();setMode(null);setMessage(opening?'Opening balance registered.':'Financial account created.');setRevision(x=>x+1);
     }catch(e){setError(e instanceof Error?e.message:'Unable to save. Refresh accounts before retrying.');}
     finally{accountLock.current=false;setBusy(false);}
   }

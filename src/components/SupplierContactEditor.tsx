@@ -13,7 +13,10 @@ const snapshot=(s:Supplier):SupplierContact=>({name:s.name??'',companyName:s.com
 export function SupplierContactEditor({supplier,shopId,onSave,onClose}:{supplier:Supplier;shopId:string;onSave:(id:string,update:SupplierContactUpdate)=>Promise<void>;onClose:()=>void}){
  const [original]=useState(()=>snapshot(supplier)),[details,setDetails]=useState(()=>snapshot(supplier));
  const [busy,setBusy]=useState(false),[confirm,setConfirm]=useState(false),[error,setError]=useState('');
-  useWorkCopy('Supplier contact',true,{details});
+  const finishSupplierContactDraft=useWorkCopy('Supplier contact',true,{details,id:supplier.id,original},d=>{
+    if(d.id!==supplier.id||stale||JSON.stringify(original)!==JSON.stringify(d.original))return false;
+    setDetails(d.details);
+  });
 
  const lock=useRef(false);
  const dirty=fields.some(([key])=>details[key]!==original[key]);
@@ -22,7 +25,7 @@ export function SupplierContactEditor({supplier,shopId,onSave,onClose}:{supplier
  const settle=(choice:UnsavedEditorDecision)=>{
   setConfirm(false);
   if(choice==='stay'||lock.current)return;
-  if(choice==='discard'){onClose();return;}
+  if(choice==='discard'){finishSupplierContactDraft();onClose();return;}
   requestAnimationFrame(()=>{const form=document.getElementById('ars-supplier-contact-editor');if(form instanceof HTMLFormElement&&!lock.current)form.requestSubmit();});
  };
  useEffect(()=>{
@@ -35,7 +38,7 @@ export function SupplierContactEditor({supplier,shopId,onSave,onClose}:{supplier
   if(lock.current||busy||confirm||stale||!dirty)return;
   if(!details.name.trim()||!details.companyName.trim()){setError('Enter a contact person and company name.');return;}
   lock.current=true;setBusy(true);setError('');
-  try{await onSave(supplier.id,{shopId,expected:original,details});onClose();}
+  try{await onSave(supplier.id,{shopId,expected:original,details});finishSupplierContactDraft();onClose();}
   catch(error){setError(error instanceof Error?error.message:'Supplier edit not confirmed. Reload before editing again.');}
   finally{lock.current=false;setBusy(false);}
  };

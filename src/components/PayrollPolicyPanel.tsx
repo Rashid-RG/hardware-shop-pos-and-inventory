@@ -14,7 +14,14 @@ export default function PayrollPolicyPanel({shopId,authToken,owner}:Props){
  const [month,setMonth]=useState(period),[employee,setEmployee]=useState(''),[employer,setEmployer]=useState(''),[etf,setEtf]=useState(''),[rules,setRules]=useState(''),[authority,setAuthority]=useState(''),[evidence,setEvidence]=useState(''),[decision,setDecision]=useState<'Approved'|'Rejected'>('Approved');
  const [pending,setPending]=useState<Request|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [executable,setExecutable]=useState(false),[epfKinds,setEpfKinds]=useState<string[]>(['Base']),[etfKinds,setEtfKinds]=useState<string[]>(['Base']),[epfLeave,setEpfLeave]=useState(''),[etfLeave,setEtfLeave]=useState(''),[confirmed,setConfirmed]=useState(false);
-  useWorkCopy('Payroll policy',!!dialog,{month,employee,employer,etf,rules,authority,evidence,epfKinds,etfKinds,epfLeave,etfLeave});
+  const finishPayrollPolicyDraft=useWorkCopy('Payroll policy',!!dialog,{month,employee,employer,etf,rules,authority,evidence,epfKinds,etfKinds,epfLeave,etfLeave,dialogId:typeof dialog==='string'?dialog:dialog?.id},d=>{
+    if(!ready||pending||!rows)return false;
+    const choice=d.dialogId==='prepare'?'prepare':rows.find(x=>x.id===d.dialogId);if(!choice)return false;setDialog(choice);
+    setMonth(d.month);setEmployee(d.employee);setEmployer(d.employer);
+    setEtf(d.etf);setRules(d.rules);setAuthority(d.authority);
+    setEvidence(d.evidence);setEpfKinds(d.epfKinds);setEtfKinds(d.etfKinds);
+    setEpfLeave(d.epfLeave);setEtfLeave(d.etfLeave);
+  },!!pending);
 
  const lock=useRef(false);
  useEffect(()=>{try{if(!owner)throw Error('Identity required.');const raw=localStorage.getItem(key);if(raw){const saved=JSON.parse(raw);if(!saved||!saved.body||!['prepare','review'].includes(saved.kind))throw Error('Invalid saved request.');setPending(saved);}setReady(true);}catch{setError('Saved policy request requires administrator assistance.');}},[key]);
@@ -22,7 +29,7 @@ export default function PayrollPolicyPanel({shopId,authToken,owner}:Props){
  useEffect(()=>{const c=new AbortController();setEffective(null);setEffectiveMessage('Checking policy…');if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)){setEffectiveMessage('Choose a valid month.');return()=>c.abort();}fetch('/api/ars/payroll/policies/effective?'+new URLSearchParams({period}),{headers,cache:'no-store',signal:c.signal}).then(async r=>{const d=await r.json();if(!r.ok||!d.policy||d.postingEnabled!==false)throw Error(d.error||'Policy could not be verified.');if(!c.signal.aborted){setEffective(d.policy);setEffectiveMessage('Documentary approval only — statutory compliance not verified.');}}).catch(e=>{if(!c.signal.aborted)setEffectiveMessage(e.message);});return()=>c.abort();},[shopId,authToken,period,refresh]);
  const send=async(p:Request)=>{
   if(!ready||lock.current)return;lock.current=true;setBusy(true);setError('');setNotice('');
-  try{const route='/api/ars/payroll/policies'+(p.kind==='review'?'/'+encodeURIComponent(p.id)+'/review':'');const r=await fetch(route,{method:'POST',headers,body:JSON.stringify(p.body)}),d=await r.json();if(!r.ok)throw Error(d.error||'Policy request not confirmed.');if(d.id!==(p.kind==='prepare'?p.body.requestId:p.id)||typeof d.replayed!=='boolean')throw Error('Policy response not verified.');if(localStorage.getItem(key)!==JSON.stringify(p))throw Error('Saved request changed. Administrator review required.');localStorage.removeItem(key);setPending(null);setDialog(null);setNotice('Policy evidence saved. Payroll posting remains locked.');setRefresh(v=>v+1);}catch(e){setError(e instanceof Error?e.message:'Policy request not confirmed.');}finally{lock.current=false;setBusy(false);}
+  try{const route='/api/ars/payroll/policies'+(p.kind==='review'?'/'+encodeURIComponent(p.id)+'/review':'');const r=await fetch(route,{method:'POST',headers,body:JSON.stringify(p.body)}),d=await r.json();if(!r.ok)throw Error(d.error||'Policy request not confirmed.');if(d.id!==(p.kind==='prepare'?p.body.requestId:p.id)||typeof d.replayed!=='boolean')throw Error('Policy response not verified.');if(localStorage.getItem(key)!==JSON.stringify(p))throw Error('Saved request changed. Administrator review required.');localStorage.removeItem(key);setPending(null);finishPayrollPolicyDraft();setDialog(null);setNotice('Policy evidence saved. Payroll posting remains locked.');setRefresh(v=>v+1);}catch(e){setError(e instanceof Error?e.message:'Policy request not confirmed.');}finally{lock.current=false;setBusy(false);}
  };
  const selfReview=dialog&&dialog!=='prepare'&&dialog.submitted_by.trim().toLowerCase()===owner.trim().toLowerCase();
  const submit=(e:React.FormEvent)=>{

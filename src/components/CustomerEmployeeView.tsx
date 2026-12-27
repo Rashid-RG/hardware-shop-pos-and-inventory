@@ -1,6 +1,6 @@
 import {useResumeForm} from './WorkspaceResume';
 import {ReturnLabel} from './WorkspaceNavigation';
-import {useWorkCopy} from './WorkRecovery';
+import {useDraftParent,useWorkCopy} from './WorkRecovery';
 import {useEntryDraft} from '../utils/useEntryDraft';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { SidePanelFrame } from './SidePanelFrame';
@@ -182,11 +182,34 @@ export default function CustomerEmployeeView({
   const [isEmpSubmitting, setIsEmpSubmitting] = useState(false);
   const employeeSaveLock=useRef(false);
   const [employeeExit,setEmployeeExit]=useState(false);
-  useWorkCopy('Customer',isCustOpen,{custName,custPhone,custEmail,custAddress,custBalance});
-  useWorkCopy('Customer profile',!!editingCustomer,{editDetails});
-  useWorkCopy('Credit limits',true,{creditEdit});
-  useWorkCopy('Staff',isEmpOpen,{empName,empPhone,empEmail,empSalary,empAttendance});
-  useWorkCopy('Customer payment',!!paymentDraft,{paymentInvoiceId,paymentAmount,paymentMethod,paymentDate,paymentNote,destinationAccountId,customerId:paymentDraft?.id});
+  useDraftParent('Staff contact',d=>{
+    if(!canEditStaff||activeTab!=='employees'||typeof d.id!=='string'||!employees.some(e=>e.id===d.id&&e.shopId===collectionShopId))return false;
+    setStaffContactId(d.id);return true;
+  });
+  useDraftParent('Invoice refund',d=>{
+    if(!destinationEnabled||activeTab!=='customers'||!collectionShopId||!onRefreshAfterRefund)return false;
+    const invoice=transactions.find(t=>t.id===d.id&&t.shopId===collectionShopId&&t.status==='Completed'&&t.paymentMethod==='Credit Account');
+    if(!invoice?.customerId||!customers.some(c=>c.id===invoice.customerId))return false;
+    if(selectedCustomerId!==invoice.customerId){setSelectedCustomerId(invoice.customerId);return false;}
+    setCustomerFileTab('activity');setSelectedInvoiceId(invoice.id);return true;
+  });
+  const finishCustomerDraft=useWorkCopy('Customer',isCustOpen,{custName,custPhone,custEmail,custAddress,custBalance});
+  const finishCustomerProfileDraft=useWorkCopy('Customer profile',!!editingCustomer,{editDetails,id:editingCustomer?.id},d=>{
+    if(!canOnboard||pendingCollection||viewMode!=='customers')return false;
+    const person=customers.find(c=>c.id===d.id&&c.id!=='cust-walkin');if(!person)return false;setEditingCustomer(person);
+    setEditDetails(d.editDetails);
+  },!!pendingCollection);
+  useWorkCopy('Credit limits',true,{creditEdit},d=>{
+    if(!canOnboard||viewMode!=='customers'||!Object.keys(d.creditEdit).every(id=>customers.some(c=>c.id===id)))return false;
+    setCreditEdit(d.creditEdit);
+  });
+  const finishStaffDraft=useWorkCopy('Staff',isEmpOpen,{empName,empPhone,empEmail,empSalary,empAttendance,empRole});
+  const finishCustomerPaymentDraft=useWorkCopy('Customer payment',!!paymentDraft,{paymentInvoiceId,paymentAmount,paymentMethod,paymentDate,paymentNote,destinationAccountId,customerId:paymentDraft?.id},d=>{
+    if(pendingCollection||initialCollection||viewMode!=='customers')return false;
+    const person=customers.find(c=>c.id===d.customerId&&c.id!=='cust-walkin');if(!person||d.paymentInvoiceId&&!transactions.some(t=>t.id===d.paymentInvoiceId&&t.customerId===person.id))return false;openCustomerPayment(person,d.paymentInvoiceId);
+    setPaymentInvoiceId(d.paymentInvoiceId);setPaymentAmount(d.paymentAmount);setPaymentMethod(d.paymentMethod);
+    setPaymentDate(d.paymentDate);setPaymentNote(d.paymentNote);setDestinationAccountId(d.destinationAccountId);
+  },!!pendingCollection);
 
 
   const beginCustomerEdit = (customer: Customer) => {
@@ -212,7 +235,7 @@ export default function CustomerEmployeeView({
         address: editDetails.address.trim(),
       });
       setEditingCustomer(null);
-      notify.success('Customer details updated.');
+      finishCustomerProfileDraft();notify.success('Customer details updated.');
     } catch (error) {
       notify.error(error instanceof Error ? error.message : 'Could not update customer.');
     } finally {
@@ -259,7 +282,7 @@ export default function CustomerEmployeeView({
         address: custAddress,
         loyaltyBalance: custBalance,
       });
-      notify.success('Customer shop registered successfully. Showing matching records in the customer directory.');
+      finishCustomerDraft();notify.success('Customer shop registered successfully. Showing matching records in the customer directory.');
       setSearchTerm(custName.trim());setBalanceFilter('all');setVisibleCount(12);
       customerCopy.clear();setIsCustOpen(false);
       setCustName('');
@@ -360,7 +383,7 @@ export default function CustomerEmployeeView({
         salary: empSalary,
         attendanceStatus: empAttendance,
       });
-      notify.success('Staff member registered successfully. Showing matching records in the staff directory.');
+      finishStaffDraft();notify.success('Staff member registered successfully. Showing matching records in the staff directory.');
       setSearchTerm(empName.trim());setVisibleCount(12);
       discardEmployeeEditor();
     } catch (err) {
@@ -489,6 +512,10 @@ export default function CustomerEmployeeView({
     if(value===Number(customer.creditLimit||0))return;
     try {
       await onSetCreditLimit(customerId, value);
+      setCreditEdit(previous=>{
+        if(previous[customerId]!==raw)return previous;
+        const next={...previous};delete next[customerId];return next;
+      });
       notify.success('Customer credit limit updated.');
     } catch (err) {
       notify.error('Failed to update credit limit: ' + err);
@@ -587,7 +614,7 @@ export default function CustomerEmployeeView({
       const savedPayment=await onAddCreditPayment(request);
       localStorage.removeItem(paymentStorageKey);
       setPendingCollection(null);
-      notify.success('Customer payment recorded.');
+      finishCustomerPaymentDraft();notify.success('Customer payment recorded.');
       setPaymentDraft(null);
       setPaymentAmount('');
       setPaymentMethod('Cash');

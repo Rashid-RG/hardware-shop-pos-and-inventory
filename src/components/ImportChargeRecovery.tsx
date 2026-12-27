@@ -10,7 +10,12 @@ export default function ImportChargeRecovery({returnId,authToken,shopId,owner,ca
  const [saved,setSaved]=useState<Request|null>(null),[ready,setReady]=useState(false),[error,setError]=useState(''),[previewError,setPreviewError]=useState(''),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[version,setVersion]=useState(0);
  const [availability,setAvailability]=useState<Availability|null>(null),[history,setHistory]=useState<History[]>([]);
  const [kind,setKind]=useState('Freight'),[payer,setPayer]=useState(''),[reference,setReference]=useState(''),[account,setAccount]=useState(''),[amount,setAmount]=useState(''),[date,setDate]=useState(reportDay(new Date())),[evidence,setEvidence]=useState('');
-  useWorkCopy('Import charge recovery',true,{kind,payer,reference,account,amount,date,evidence});
+  const finishImportChargeRecoveryDraft=useWorkCopy('Import charge recovery',true,{kind,payer,reference,account,amount,date,evidence,returnId},d=>{
+    if(!ready||saved||!canPost||d.returnId!==returnId)return false;
+    setKind(d.kind);setPayer(d.payer);setReference(d.reference);
+    setAccount(d.account);setAmount(d.amount);setDate(d.date);
+    setEvidence(d.evidence);
+  },!!saved);
 
  const lock=useRef(false);
  useEffect(()=>{setReady(false);setSaved(null);if(!canPost)return;try{const stored=JSON.parse(localStorage.getItem(key)||'null');if(stored&&(!stored.requestId||!stored.returnId))throw Error('Invalid saved request');setSaved(stored);setReady(true);}catch{setError('Cannot read saved recovery request. Check browser storage.');}},[key,canPost]);
@@ -22,7 +27,7 @@ export default function ImportChargeRecovery({returnId,authToken,shopId,owner,ca
  return()=>controller.abort();},[activeId,authToken,shopId,version]);
  const available=availability?.categories.find(c=>c.kind===kind);
  async function post(request:Request){if(lock.current||!canPost||!ready)return;lock.current=true;setBusy(true);setError('');
- try{const response=await fetch('/api/ledger/import-charge-recoveries',{method:'POST',headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'},body:JSON.stringify(request)});const result=await response.json();if(!response.ok||result.id!==request.requestId)throw Error(result.error||'Recovery not confirmed.');localStorage.removeItem(key);setSaved(null);setAmount('');setPayer('');setReference('');setEvidence('');setAccount('');setVersion(v=>v+1);}
+ try{const response=await fetch('/api/ledger/import-charge-recoveries',{method:'POST',headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'},body:JSON.stringify(request)});const result=await response.json();if(!response.ok||result.id!==request.requestId)throw Error(result.error||'Recovery not confirmed.');localStorage.removeItem(key);finishImportChargeRecoveryDraft();setSaved(null);setAmount('');setPayer('');setReference('');setEvidence('');setAccount('');setVersion(v=>v+1);}
  catch(e){setError((e instanceof Error?e.message:'Recovery not confirmed.')+' Saved request retained. Retry the same request or reconcile with an administrator.');}finally{lock.current=false;setBusy(false);}}
  async function submit(event:React.FormEvent){event.preventDefault();if(!canPost||!ready||saved||lock.current||loading||!availability||availability.returnId!==activeId)return;
  if(!available||!/^\d{1,12}(\.\d{1,2})?$/.test(amount)||Number(amount)<=0||Number(amount)>Number(available.available)||!availability.accounts.some(a=>a.id===account)||!payer.trim()||!reference.trim()||!evidence.trim()||!date||date<availability.minimumDate||date>reportDay(new Date())){setError('Enter a valid recovery amount, payer, document, date and destination.');return;}

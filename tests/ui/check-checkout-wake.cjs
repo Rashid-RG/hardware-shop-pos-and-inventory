@@ -111,7 +111,7 @@ async function fixture(){
  stock(4,true);
  await wait('Local edit missing',()=>document.body.innerText.includes('Stock edit 4'));
  stock(4,false);
- await wait('Working copy did not recover',()=>document.body.innerText.includes('Review recent entries (1)'));
+ await wait('Working copy did not recover',()=>document.body.innerText.includes('Unfinished entries (1)'));
  const entries=await (await openVault(secret,localStorage)).list();
  if(entries.length!==1||entries[0].fields.qty!==4||other||lookups!==2)throw Error('Unexpected editor recovery');
  desktop.unmount();

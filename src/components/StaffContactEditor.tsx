@@ -13,7 +13,10 @@ const snapshot=(s:Employee):StaffContact=>({name:s.name??'',phone:s.phone??'',em
 export function StaffContactEditor({employee,shopId,onSave,onClose}:{employee:Employee;shopId:string;onSave:(id:string,update:StaffContactUpdate)=>Promise<void>;onClose:()=>void}){
  const [original]=useState(()=>snapshot(employee)),[details,setDetails]=useState(()=>snapshot(employee));
  const [busy,setBusy]=useState(false),[confirm,setConfirm]=useState(false),[error,setError]=useState('');
-  useWorkCopy('Staff contact',true,{details});
+  const finishStaffContactDraft=useWorkCopy('Staff contact',true,{details,id:employee.id,original},d=>{
+    if(d.id!==employee.id||stale||JSON.stringify(original)!==JSON.stringify(d.original))return false;
+    setDetails(d.details);
+  });
 
  const lock=useRef(false);
  const dirty=fields.some(([key])=>details[key]!==original[key]);
@@ -22,7 +25,7 @@ export function StaffContactEditor({employee,shopId,onSave,onClose}:{employee:Em
  const settle=(choice:UnsavedEditorDecision)=>{
   setConfirm(false);
   if(choice==='stay'||lock.current)return;
-  if(choice==='discard'){onClose();return;}
+  if(choice==='discard'){finishStaffContactDraft();onClose();return;}
   requestAnimationFrame(()=>{const form=document.getElementById('ars-staff-contact-editor');if(form instanceof HTMLFormElement&&!lock.current)form.requestSubmit();});
  };
  useEffect(()=>{
@@ -35,7 +38,7 @@ export function StaffContactEditor({employee,shopId,onSave,onClose}:{employee:Em
   if(lock.current||busy||confirm||stale||!dirty)return;
   if(!details.name.trim()){setError('Enter the staff member name.');return;}
   lock.current=true;setBusy(true);setError('');
-  try{await onSave(employee.id,{shopId,expected:original,details});onClose();}
+  try{await onSave(employee.id,{shopId,expected:original,details});finishStaffContactDraft();onClose();}
   catch(error){setError(error instanceof Error?error.message:'Staff edit not confirmed. Reload before editing again.');}
   finally{lock.current=false;setBusy(false);}
  };

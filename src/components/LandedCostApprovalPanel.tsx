@@ -17,11 +17,14 @@ export default function LandedCostApprovalPanel({shipmentId,reference,authToken,
  const money=(n:number)=>n.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
  useEffect(()=>{setReady(false);setPending(null);setEvidence('');if(!canApprove)return;try{setPending(JSON.parse(localStorage.getItem(key)||'null'));setReady(true);}catch{setError('Unable to access saved approval request.');}},[key,canApprove]);
  useEffect(()=>{const controller=new AbortController();setData(null);fetch(endpoint,{headers,cache:'no-store',signal:controller.signal}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error||'Unable to load landed costs.');if(!controller.signal.aborted)setData(d);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);});return()=>controller.abort();},[authToken,shopId,shipmentId,revision]);
- const send=async(p:Pending)=>{if(!canApprove||lock.current)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch(endpoint,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(p)});const d=await r.json();if(!r.ok||d.id!==p.requestId)throw Error(d.error||'Approval not confirmed.');localStorage.removeItem(key);if(scope.current!==key)return;setPending(null);setRevision(n=>n+1);onChanged();}catch(e){if(scope.current===key)setError(e instanceof Error?e.message:'Approval uncertain. Retry exact request.');}finally{lock.current=false;setBusy(false);}};
+ const send=async(p:Pending)=>{if(!canApprove||lock.current)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch(endpoint,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(p)});const d=await r.json();if(!r.ok||d.id!==p.requestId)throw Error(d.error||'Approval not confirmed.');localStorage.removeItem(key);if(scope.current!==key)return;finishLandedCostDraft();setPending(null);setRevision(n=>n+1);onChanged();}catch(e){if(scope.current===key)setError(e instanceof Error?e.message:'Approval uncertain. Retry exact request.');}finally{lock.current=false;setBusy(false);}};
  const submit=(e:React.FormEvent)=>{e.preventDefault();if(!data||data.approved||pending||!ready||!canApprove||lock.current||!evidence.trim()||!['Pending','Ordered'].includes(data.snapshot.status))return;if(!window.confirm('Permanently approve the landed cost snapshot for '+reference+'? Confirm that supporting documents and all charges have been verified.'))return;const p={requestId:crypto.randomUUID(),evidence:evidence.trim(),expectedSnapshot:data.snapshot};try{localStorage.setItem(key,JSON.stringify(p));}catch{setError('Cannot safely persist approval request.');return;}setPending(p);void send(p);};
  const s=data?.snapshot;
  const [itemSearch,setItemSearch]=useState('');
-  useWorkCopy('Landed cost',true,{evidence});
+  const finishLandedCostDraft=useWorkCopy('Landed cost',true,{evidence,id:shipmentId},d=>{
+    if(!ready||pending||!canApprove||!data||data.approved||d.id!==shipmentId)return false;
+    setEvidence(d.evidence);
+  },!!pending);
 
  const visibleItems=(s?.items||[]).filter(i=>[i.productName,i.itemId,i.sellingUnitLabel].some(v=>String(v||'').toLowerCase().includes(itemSearch.trim().toLowerCase())));
  const chargeRatio=s&&s.goodsTotal>0?s.chargesTotal/s.goodsTotal*100:null;

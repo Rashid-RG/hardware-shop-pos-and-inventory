@@ -209,9 +209,12 @@ export default function AccountingSettingsView({
   const [settingsSource,setSettingsSource]=useState<{scope:string;signature:string}|null>(null);
   const [settingsBusy,setSettingsBusy]=useState(false);
   const [logoBusy,setLogoBusy]=useState(false);
-  useWorkCopy('Expense',isExpOpen,{expDesc,expAmt,expCat,expenseSource,expenseMethod});
-  useWorkCopy('Company settings',true,{storeName,taxRate,currency,invoicePrefix,shopAddress,shopPhone,printFormat,companyLegalName,companyTagline,businessRegistrationNo,vatRegistrationNo,tinNo,supportPhone,supportEmail,websiteUrl,socialLinks});
-
+  const finishExpenseDraft=useWorkCopy('Expense',isExpOpen,{expDesc,expAmt,expCat,expenseSource,expenseMethod},d=>{
+    if(!expenseReady||expensePending)return false;
+    setIsExpOpen(true);
+    setExpDesc(d.expDesc);setExpAmt(d.expAmt);setExpCat(d.expCat);
+    setExpenseSource(d.expenseSource);setExpenseMethod(d.expenseMethod);
+  },!!expensePending);
   const settingsLock=useRef(false),logoLock=useRef(false);
   const settingsDiscard=useConfirmationDialog();
   const settingsScope=JSON.stringify([authToken,financialOwner,financialShopId,currentRole,canManageGlobalSettings]);
@@ -223,6 +226,17 @@ export default function AccountingSettingsView({
   const settingsSnapshot={storeName,taxRate,currency,invoicePrefix,logoUrl,shopAddress,shopPhone,printFormat,shopProfiles,activeShopId,companyLegalName,companyTagline,businessRegistrationNo,vatRegistrationNo,tinNo,supportPhone,supportEmail,websiteUrl,socialLinks};
   const settingsDirty=!!settingsBaseline&&!sameEditableDraft(settingsSnapshot,settingsBaseline);
   const settingsConflict=!!settingsSource&&(settingsSource.scope!==settingsScope||settingsSource.signature!==settingsSignature);
+  const finishCompanySettingsDraft=useWorkCopy('Company settings',!!settingsBaseline,{storeName,taxRate,currency,invoicePrefix,shopAddress,shopPhone,printFormat,companyLegalName,companyTagline,businessRegistrationNo,vatRegistrationNo,tinNo,supportPhone,supportEmail,websiteUrl,socialLinks,activeShopId,settingsWorkspace},d=>{
+    if(!settingsBaseline||settingsConflict||d.activeShopId!==activeShopId)return false;
+    setSettingsWorkspace(d.settingsWorkspace);
+    setStoreName(d.storeName);setTaxRate(d.taxRate);setCurrency(d.currency);
+    setInvoicePrefix(d.invoicePrefix);setShopAddress(d.shopAddress);setShopPhone(d.shopPhone);
+    setPrintFormat(d.printFormat);setCompanyLegalName(d.companyLegalName);setCompanyTagline(d.companyTagline);
+    setBusinessRegistrationNo(d.businessRegistrationNo);setVatRegistrationNo(d.vatRegistrationNo);setTinNo(d.tinNo);
+    setSupportPhone(d.supportPhone);setSupportEmail(d.supportEmail);setWebsiteUrl(d.websiteUrl);
+    setSocialLinks(d.socialLinks);
+  },false,settingsDirty);
+
   useWorkspaceBlocker(()=>settingsDirty||settingsLock.current||logoLock.current||settingsBusy||logoBusy);
   const settingsCanSwitch=()=>{
     if(settingsLock.current||logoLock.current||settingsBusy||logoBusy)return false;
@@ -382,7 +396,7 @@ export default function AccountingSettingsView({
     try{
       await onAddManualExpense(request);
       localStorage.removeItem(expenseKey);setExpensePending(null);resetExpenseDraft();
-      notify.success('Expense recorded.');
+      finishExpenseDraft();notify.success('Expense recorded.');
     }catch(err){setExpenseError(err instanceof Error?err.message:'Unable to confirm expense. Retry the original request.');}
     finally{expenseLock.current=false;setExpenseBusy(false);}
   };
@@ -456,7 +470,7 @@ export default function AccountingSettingsView({
       }:{...taxConfig,shopProfiles:nextProfiles});
       if(settingsScopeRef.current!==submittedScope)return;
       setSettingsBaseline(settingsSnapshot);
-      setIsSettingsSaved(true);
+      finishCompanySettingsDraft();setIsSettingsSaved(true);
       setTimeout(() => setIsSettingsSaved(false), 3000);
     } catch (err: any) {
       notify.warning(err.message || 'Failed to save settings');

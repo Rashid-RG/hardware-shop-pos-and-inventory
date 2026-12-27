@@ -1,4 +1,4 @@
-import {useWorkCopy} from './WorkRecovery';
+import {useDraftParent,useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useState,useRef} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -18,7 +18,22 @@ function Wizard({authToken,shopId,canManage}:Props){
  const [step,setStep]=useState(0),[date,setDate]=useState(''),[evidence,setEvidence]=useState(''),[lines,setLines]=useState<Line[]>([]),[pending,setPending]=useState<Proposal|null>(null),[selected,setSelected]=useState<Saved|null>(null);
  const [error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
  const [decision,setDecision]=useState<'Approved'|'Rejected'>('Approved'),[reviewEvidence,setReviewEvidence]=useState(''),[reviewError,setReviewError]=useState('');
-  useWorkCopy('Opening balance',true,{date,evidence,lines,reviewEvidence});
+ useDraftParent('Opening evidence',d=>{
+   const proposal=history.find(r=>r.id===d.proposalId);
+   if(!loaded||!proposal||!canManage||pending)return false;
+   setSelected(proposal);return true;
+ });
+  const finishOpeningBalanceDraft=useWorkCopy('Opening balance',true,{date,evidence,lines,reviewEvidence,step,proposalId:selected?.id},d=>{
+    if(!canManage||pending||!loaded)return false;
+    if(d.proposalId){
+      const proposal=history.find(r=>r.id===d.proposalId&&!r.decision);
+      if(!proposal)return false;
+      setSelected(proposal);
+    }
+    setStep(d.step);
+    setDate(d.date);setEvidence(d.evidence);setLines(d.lines);
+    setReviewEvidence(d.reviewEvidence);
+  },!!pending,!!(date||evidence||lines.length||reviewEvidence));
 
  const lock=useRef(false),live=useRef(true);
  const documentGuard=useRef<()=>boolean>(()=>false);
@@ -34,12 +49,12 @@ function Wizard({authToken,shopId,canManage}:Props){
  useEffect(()=>{if(canManage)try{const raw=sessionStorage.getItem(key);if(raw)setPending(JSON.parse(raw));}catch{setError('Unable to read saved proposal.');}},[]);
  const debit=lines.reduce((n,l)=>n+(cents(l.debit)||0n),0n),credit=lines.reduce((n,l)=>n+(cents(l.credit)||0n),0n);
  const valid=lines.length>=2&&lines.length<=500&&new Set(lines.map(l=>l.accountCode)).size===lines.length&&lines.every(l=>{const d=cents(l.debit),c=cents(l.credit);return accounts.some(a=>a.code===l.accountCode)&&d!==null&&c!==null&&((d>0n)!==(c>0n));})&&debit===credit&&debit>0n;
- const send=async(p:Proposal)=>{if(!canManage||lock.current)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch('/api/ledger/opening-proposals',{method:'POST',headers,body:JSON.stringify(p)});const d=await r.json();if(!r.ok||d.id!==p.id||d.postingActivated!==false)throw Error(d.error||'Proposal not confirmed.');sessionStorage.removeItem(key);if(live.current){setPending(null);setStep(0);setLines([]);setMessage('Proposal saved for review. Accounting remains inactive.');setRevision(n=>n+1);}}catch(e){if(live.current)setError(e instanceof Error?e.message:'Retry the exact proposal.');}finally{lock.current=false;if(live.current)setBusy(false);}};
+ const send=async(p:Proposal)=>{if(!canManage||lock.current)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch('/api/ledger/opening-proposals',{method:'POST',headers,body:JSON.stringify(p)});const d=await r.json();if(!r.ok||d.id!==p.id||d.postingActivated!==false)throw Error(d.error||'Proposal not confirmed.');sessionStorage.removeItem(key);if(live.current){setPending(null);setStep(0);setLines([]);finishOpeningBalanceDraft();setMessage('Proposal saved for review. Accounting remains inactive.');setRevision(n=>n+1);}}catch(e){if(live.current)setError(e instanceof Error?e.message:'Retry the exact proposal.');}finally{lock.current=false;if(live.current)setBusy(false);}};
  const submit=()=>{if(step!==3||busy||lock.current||!valid||!date||!evidence.trim()||pending||!canManage)return;const p={id:crypto.randomUUID(),cutoverDate:date,evidence:evidence.trim(),lines};try{sessionStorage.setItem(key,JSON.stringify(p));}catch{setError('Cannot safely save retry details.');return;}setPending(p);void send(p);};
  const review=async()=>{if(!selected||selected.decision||!canManage||lock.current||busy||documentGuard.current()||!reviewEvidence.trim())return;
  if(!window.confirm('Record this permanent '+decision.toLowerCase()+' decision? This will not activate accounting.'))return;
  lock.current=true;setBusy(true);setReviewError('');
- try{const r=await fetch('/api/ledger/opening-proposals/'+encodeURIComponent(selected.id)+'/review',{method:'POST',headers,body:JSON.stringify({decision,evidence:reviewEvidence.trim()})});const d=await r.json();if(!r.ok||d.id!==selected.id||d.postingActivated!==false)throw Error(d.error||'Review not confirmed.');if(live.current){setSelected(null);setMessage('Review recorded. Accounting remains inactive.');setRevision(n=>n+1);}}catch(e){if(live.current)setReviewError(e instanceof Error?e.message:'Unable to confirm review. Refresh before retrying.');}finally{lock.current=false;if(live.current)setBusy(false);}};
+ try{const r=await fetch('/api/ledger/opening-proposals/'+encodeURIComponent(selected.id)+'/review',{method:'POST',headers,body:JSON.stringify({decision,evidence:reviewEvidence.trim()})});const d=await r.json();if(!r.ok||d.id!==selected.id||d.postingActivated!==false)throw Error(d.error||'Review not confirmed.');if(live.current){setSelected(null);finishOpeningBalanceDraft();setMessage('Review recorded. Accounting remains inactive.');setRevision(n=>n+1);}}catch(e){if(live.current)setReviewError(e instanceof Error?e.message:'Unable to confirm review. Refresh before retrying.');}finally{lock.current=false;if(live.current)setBusy(false);}};
  const change=(i:number,patch:Partial<Line>)=>setLines(old=>old.map((l,j)=>j===i?{...l,...patch}:l));
  return <section className="border rounded-xl bg-white p-4 space-y-3"><header className="flex flex-wrap justify-between gap-2"><div><h3 className="font-bold text-lg">Opening balance setup</h3><p className="text-xs text-slate-500">Prepare an evidenced opening proposal. Review does not activate accounting or verify operational reconciliation.</p></div><div className="flex gap-2"><button className={button} disabled={busy} onClick={()=>setRevision(n=>n+1)}>Refresh</button>{canManage&&<button className={button} disabled={!loaded||!!pending||busy} onClick={()=>{setDate('');setEvidence('');setLines([]);setStep(1);}}>New proposal</button>}</div></header>
  {error&&<p role="alert" className="text-red-700 text-sm">{error}</p>}{message&&<p role="status" className="text-green-700 text-sm">{message}</p>}
@@ -78,7 +93,11 @@ function DocumentaryReview({authToken,shopId,data,canManage,documentGuard,parent
  const [history,setHistory]=useState<DocumentRecord[]>([]),[revision,setRevision]=useState(0),[error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[open,setOpen]=useState(false);
  const [draft,setDraft]=useState<Evidence[]>(()=>data.rows.map(r=>({kind:r.kind,source:r.source,reference:'',explanation:''})));
  const [pending,setPending]=useState<DocumentSubmission|null>(null);
-  useWorkCopy('Opening evidence',!!open,{draft});
+  const finishOpeningEvidenceDraft=useWorkCopy('Opening evidence',!!open,{draft,proposalId:data.proposalId,snapshotHash:data.snapshotHash},d=>{
+    if(!data||pending||data.proposalId!==d.proposalId||data.snapshotHash!==d.snapshotHash)return false;
+    setOpen(true);
+    setDraft(d.draft);
+  },!!pending);
 
  const lock=useRef(false),live=useRef(true);
  const documentDirty=draft.some(e=>!!(e.reference||e.explanation));
@@ -93,7 +112,7 @@ function DocumentaryReview({authToken,shopId,data,canManage,documentGuard,parent
  const valid=draft.length>0&&draft.length<=2000&&draft.every(e=>e.reference.trim()&&e.explanation.trim());
  const send=async(p:DocumentSubmission)=>{if(!canManage||lock.current||parentLocked())return;lock.current=true;setBusy(true);setError('');try{
  const r=await fetch(url,{method:'POST',headers,body:JSON.stringify(p)});const d=await r.json();if(!r.ok||d.id!==p.id||d.postingActivated!==false)throw Error(d.error||'Review not confirmed.');
- if(live.current){setPending(null);setOpen(false);setDraft(data.rows.map(r=>({kind:r.kind,source:r.source,reference:'',explanation:''})));setMessage('Documentary review saved; balances are not certified and accounting remains inactive.');setRevision(n=>n+1);}
+ if(live.current){finishOpeningEvidenceDraft();setPending(null);setOpen(false);setDraft(data.rows.map(r=>({kind:r.kind,source:r.source,reference:'',explanation:''})));setMessage('Documentary review saved; balances are not certified and accounting remains inactive.');setRevision(n=>n+1);}
  }catch(e){if(live.current)setError(e instanceof Error?e.message:'Unable to confirm review.');}finally{lock.current=false;if(live.current)setBusy(false);}};
  return <div className="border-t pt-3 space-y-2"><h4 className="font-semibold text-sm">Documentary review</h4><p className="text-xs">Record document references and explanations for every comparison row. Do not enter passwords or sensitive bank credentials. References are not document uploads or independent verification.</p>
  {error&&<p role="alert" className="text-red-700 text-sm">{error}</p>}{message&&<p role="status" className="text-green-700 text-sm">{message}</p>}

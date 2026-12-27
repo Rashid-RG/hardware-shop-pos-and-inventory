@@ -26,7 +26,12 @@ export default function FinancialReconciliationPanel({authToken,shopId,owner}:{a
   const [accountFilter,setAccountFilter]=useState('');
   const [pending,setPending]=useState<Request|null>(null);
   const [ready,setReady]=useState(false);
-  useWorkCopy('Reconciliation',!!open,{accountId,observed,reference,note});
+  const finishReconciliationDraft=useWorkCopy('Reconciliation',!!open,{accountId,observed,reference,note},d=>{
+    if(!ready||pending||loading)return false;
+    setOpen(true);
+    setAccountId(d.accountId);setObserved(d.observed);setReference(d.reference);
+    setNote(d.note);
+  },!!pending);
 
   const lock=useRef(false);
   const draftDirty=!!(accountId||observed||reference||note);
@@ -66,7 +71,7 @@ export default function FinancialReconciliationPanel({authToken,shopId,owner}:{a
         throw Error((data.error||'Unable to confirm reconciliation.')+(retrying?' Original request retained for reconciliation.':''));
       }
       if(data.id!=='reconcile-'+request.requestId||typeof data.observedAmount!=='number'||typeof data.expectedAmount!=='number'||typeof data.variance!=='number'||![data.observedAmount,data.expectedAmount,data.variance].every(Number.isFinite)||Math.round(data.observedAmount*100)!==Math.round(request.observedAmount*100)||Math.round(data.variance*100)!==Math.round(data.observedAmount*100)-Math.round(data.expectedAmount*100))throw Error('Reconciliation confirmation does not match the saved request. Retry the exact request.');
-      localStorage.removeItem(key);setPending(null);setOpen(false);setVersion(v=>v+1);
+      localStorage.removeItem(key);setPending(null);finishReconciliationDraft();setOpen(false);setVersion(v=>v+1);
       setMessage('Reconciliation saved. Recorded difference: Rs. '+money(Number(data.variance))+'. No ledger adjustment made.');
     }catch(e){setError(e instanceof Error?e.message:'Unable to confirm reconciliation. Retry the saved request.');}
     finally{lock.current=false;setBusy(false);}

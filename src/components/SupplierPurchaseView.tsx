@@ -1,5 +1,5 @@
 import {useResumeForm} from './WorkspaceResume';
-import {useWorkCopy} from './WorkRecovery';
+import {useDraftParent,useWorkCopy} from './WorkRecovery';
 import {useEntryDraft} from '../utils/useEntryDraft';
 import { WizardProgress, WizardNavigation } from './WizardNavigation';
 import {purchaseOrderDocument} from '../utils/purchaseOrderDocument';
@@ -147,7 +147,7 @@ export default function SupplierPurchaseView({
       const response=await fetch('/api/ledger/purchase-returns',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+financialAuthToken,'X-Shop-Id':financialShopId||''},body:JSON.stringify(request)});
       const result=await response.json();if(!response.ok||result.id!==request.requestId)throw Error(result.error||'Return not confirmed.');
       localStorage.removeItem(returnKey);setReturnSaved(null);setReturnOrder(null);setReturnDraft({});
-      notify.success('Purchase return recorded.');
+      finishPurchaseReturnDraft();notify.success('Purchase return recorded.');
       // A confirmed return must not be submitted again because refresh fails.
       try{await onRefreshDb();}catch{notify.warning('Return recorded. Refresh stock and supplier records before further work.');}
     }catch(error){setReturnError((error instanceof Error?error.message:'Return not confirmed.')+' Saved request retained; retry the same request or ask an administrator to reconcile it.');}
@@ -209,7 +209,7 @@ export default function SupplierPurchaseView({
     try{
       const response=await fetch('/api/ledger/supplier-refunds',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+financialAuthToken,'X-Shop-Id':financialShopId||''},body:JSON.stringify(request)});
       const result=await response.json();if(!response.ok||result.id!==request.requestId)throw Error(result.error||'Refund not confirmed.');
-      localStorage.removeItem(refundKey);setRefundSaved(null);setRefundAmount('');setRefundEvidence('');setRefundAccount('');setRefundVersion(v=>v+1);notify.success('Supplier refund recorded.');
+      localStorage.removeItem(refundKey);setRefundSaved(null);setRefundAmount('');setRefundEvidence('');setRefundAccount('');setRefundVersion(v=>v+1);finishSupplierRefundDraft();notify.success('Supplier refund recorded.');
     }catch(error){setRefundError((error instanceof Error?error.message:'Refund not confirmed.')+' Saved request retained; retry this exact request or reconcile with an administrator.');}
     finally{refundLock.current=false;setRefundBusy(false);}
   }
@@ -343,11 +343,32 @@ export default function SupplierPurchaseView({
   const [orderTo,setOrderTo]=useState('');
   const [visiblePurchaseCount, setVisiblePurchaseCount] = useState(12);
   const [visibleSupplierCount, setVisibleSupplierCount] = useState(12);
-  useWorkCopy('Supplier',isSupOpen,{supName,supCompany,supPhone,supEmail,supAddress,supTax});
-  useWorkCopy('Purchase order',isPOOpen,{poSupplierId,poItems,selectedAddProductId,variantId,sellingUnitId,addQty,addCost});
-  useWorkCopy('Supplier payment',!!paymentDraft,{paymentDraft,paymentAmount,paymentMethod,paymentDate,paymentNote,sourceId});
-  useWorkCopy('Purchase return',!!returnOrder,{returnDate,returnReason,returnEvidence,returnDraft});
-  useWorkCopy('Supplier refund',!!refundReturnId,{refundReturnId,refundAmount,refundAccount,refundDate,refundEvidence});
+  useDraftParent('Supplier contact',d=>{
+    if(!canEditSupplier||typeof d.id!=='string'||!suppliers.some(s=>s.id===d.id&&s.shopId===financialShopId))return false;
+    setActiveTab('suppliers');setSupplierContactId(d.id);return true;
+  });
+  useDraftParent('Import charge recovery',d=>{
+    if(!canPostReturn||typeof d.returnId!=='string')return false;
+    setActiveTab('purchases');setRecoveryReturnId(d.returnId);return true;
+  });
+  const finishSupplierDraft=useWorkCopy('Supplier',isSupOpen,{supName,supCompany,supPhone,supEmail,supAddress,supTax});
+  const finishPurchaseOrderDraft=useWorkCopy('Purchase order',isPOOpen,{poSupplierId,poItems,selectedAddProductId,variantId,sellingUnitId,addQty,addCost});
+  const finishSupplierPaymentDraft=useWorkCopy('Supplier payment',!!paymentDraft,{paymentDraft,paymentAmount,paymentMethod,paymentDate,paymentNote,sourceId},d=>{
+    if(!storageReady||pendingPayment||!d.paymentDraft||!suppliers.some(s=>s.id===d.paymentDraft?.supplierId))return false;
+    setPaymentDraft(d.paymentDraft);setPaymentAmount(d.paymentAmount);setPaymentMethod(d.paymentMethod);
+    setPaymentDate(d.paymentDate);setPaymentNote(d.paymentNote);setSourceId(d.sourceId);
+  },!!pendingPayment);
+  const finishPurchaseReturnDraft=useWorkCopy('Purchase return',!!returnOrder,{returnDate,returnReason,returnEvidence,returnDraft,orderId:returnOrder?.id},d=>{
+    if(!returnStorageReady||returnSaved||!canPostReturn)return false;
+    const order=purchaseOrders.find(x=>x.id===d.orderId&&x.shopId===financialShopId&&['Received','Partially Received'].includes(x.status));if(!order)return false;setReturnOrder(order);
+    setReturnDate(d.returnDate);setReturnReason(d.returnReason);setReturnEvidence(d.returnEvidence);
+    setReturnDraft(d.returnDraft);
+  },!!returnSaved);
+  const finishSupplierRefundDraft=useWorkCopy('Supplier refund',!!refundReturnId,{refundReturnId,refundAmount,refundAccount,refundDate,refundEvidence},d=>{
+    if(!refundStorageReady||refundSaved||!d.refundReturnId)return false;
+    setRefundReturnId(d.refundReturnId);setRefundAmount(d.refundAmount);setRefundAccount(d.refundAccount);
+    setRefundDate(d.refundDate);setRefundEvidence(d.refundEvidence);
+  },!!refundSaved);
 
   useEffect(()=>setVisiblePurchaseCount(12),[orderSupplier,orderStatus,orderFrom,orderTo,purchaseSearch]);
   useEffect(()=>{setOrderSupplier('');setOrderStatus('');setOrderFrom('');setOrderTo('');setPurchaseSearch('');setSearchTerm('');setVisiblePurchaseCount(12);setVisibleSupplierCount(12);},[financialShopId,financialAuthToken]);
@@ -425,7 +446,7 @@ export default function SupplierPurchaseView({
         address: supAddress,
         taxNumber: supTax,
       });
-      notify.success('Supplier registered successfully. Showing matching suppliers.');
+      finishSupplierDraft();notify.success('Supplier registered successfully. Showing matching suppliers.');
       setSearchTerm(supCompany.trim());setVisibleSupplierCount(12);
       supplierCopy.clear();setIsSupOpen(false);
       setSupName('');
@@ -506,7 +527,7 @@ export default function SupplierPurchaseView({
         items: poItems,
         orderUser: currentUser,
       });
-      notify.success('Purchase order created successfully.');
+      finishPurchaseOrderDraft();notify.success('Purchase order created successfully.');
       resetPOComposer();
     } catch (err) {
       notify.error('Failed to create purchase order: ' + err);
@@ -564,7 +585,7 @@ export default function SupplierPurchaseView({
     try{
       await onAddSupplierPayment(request);
       if(request.sourceAccountId)localStorage.removeItem(paymentStorageKey);
-      setPendingPayment(null);setPaymentDraft(null);notify.success('Supplier payment recorded.');
+      setPendingPayment(null);setPaymentDraft(null);finishSupplierPaymentDraft();notify.success('Supplier payment recorded.');
     }catch(err){setSourceError(err instanceof Error?err.message:'Unable to confirm payment.');notify.error('Payment not confirmed. Review the saved request before retrying.');}
     finally{paymentLock.current=false;setIsPaymentSubmitting(false);}
   }

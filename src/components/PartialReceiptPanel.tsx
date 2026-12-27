@@ -39,14 +39,17 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [balancesVerified,setBalancesVerified]=useState(false);
-  useWorkCopy('Stock receipt',true,{quantities,note});
+  const finishStockReceiptDraft=useWorkCopy('Stock receipt',true,{quantities,note,poId},d=>{
+    if(!storageReady||pendingReceipt||loading||!balancesVerified||poId!==d.poId)return false;
+    setQuantities(d.quantities);setNote(d.note);
+  },!!pendingReceipt);
 
   const draftDirty=!!note||Object.values(quantities).some(value=>typeof value!=='string'||(value.trim()!==''&&value!=='0'));
   useWorkspaceBlocker(()=>posting.current||saving||(!pendingReceipt&&draftDirty));
   const closeReceiving=()=>{
     if(posting.current||saving||pendingReceipt)return;
     if(draftDirty&&!window.confirm('Discard these unrecorded receiving quantities and note? Stock will not change.'))return;
-    onClose();
+finishStockReceiptDraft();    onClose();
   };
   useEffect(()=>{
     const keydown=(event:KeyboardEvent)=>{if(event.key!=='Escape'||event.defaultPrevented||event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;event.preventDefault();closeReceiving();};
@@ -120,7 +123,7 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
       });
       const data = await response.json();
       if (!response.ok) throw Error(data.error || 'Could not save goods receipt');
-      setSuccess(data.repeated ? 'Previous receipt found; stock was not added again.' : `Goods receipt recorded. Status: ${data.status}.`);
+      finishStockReceiptDraft();setSuccess(data.repeated ? 'Previous receipt found; stock was not added again.' : `Goods receipt recorded. Status: ${data.status}.`);
       localStorage.removeItem(storageKey);
       setPendingReceipt(null); setRequestKey(crypto.randomUUID()); setNote('');setQuantities({});setStorageError('');
       await refresh(); onCommitted();

@@ -13,7 +13,11 @@ export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh,recovery
  const [recordedStatus,setRecordedStatus]=useState('');
  const lock=useRef(false);
  const [reviewOpen,setReviewOpen]=useState(false);
-  useWorkCopy('Invoice refund',true,{reason});
+  const finishInvoiceRefundDraft=useWorkCopy('Invoice refund',true,{reason,id:invoice.id},d=>{
+    if(d.id!==invoice.id||outcome!=='idle'||recoveryOnly)return false;
+    setReviewOpen(true);
+    setReason(d.reason);
+  });
 
  useWorkspaceBlocker(()=>lock.current||busy||reviewOpen);
  const dialogRef=useRef<HTMLDialogElement>(null);
@@ -51,7 +55,7 @@ export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh,recovery
    if(!preserveRefundRecovery(window.localStorage,marker)){setOutcome('uncertain');setError('Unable to safely preserve the refund review. Nothing submitted from this attempt. Reconcile funds before further action.');return;}
    const response=await fetch(url+'/refund',{method:'POST',headers,body:JSON.stringify({reason:reason.trim()||'Mixed invoice refund',refundFundsConfirmed:true,refundReviewFingerprint:preview.reviewFingerprint})});
    const data=await response.json();
-   if(response.ok&&data.id===invoice.id&&data.status==='Refunded'){setOutcome('recorded');setPreview(null);setConfirmed(false);try{if(!retireRefundRecovery(window.localStorage,marker))setError('Refund recorded; saved review marker requires reconciliation.');await onRefresh();}catch{setError('Refund recorded. Refresh customer records to see updated balances.');}return;}
+   if(response.ok&&data.id===invoice.id&&data.status==='Refunded'){finishInvoiceRefundDraft();setOutcome('recorded');setPreview(null);setConfirmed(false);try{if(!retireRefundRecovery(window.localStorage,marker))setError('Refund recorded; saved review marker requires reconciliation.');await onRefresh();}catch{setError('Refund recorded. Refresh customer records to see updated balances.');}return;}
    // A rejected request is not an instruction to send money again. Require
    // a fresh check and human reconciliation even after an HTTP error.
    setOutcome('uncertain');setPreview(null);setConfirmed(false);setError(data.error||'Refund could not be confirmed. Check recorded status before another attempt.');
@@ -64,7 +68,7 @@ export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh,recovery
    const response=await fetch(url+'/refund-status',{headers,cache:'no-store'});const data=await response.json();
    if(!response.ok||data.shopId!==shopId||data.invoiceId!==invoice.id||data.invoiceNumber!==invoice.invoiceNumber||!['Completed','Refunded'].includes(data.status))throw Error('Recorded status could not be verified.');
    setRecordedStatus(data.status);
-   if(data.status==='Refunded'){const saved=refundRecoveryState(shopId,invoice.id);if(saved.marker&&window.confirm('The database records this invoice as refunded. Have you independently reconciled the actual funds and accounting entries? Acknowledging clears only this device warning and does not post or transfer money.')){if(!retireRefundRecovery(window.localStorage,saved.marker))throw Error('Saved review changed or could not be cleared.');setOutcome('recorded');}}
+   if(data.status==='Refunded'){const saved=refundRecoveryState(shopId,invoice.id);if(saved.marker&&window.confirm('The database records this invoice as refunded. Have you independently reconciled the actual funds and accounting entries? Acknowledging clears only this device warning and does not post or transfer money.')){if(!retireRefundRecovery(window.localStorage,saved.marker))throw Error('Saved review changed or could not be cleared.');finishInvoiceRefundDraft();setOutcome('recorded');}}
    await onRefresh();
   }catch(e){setError(e instanceof Error?e.message:'Unable to verify refund status.');}finally{lock.current=false;setBusy(false);}
  };

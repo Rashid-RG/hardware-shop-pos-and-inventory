@@ -21,7 +21,13 @@ export default function SupplierChequePanel({authToken,shopId,owner,purchaseOrde
  const [historical,setHistorical]=useState<HistoricalBill[]>([]);
  const historicalOptions=historical.filter(h=>h.status==='Active'&&h.outstanding>0),historicalBill=historicalOptions.find(h=>'historical:'+h.id===poId);
  const [historyId,setHistoryId]=useState(''),[history,setHistory]=useState<History|null>(null),[historyError,setHistoryError]=useState('');
-  useWorkCopy('Supplier cheque',!!mode,{poId,bankId,number,amount,issued,due,date,note});
+  const finishSupplierChequeDraft=useWorkCopy('Supplier cheque',!!mode,{poId,bankId,number,amount,issued,due,date,note,mode,selectedId:selected?.id},d=>{
+    if(!ready||pending||loading)return false;
+    const row=rows.find(x=>x.id===d.selectedId);if(d.selectedId&&!row)return false;setSelected(row||null);setMode(d.mode);
+    setPoId(d.poId);setBankId(d.bankId);setNumber(d.number);
+    setAmount(d.amount);setIssued(d.issued);setDue(d.due);
+    setDate(d.date);setNote(d.note);
+  },!!pending);
 
  useEffect(()=>{setHistoryId('');setHistory(null);setHistoryError('');},[shopId,authToken]);
  useEffect(()=>{if(!historyId)return;const c=new AbortController();setHistory(null);setHistoryError('');fetch('/api/supplier-cheques/'+encodeURIComponent(historyId)+'/history',{headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId},cache:'no-store',signal:c.signal}).then(async r=>{const d=await r.json();if(!r.ok||!Array.isArray(d.events))throw Error(d.error||'Unable to load history.');if(!c.signal.aborted)setHistory(d);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});return()=>c.abort();},[historyId,shopId,authToken]);
@@ -53,7 +59,7 @@ export default function SupplierChequePanel({authToken,shopId,owner,purchaseOrde
  const validAmount=Number.isFinite(Number(amount))&&Number(amount)>0&&Number(amount)<=999999999999.99&&Math.abs(Number(amount)*100-Math.round(Number(amount)*100))<0.001;
  const issue=mode==='Register'?(!order&&!historicalBill?'Select a purchase order or historical bill.':!banks.some(b=>b.id===bankId)?'Select an active bank account.':!number.trim()?'Enter cheque number.':!validAmount?'Enter a positive amount with up to two decimals.':!issued||issued>today||!due||due<issued?'Enter valid issue and maturity dates.':''):(!selected?'Select a cheque.':!date||date>today||date<selected.issuedDate?'Enter a valid effective date.':mode==='Cleared'&&((!selected.purchaseOrderId&&!selected.historicalBillId)||date<selected.dueDate)?'Clearance requires a linked order and a date on or after maturity.':!note.trim()?'Enter bank evidence or reason.':'');
  function open(action:string,c:Cheque|null=null){if(mode||busy||lock.current||pending||!ready||discard.request||historyId)return;initialDate.current=today;setMode(action);setSelected(c);setPoId('');setBankId('');setNumber('');setAmount('');setIssued(today);setDue(today);setDate(today);setNote('');setError('');setMessage('');}
- async function send(p:Saved){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch(p.path,{method:'POST',headers,body:JSON.stringify(p.body)});const d=await r.json();if(!r.ok)throw Error(d.error||'Unable to confirm operation.');localStorage.removeItem(storageKey);setPending(null);setMode('');setMessage(p.label+' confirmed.');setVersion(v=>v+1);if(onRefresh)try{await onRefresh();}catch{setMessage(p.label+' confirmed. Refresh financial data before further operations.');}}catch(e){setError((e instanceof Error?e.message:'Operation unconfirmed.')+' Review saved request before retrying.');}finally{lock.current=false;setBusy(false);}}
+ async function send(p:Saved){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{const r=await fetch(p.path,{method:'POST',headers,body:JSON.stringify(p.body)});const d=await r.json();if(!r.ok)throw Error(d.error||'Unable to confirm operation.');localStorage.removeItem(storageKey);finishSupplierChequeDraft();setPending(null);setMode('');setMessage(p.label+' confirmed.');setVersion(v=>v+1);if(onRefresh)try{await onRefresh();}catch{setMessage(p.label+' confirmed. Refresh financial data before further operations.');}}catch(e){setError((e instanceof Error?e.message:'Operation unconfirmed.')+' Review saved request before retrying.');}finally{lock.current=false;setBusy(false);}}
  async function reconcile(p:Saved){
   if(lock.current)return;lock.current=true;setBusy(true);setError('');setMessage('');
   try{
@@ -68,7 +74,7 @@ export default function SupplierChequePanel({authToken,shopId,owner,purchaseOrde
     (!register||(d.supplierId===b.supplierId&&(d.purchaseOrderId||null)===(b.purchaseOrderId||null)&&(d.historicalBillId||null)===(b.historicalBillId||null)&&d.bankAccountId===b.bankAccountId&&d.chequeNumber===b.chequeNumber&&Number(d.amount)===Number(b.amount)&&d.dueDate===b.dueDate))&&
     (!clear||(d.status==='Cleared'&&d.paymentId==='spay-cheque-'+expectedId));
    if(!matches)throw Error('Committed event differs from the saved request. Manager review required; do not create a replacement.');
-   localStorage.removeItem(storageKey);setPending(null);setMode('');setMessage('Saved request verified against the committed audit event. Current status: '+d.status);setVersion(v=>v+1);
+   localStorage.removeItem(storageKey);finishSupplierChequeDraft();setPending(null);setMode('');setMessage('Saved request verified against the committed audit event. Current status: '+d.status);setVersion(v=>v+1);
    if(onRefresh)try{await onRefresh();}catch{setMessage('Request verified. Refresh financial data before further operations.');}
   }catch(e){setError(e instanceof Error?e.message:'Unable to verify saved request.');}
   finally{lock.current=false;setBusy(false);}

@@ -53,7 +53,7 @@ async function fixture(){
  root.render(React.createElement(Shell));
  if(['first','slow','recovery'].includes(phase)){
   await wait('startup screen',()=>el('directory'));
-  if(phase!=='slow')await wait('unlocked',()=>document.body.textContent.includes('Recovery ready'));
+  if(phase!=='slow'&&document.body.textContent.includes('Recovery ready'))throw Error('Idle recovery status should be hidden');
   if(phase==='recovery'){
    if(el('directory').textContent!=='backup-recovery'||input())throw Error('Recovery navigation stolen');
   }else{
@@ -79,7 +79,7 @@ async function fixture(){
   }
  }else if(phase==='completed'){
   await wait('customer directory',()=>el('btn-register-customer'));await pause(60);
-  if(input()||!(await history.list()).length)throw Error('History treated as active input');
+  if(input()||(await history.list()).length)throw Error('Completed customer still in recovery');
  }else throw Error('Unknown phase');
  if(writes||saves!==(phase==='submit'?1:0))throw Error('Unexpected submission');
  document.body.dataset.result='passed';

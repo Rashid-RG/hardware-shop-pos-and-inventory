@@ -1,5 +1,5 @@
 import {useResumeForm} from './WorkspaceResume';
-import {useWorkCopy} from './WorkRecovery';
+import {useDraftParent,useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { WizardProgress, WizardNavigation } from './WizardNavigation';
 import { EditorDialogFrame } from './EditorDialogFrame';
@@ -43,7 +43,17 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
    if(saved.form.purchaseOrderId&&!purchaseOrders.some(p=>p.shopId===shopId&&p.id===saved.form.purchaseOrderId&&['Pending','Ordered'].includes(p.status)))return;
    setForm(saved.form);setShipmentStep(saved.shipmentStep);setRegisterOpen(true);
  },saving);
-  useWorkCopy('Shipment',registerOpen,{form});
+ useDraftParent('Stock receipt',d=>{
+   const row=rows.find(r=>r.purchase_order_id===d.poId);
+   if(!row||mode!=='receiving'||!['In Transit','Partially Received'].includes(row.status))return false;
+   setReceivingPo({id:row.purchase_order_id,number:row.po_number});return true;
+ });
+ useDraftParent('Landed cost',d=>{
+   const row=rows.find(r=>r.id===d.id);
+   if(!row||mode!=='shipments'||!['Super Admin','Store Manager'].includes(currentRole))return false;
+   setCostReview({id:row.id,reference:row.shipment_reference,shopId});return true;
+ });
+  const finishShipmentDraft=useWorkCopy('Shipment',registerOpen,{form});
 
  const shipmentDirty=!!(form.purchaseOrderId||form.shipmentReference||form.containerNumber||form.etaDate||form.currency!=='CNY'||form.exchangeRateLkr||form.freightLkr!=='0'||form.customsLkr!=='0'||form.clearanceLkr!=='0'||form.notes);
  useWorkspaceBlocker(()=>registrationLock.current||saving||registerOpen);
@@ -68,7 +78,7 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
    event.preventDefault();if(registrationLock.current||loading||shipmentStep!==2)return;if(registrationIssue){setError(registrationIssue);return;}registrationLock.current=true;setSaving(true);setError('');setNotice('');
    try{const response=await fetchWithAuth('/api/ars/import-shipments',{method:'POST',body:JSON.stringify({...form,shipmentReference:form.shipmentReference.trim(),containerNumber:form.containerNumber.trim()})});
      const data=await response.json();if(!response.ok)throw Error(data.error||'Could not register shipment');
-     setNotice('Shipment registered. Stock has NOT been changed.');
+     finishShipmentDraft();setNotice('Shipment registered. Stock has NOT been changed.');
      setRegisterOpen(false);
      setForm({purchaseOrderId:'',shipmentReference:'',containerNumber:'',etaDate:'',currency:'CNY',exchangeRateLkr:'',freightLkr:'0',customsLkr:'0',clearanceLkr:'0',notes:''});
      await refresh();
