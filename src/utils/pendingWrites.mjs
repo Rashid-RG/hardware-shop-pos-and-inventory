@@ -14,10 +14,14 @@ function closeSensitiveRead(path){
 // Synchronous per-window gate, including portals, delayed callbacks and
 // writes initiated before React has painted the reconnecting banner.
 const pausedWindows=new WeakSet();
+// Keep the last pause identity after readiness returns. A storage operation
+// can outlive both suspend and resume, even without a paused React render.
+const lastPause=new WeakMap();
 export function setDesktopWritesPaused(target,paused){
  if(!paused){pausedWindows.delete(target);return;}
  if(pausedWindows.has(target))return;
  pausedWindows.add(target);
+ lastPause.set(target,Symbol());
  target.dispatchEvent?.(new Event('ars-writes-paused'));
 }
 export function watchApiWrites(target) {
@@ -34,6 +38,7 @@ export function watchApiWrites(target) {
   if(url.origin!==target.location.origin||!path.startsWith('/api/')||(!write&&!closeSensitiveRead(path)))return original.call(target,input,init);
   const pausedReply=()=>Response.json({code:'DATABASE_CONNECTION_CHECKING',error:'Reconnecting. This request was not submitted. Please check your work when the system is ready.'},{status:503,headers:{'Cache-Control':'no-store'}});
   if(write&&pausedWindows.has(target))return Promise.resolve(pausedReply());
+  const pauseAtStart=lastPause.get(target);
   // A lost response must never turn a submitted form back into fresh input.
   // Recovery can register its durable bookmark invalidation synchronously.
   // No business request starts until that deletion is confirmed.
@@ -47,14 +52,19 @@ export function watchApiWrites(target) {
   // An interrupted POST can finish on the server even after fetch rejects.
   // Wake the readiness monitor immediately. Never resend the operation.
   const recheck=()=>{if(write)target.dispatchEvent?.(new Event('ars-write-interrupted'));};
-  const send=()=>original.call(target,input,init).then(response=>{
+  const send=()=>{
+   // Check immediately before transport. Never cancel or replay a request
+   // already sent: checkout must reconcile it using the original receipt.
+   if(write&&lastPause.get(target)!==pauseAtStart)return Promise.resolve(pausedReply());
+   return original.call(target,input,init).then(response=>{
     if(response.status===503)recheck();
     return response;
-  },error=>{recheck();throw error;});
+   },error=>{recheck();throw error;});
+  };
   try{
    // Preserve the immediate path for requests without a recovery barrier.
    const result=barriers.length?Promise.all(barriers).then(values=>
-    values.some(value=>value!==true)?refused():pausedWindows.has(target)?pausedReply():send(),()=>refused()):send();
+    values.some(value=>value!==true)?refused():send(),()=>refused()):send();
    return result.finally(()=>{pending--;});
   }catch(error){pending--;throw error;}
  }

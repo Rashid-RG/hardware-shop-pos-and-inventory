@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {openVault} from '../src/utils/workRecovery.mjs';
-import {watchApiWrites} from '../src/utils/pendingWrites.mjs';
+import {watchApiWrites,setDesktopWritesPaused} from '../src/utils/pendingWrites.mjs';
+import {createDesktopReadinessMonitor} from '../scripts/desktop-connection-presentation.mjs';
 import {createResumeJournal,resumeTarget,isWorkspaceRefresh,canResumeInvoice} from '../src/utils/workspaceResume.mjs';
 const disk=()=>{
  const items=new Map();
@@ -111,11 +112,70 @@ test('delayed durable invalidation fences dispatch and refuses failed or paused 
  resolve(true);assert.equal((await request).status,200);assert.equal(sent,1);
  request=target.fetch('/api/transactions',{method:'POST'});
  resolve(false);assert.equal((await request).status,503);assert.equal(sent,1);
- const {setDesktopWritesPaused}=await import('../src/utils/pendingWrites.mjs');
  request=target.fetch('/api/transactions',{method:'POST'});
  setDesktopWritesPaused(target,true);resolve(true);
  assert.equal((await request).status,503);assert.equal(sent,1);
  guard.dispose();
+});
+
+test('a completed wake check cannot release a checkout still waiting for bookmark deletion',async t=>{
+ const sent=[],states=[];
+ const target=new EventTarget();
+ target.location=new URL('http://localhost:3000/');
+ target.fetch=async(_url,init)=>{sent.push(init.body);return Response.json({ok:true});};
+ const guard=watchApiWrites(target);
+ const monitor=createDesktopReadinessMonitor({
+  read:async()=>Response.json({ok:true,status:'ready',database:'reachable',sourceOfTruth:'normalized',businessTrafficAllowed:true,operationalReady:true}),
+  onPause:()=>setDesktopWritesPaused(target,true),
+  show:status=>{states.push(status);setDesktopWritesPaused(target,status!=='ready');}
+ });
+ t.after(()=>{monitor.dispose();guard.dispose();});
+ await monitor.tick(true);
+ let release;
+ const deletion=new Promise(resolve=>{release=resolve;});
+ const journal=createResumeJournal({remove:()=>deletion},()=>assert.fail('Storage failed'));
+ target.addEventListener('ars:before-write',event=>event.detail.waitUntil(journal.invalidate()));
+ const checkout=body=>target.fetch('/api/transactions',{method:'POST',body});
+ const stale=checkout('before sleep');
+ assert.deepEqual(sent,[]);assert.equal(guard.busy(),true);
+ monitor.suspend();
+ await monitor.resume();
+ assert.deepEqual(states,['ready','checking','ready']);
+ assert.deepEqual(sent,[]);assert.equal(guard.busy(),true);
+ release();
+ const reply=await stale;
+ assert.equal(reply.status,503);
+ assert.equal((await reply.json()).code,'DATABASE_CONNECTION_CHECKING');
+ assert.deepEqual(sent,[]);assert.equal(guard.busy(),false);
+ assert.equal((await checkout('new confirmation')).status,200);
+ assert.deepEqual(sent,['new confirmation']);
+});
+
+test('a pause affects only unsent writes in that window and never replays an admitted request',async t=>{
+ const sent=[];
+ let release;
+ const held=new Promise(resolve=>{release=resolve;});
+ function createWindow(){
+  const target=new EventTarget();
+  target.location=new URL('http://localhost:3000/');
+  target.fetch=async(_url,init)=>{sent.push(init.body);await held;return Response.json({ok:true});};
+  const guard=watchApiWrites(target);
+  t.after(()=>guard.dispose());
+  return target;
+ }
+ const a=createWindow(),b=createWindow();
+ const save=(target,body)=>target.fetch('/api/customers',{method:'POST',body});
+ const admitted=save(a,'in flight');
+ for(const target of [a,b])target.addEventListener('ars:before-write',event=>event.detail.waitUntil(held));
+ const stale=save(a,'stale'),independent=save(b,'other window');
+ assert.deepEqual(sent,['in flight']);
+ setDesktopWritesPaused(a,true);setDesktopWritesPaused(a,false);
+ setDesktopWritesPaused(b,false); // Ordinary healthy polls are not a pause.
+ release(true);
+ assert.equal((await admitted).status,200);
+ assert.equal((await stale).status,503);
+ assert.equal((await independent).status,200);
+ assert.deepEqual(sent,['in flight','other window']);
 });
 
 test('journal waits for durable retirement, supersedes in-flight encryption and keeps guard busy',async()=>{
