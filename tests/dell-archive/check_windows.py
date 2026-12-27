@@ -3,19 +3,21 @@ import sys,tempfile,shutil,os,subprocess,json,zipfile
 from pathlib import Path
 from unittest.mock import patch
 import clean as c
+import check_space as disk
 from database import DB,VOLUME,PROJECT,record,save,checksum
 class Model:
     retiring=stopped=False
     inventory={'tables':2}
-    def backup(self,folder):self.stopped=True
+    def backup(self,folder,room):self.stopped=True;room(1);room()
     def resume_original(self):self.stopped=False
     def validate(self):assert self.stopped and not self.retiring
-    def retire(self,answer):assert answer==c.YES;self.retiring=True
+    def retire(self,answer,room):assert answer==c.YES;room();self.retiring=True
 def reject(fn):
     try:fn()
     except (ValueError,FileNotFoundError):return
     raise AssertionError('Expected rejection')
 def native(tmp):
+    disk.windows(tmp)
     system=Path(os.environ['SystemRoot'])/'System32'
     ps=c.plain(system/'WindowsPowerShell'/'v1.0'/'powershell.exe',shared=True)
     with c.exclusive():
@@ -26,6 +28,7 @@ def native(tmp):
     print('PASS - Windows shared PowerShell, user folders, launcher mutexes, process checks and private directory.')
     media=Path(sys.argv[1]).resolve()
     c.check_media(media)
+    disk.media(media)
     p=tmp/'Clean-1.1.8.pyz'
     with zipfile.ZipFile(p,'w') as z:z.write(media,c.EXE)
     exe=c.media(folder,p)
@@ -101,7 +104,7 @@ def fixture(tmp):
     record(journal/('a'*32+'-completed.json'),{})
     assert review()==old
     print('PASS - Changed identity, settings, shortcut, binding and incomplete maintenance/Setup rejected.')
-    for scenario in ['cancel','bad answer','change','collision','tamper','success']:
+    for scenario in ['cancel','bad answer','change','collision','tamper','low-space','last-check','success']:
         p=Model()
         folder=tmp/scenario
         folder.mkdir()
@@ -112,8 +115,8 @@ def fixture(tmp):
         if scenario=='collision':(folder/'old-registration').mkdir()
         final_review=review if scenario!='change' else lambda:{}
         with patch.object(c,'MEDIA',checksum(exe) if scenario!='tamper' else c.MEDIA),patch.object(shutil,'disk_usage',lambda f:type('Disk',(),dict(free=20*1024**3))()):
-            call=lambda:c.transition(p,old,folder,exe,final_review,lambda _:answer)
-            if scenario in ('change','collision','tamper'):reject(call)
+            call=lambda:c.transition(p,old,folder,exe,final_review,lambda _:answer,disk.Room(scenario))
+            if scenario in ('change','collision','tamper','low-space','last-check'):reject(call)
             elif scenario=='success':assert call()
             else:assert not call()
         if scenario=='success':
@@ -121,6 +124,7 @@ def fixture(tmp):
             assert (folder/'old-registration'/'runtime'/'.ars-writer-loss.json').is_file()
         else:assert not p.stopped and not p.retiring and review()==old
         print('PASS - '+scenario)
+disk.checks()
 with tempfile.TemporaryDirectory() as path:
     tmp=Path(path).resolve()
     if os.name=='nt':native(tmp)

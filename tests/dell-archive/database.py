@@ -147,17 +147,30 @@ COMMIT;
         must(self.one('container','inspect',cid)['State']['ExitCode']==0,'Restore test did not close cleanly.')
         self.run('rm',cid)
         save(folder/'archive-volume.txt',(self.clone+'\n').encode())
-    def backup(self,folder):
+    def estimate(self):
+        self.stage='Estimate the space needed for the original archive'
+        info=self.run('exec',self.cid,'sh','-ec','cd "$PGDATA"; du -sk .; find . | wc -l').splitlines()
+        # Before stopping PostgreSQL the size can change. Measure the exact
+        # stopped tar stream below before writing any database backup.
+        must(len(info)==2 and info[0].split()[0].isdigit() and info[1].strip().isdigit(),'Could not measure the test database.')
+        return int(info[0].split()[0])*1024+int(info[1])*512+1024
+    def backup(self,folder,room):
         self.stage='Clean shutdown of the verified Dell test database'
         self.inspect(True)
         must(self.sql(self.cid)==self.inventory,'Database changed before shutdown.')
         self.stop(self.cid)
         self.stopped=True
         self.inspect(False)
+        self.stage='Measure the stopped database before writing the backup'
+        n=int(self.mounted(VOLUME,'sh','-ec','set -o pipefail; cd /var/lib/postgresql/data; tar -cf - . | wc -c'))
+        must(n>0,'Empty database backup stream.')
+        room(n)
         self.stage='Write the cold PostgreSQL archive'
         archive=folder/'cluster.tar'
         self.archive=archive
         self.copied=self.tar(archive)
+        must(archive.stat().st_size==n,'The source changed during the backup.')
+        room()
         self.verify_copy(archive,folder)
         self.stage='Verify the source is unchanged'
         self.validate()
@@ -169,10 +182,11 @@ COMMIT;
         must(not self.run('ps','-a','--filter','volume='+self.clone,'--format','{{.ID}}'),'The archive is in use.')
         must(self.mounted(VOLUME,'sh','-ec','set -o pipefail; cd /var/lib/postgresql/data; tar -cf - . | sha256sum').split()[0]==self.copied,'Database changed after the backup.')
         self.inspect(False)
-    def retire(self,confirmation):
+    def retire(self,confirmation,room):
         must(confirmation=="CLEAN DELL TEST","Explicit test reset confirmation required.")
         self.stage='Retire the exact stopped Dell TEST container and volume'
         self.validate()
+        room()
         self.retiring=True
         self.run('rm',self.cid)
         self.local()

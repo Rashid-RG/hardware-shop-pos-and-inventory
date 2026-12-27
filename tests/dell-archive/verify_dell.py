@@ -27,12 +27,28 @@ for cancel in (True,False):
   count=p.begin(binding)
   assert count==2
   with tempfile.TemporaryDirectory() as tmp:
-   p.backup(Path(tmp))
-   print('Archived and restored both tables in a network-isolated volume.',flush=True)
-   reject(lambda:p.retire('NO'))
+   assert p.estimate()>0
    if cancel:
+    def no_space(n):raise ValueError('Simulated space exhaustion before archive')
+    reject(lambda:p.backup(Path(tmp),no_space))
+    assert p.stopped and not p.retiring and not list(Path(tmp).iterdir())
+    p.resume_original()
+    for _ in range(20):
+     if subprocess.call(['docker','exec',NAME,'pg_isready','-U','ars','-d',DB])==0:break
+     time.sleep(1)
+    assert sql('select amount from invoices')=='9400'
+    print('PASS - Full disk before backup left no archive and preserved the original invoice.')
+    p=db();p.begin(binding)
+   def room(n=0):assert n>=0
+   p.backup(Path(tmp),room)
+   print('Archived and restored both tables in a network-isolated volume.',flush=True)
+   reject(lambda:p.retire('NO',room))
+   if cancel:
+    reject(lambda:p.retire('CLEAN DELL TEST',lambda:no_space(0)))
+    assert not p.retiring
+    print('PASS - Free space loss during final check blocked retirement.')
     with p.archive.open('ab') as f:f.write(b'changed')
-    reject(lambda:p.retire('CLEAN DELL TEST'))
+    reject(lambda:p.retire('CLEAN DELL TEST',room))
     p.resume_original()
     for _ in range(20):
      if subprocess.call(['docker','exec',NAME,'pg_isready','-U','ars','-d',DB])==0:break
@@ -40,7 +56,7 @@ for cancel in (True,False):
     assert sql('select amount from invoices')=='9400'
     print('Incorrect identity, cancellation and corrupt archive preserved the source.')
    else:
-    p.retire('CLEAN DELL TEST')
+    p.retire('CLEAN DELL TEST',room)
     assert checksum(p.archive)==p.copied and p.clone in run('docker','volume','ls','-q')
     launch()
     assert sid!=sql('select system_identifier from pg_control_system()')

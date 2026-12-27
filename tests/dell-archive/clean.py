@@ -1,6 +1,7 @@
 """One-off Dell TEST 1.1.4 incident archive and fresh 1.1.8 Setup."""
 import contextlib,ctypes,hashlib,json,os,re,shutil,stat,subprocess,sys,uuid,zipfile
 from pathlib import Path
+import space,source
 from database import must,save,record,checksum,Pilot,DB,PROJECT,VOLUME
 COMMIT='449e52eb640a431b81b3cd080966cfd0145bb1f5'
 PUBLISHER='5585a52128cf936b283116885a9c6f47555827ea1f092e9e82651ef77a0a9fb6'
@@ -197,11 +198,12 @@ def verify_moved(old,pairs):
         a,b=next((x,y) for x,y in pairs if p==x or x in p.parents)
         target=b if a==p else b/p.relative_to(a)
         must(checksum(plain(target,cloud=a==old['links'][0]))==h,'Archived registration or recovery evidence changed.')
-def transition(pilot,old,folder,exe,review,reply):
+def transition(pilot,old,folder,exe,review,reply,plan_space):
     moved=[]
     try:
         step('Stop only the verified Dell TEST database, then restore and compare a private backup')
-        pilot.backup(folder)
+        pilot.backup(folder,plan_space.check)
+        plan_space.check()
         pairs=plan(old,folder)
         for n,src in enumerate(old['links']):
             save(folder/('shortcut-'+str(n)+'.bin'),raw(src,65536,cloud=n==0))
@@ -212,6 +214,7 @@ def transition(pilot,old,folder,exe,review,reply):
         print('It will REMOVE the old Dell TEST PostgreSQL container and its original data volume.')
         print('Two backup copies remain. Fresh Setup starts empty. Old invoices, accounts and settings will not appear.')
         print('If this is a business PC, press Enter to cancel. Keep this window open until finished.')
+        plan_space.instructions()
         step('Local reset decision')
         answer=reply('Type CLEAN DELL TEST to proceed, or press Enter to cancel > ')
         if answer!=YES:
@@ -220,14 +223,14 @@ def transition(pilot,old,folder,exe,review,reply):
         step('Recheck the Dell installation, database and Setup before archiving')
         must(review()==old,'Installation or incident changed. No reset.')
         check_media(exe)
-        must(shutil.disk_usage(folder).free>=12*1024**3,'At least 12 GB of free space is needed after the backup.')
+        plan_space.check()
         pilot.validate()
         step('Archive only the verified original paths')
         relocate(pairs,moved)
         verify_moved(old,pairs)
         record(folder/'files-archived.json',{'archived':True})
         step('Final database check and retirement of the old Dell TEST volume')
-        pilot.retire(answer)
+        pilot.retire(answer,plan_space.check)
         record(folder/'reset-completed.json',{'reset':True,'setupStarted':False})
         return True
     finally:
@@ -239,20 +242,26 @@ def transition(pilot,old,folder,exe,review,reply):
                     pilot.resume_original()
                     print('Original database restart requested. The recovery record is retained.')
 def main():
-    print('ARS 1.1.8 | Dell TEST | Back up and start fresh | CI 3700')
+    print('ARS 1.1.8 | Dell TEST | Drive check and optional clean install R2 | CI 3700')
     print('Only for the disposable Dell TEST installation. Never use on a business PC.')
-    must(sys.platform=='win32' and sys.version_info>=(3,11) and len(sys.argv)==1 and sys.stdin.isatty(),'Use Start-Clean.cmd in an interactive Windows session.')
+    must(sys.platform=='win32' and sys.version_info>=(3,11) and len(sys.argv)==1 and sys.stdin.isatty(),'Use Check-Space.cmd in an interactive Windows session.')
     profile=plain(Path(os.environ['USERPROFILE']),True)
     local=plain(Path(os.environ['LOCALAPPDATA']),True)
     must(profile.name.upper()=='DELL' and local==profile/'AppData'/'Local','Only the Dell TEST Windows profile is allowed.')
     must(not any(os.environ.get(k) for k in ('ARS_RUNTIME_ROOT','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_CONFIG','COMPOSE_FILE','COMPOSE_PROJECT_NAME','ARS_WINDOWS_POSTGRES_IMAGE','NODE_OPTIONS','NODE_PATH')),'Use a normal Dell desktop session without runtime or Docker overrides.')
     system=Path(os.environ['SystemRoot'])/'System32'
+    step('Check free space before touching the ERP or Docker')
+    drive=space.SpacePlan(system,local,plain)
+    if not drive.initial():
+        print('SPACE - No installation fits yet, even before including the database backup.')
+        print('Nothing changed. Move personal files if needed. Keep ERP, Docker and all backups intact.')
+        return
+    print('Checking the local installation and database size. No reset or backup requested yet.')
     ps=plain(system/'WindowsPowerShell'/'v1.0'/'powershell.exe',shared=True)
     programs=Path(os.environ.get('ProgramW6432',os.environ['ProgramFiles']))
     node=plain(programs/'nodejs'/'node.exe',shared=True)
     docker=plain(programs/'Docker'/'Docker'/'resources'/'bin'/'docker.exe',shared=True)
     must(shutil.which('npm.cmd') and Path(shutil.which('docker.exe') or '')==docker and Path(shutil.which('node.exe') or '')==node,'Open from the normal Windows desktop with Docker Desktop, Node and npm available.')
-    must(local.drive==system.drive and shutil.disk_usage(local).free>=12*1024**3,'At least 12 GB of free space is needed on the Windows drive.')
     pilot=None
     def review():return snapshot(local,lambda *args:observed(ps,*args))
     try:
@@ -261,23 +270,41 @@ def main():
             old=review()
             step('Confirm the existing signed update and publisher with the public key')
             verify_update(local,old['state'],node)
-            step('Validate the separate CI 3700 Windows TEST Setup')
-            folder=old['state'].parent/('Dell-Test-Archive-'+uuid.uuid4().hex[:16])
-            protect(folder,old['sid'],system)
-            print('Private folder on this Dell only. Keep it private.\n'+str(folder))
-            exe=media(folder,sys.argv[0])
-            print('PASS - Signed update and checksum-pinned TEST Setup verified.')
-            step('Check Docker and confirm the original PostgreSQL database is idle')
+            step('Check local PostgreSQL identity and estimate archive size')
             b=old['binding']
             pilot=Pilot(docker,b['context'],b['endpoint'])
             pilot.begin(b)
+            estimate=pilot.estimate()
+            if not drive.choose(estimate,input):
+                print('No backup or reset requested. Keep all files and Docker volumes.')
+                return
+            print('Optional backup. This temporarily stops the old Dell database and creates two private local copies.')
+            print('A separate confirmation is required to remove the old TEST database.')
+            if input('Type BACKUP to continue or press Enter to finish the check without changes > ')!='BACKUP':
+                print('Check complete. No backup or reset requested.')
+                return
+            step('Verify the locally downloaded CI 3700 Setup')
+            bundle=source.find(profile)
+            if not bundle:
+                print('Cancelled. No archive or reset requested.')
+                return
+            drive.check(space.EXESIZE+estimate)
+            folder=old['state'].parent/('Dell-Test-Archive-'+uuid.uuid4().hex[:16])
+            protect(folder,old['sid'],system)
+            print('Keep this private folder on the Dell. Do not share it.')
+            print(str(folder))
+            with bundle:exe=media(folder,bundle)
+            print('PASS - Signed update and original CI Setup verified.')
+            drive.check(estimate)
+            must(review()==old,'The registered ERP changed during the check.')
             print('Keep Docker Desktop running. Do not reopen ARS until Setup finishes.')
-            if not transition(pilot,old,folder,exe,review,input):return
+            if not transition(pilot,old,folder,exe,review,input,drive):return
         step('Open fresh 1.1.8 Windows TEST Setup')
         check_media(exe)
         subprocess.Popen([str(exe)],cwd=folder,close_fds=True)
         print('SETUP OPEN REQUESTED - finish the 1.1.8 wizard. Installation is not confirmed yet.')
-        print('Use the default install location. Keep the private folder above.')
+        drive.instructions()
+        print('Keep the private folder above.')
     except BaseException:
         if pilot:
             print('Database stage - '+pilot.stage)
