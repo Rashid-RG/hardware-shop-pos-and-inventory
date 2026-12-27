@@ -114,6 +114,9 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - name: Check TEST invoice queuing and checkout rollback on Windows
+        if: github.ref == 'refs/heads/codex/ars-119-draft-recovery-test'
+        run: node --test tests/checkout-test-invoice-fence.test.mjs
       - name: Parse all Windows PowerShell scripts before dependency installation
         shell: powershell
         run: |
