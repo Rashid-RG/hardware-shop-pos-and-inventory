@@ -1,6 +1,20 @@
 # ARS account broker (internal development)
 
-This separate Cloudflare Worker authenticates Google identities, not POS sessions. It never receives a database dump, backup encryption password, Drive refresh token, invoice, or local administrator password. Existing offline login is unchanged.
+This separate Cloudflare Worker authenticates Google identities. Existing offline POS login is unchanged.
+
+## Registered Google account and phone recovery (TEST only)
+
+The default manual path keeps the recovery code offline. The optional phone path changes the trust model. With explicit consent the service can open a separate copy of the original backup keys. A compromised Worker or access to both D1 and its wrapping secret could expose the keys and phone seed. Never use real business keys in this trial. Never log request or response bodies. Preserve the original offline kit.
+
+Use a separate TEST database with migrations 0001 through 0004, existing edge limits, and a dedicated, independently protected 32-byte random Worker secret named `REGISTERED_RECOVERY_KEY` encoded as unpadded base64url. The TEST broker requires `REGISTERED_RECOVERY_TEST=true`. The installed TEST desktop requires the existing opted-in local account broker and `ARS_REGISTERED_RECOVERY_TEST=true`. These settings are off by default. CI creates disposable equivalents in memory.
+
+1. With an approved device and verified writable backup, open **Business account & device authorization**. Choose the original device, consent, add the private setup key to a separate time-based authenticator and confirm with the current six digits and local administrator password. Keep the phone entry. Registration is immutable for that owner revision. Two different businesses must use distinct registered owners.
+2. On a fresh local installation verify the same business email and sign in as its administrator. Leave the invitation blank, connect the registered Google account and check sign-in status. Under **Recover my existing business** enter the new local administrator password and a fresh phone code. Authorize the original Drive account with the same Google desktop app registration. A sign-in expires after ten minutes. The broker allows five attempts per owner per 15-minute window across sign-ins. Each successful claim consumes the sign-in and phone step.
+3. Review dated copies in **Recovery test** and verify a selected archive in isolation. Discovery cannot activate a live database, enable uploads, send mail or approve a device. The application enforces read-only recovery locally even though Google's file-scoped permission permits writes.
+
+The original PC may expire or be revoked after enrollment. Disabling the account or changing its revision blocks subsequent claims. Keep offline keys available if the phone, registered account access, or service secret is lost. A service outage or a lost confirmation may require manual review. Successful claims leave a database receipt. External alerts, secret rotation, enrollment replacement, live Windows acceptance and business activation remain outside this trial.
+
+The sections below describe the existing manual recovery path.
 
 ## Current scope
 

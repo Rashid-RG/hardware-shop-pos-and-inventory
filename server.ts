@@ -5471,6 +5471,7 @@ async function verifiedCloudOwner(req:express.Request){
 const recoveryProfile=desktopRecoveryProfile(buildPackage,process.env);
 const accountBrokerOrigin=recoveryProfile?.origin||'';
 const accountBrokerEnabled=()=>process.platform==='win32'&&recoveryProfile?.allowed()===true;
+const registeredRecoveryTest=()=>testServiceBuild&&accountBrokerEnabled()&&process.env.ARS_REGISTERED_RECOVERY_TEST==='true';
 const accountBrokerLimiter=rateLimit({windowMs:15*60*1000,max:60,standardHeaders:true,legacyHeaders:false});
 let accountOperation=false;
 const accountPending=new Map<string,{email:string;revision:string;authRevision:string;expiresAt:number}>();
@@ -5489,14 +5490,14 @@ app.get('/api/admin/cloud-account',requireRole(['Super Admin']),requireBusinessE
   const current=await verifiedCloudOwner(req);
   if(!accountBrokerEnabled()||!backupChangeObservationAllowed()||!current||current.email!==owner.email||current.revision!==owner.revision)
    return res.json({available:false,reason:'verify-owner'});
-  return res.json({available:true,readOnlyDrive,email:owner.email,devices:records.filter(d=>d.origin===accountBrokerOrigin&&d.email===owner.email.toLowerCase()&&d.expiresAt>now).map(d=>({deviceId:d.id,expiresAt:d.expiresAt})),pending:[...accountPending].filter(([,p])=>p.email===owner.email&&p.revision===owner.revision&&p.authRevision===getAuthRevision(ownerEmailAccount(req)!)&&p.expiresAt>now).map(([requestId,p])=>({requestId,expiresAt:p.expiresAt}))});
+  return res.json({available:true,registeredRecoveryTest:registeredRecoveryTest(),readOnlyDrive,email:owner.email,devices:records.filter(d=>d.origin===accountBrokerOrigin&&d.email===owner.email.toLowerCase()&&d.expiresAt>now).map(d=>({deviceId:d.id,expiresAt:d.expiresAt})),pending:[...accountPending].filter(([,p])=>p.email===owner.email&&p.revision===owner.revision&&p.authRevision===getAuthRevision(ownerEmailAccount(req)!)&&p.expiresAt>now).map(([requestId,p])=>({requestId,expiresAt:p.expiresAt}))});
  }catch{return res.status(503).json({error:'Protected account storage unavailable.'});}
 });
 app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),requireBusinessEmailOwner,accountBrokerLimiter,async(req,res)=>{
  res.setHeader('Cache-Control','no-store');
  if(!accountBrokerEnabled()||!backupChangeObservationAllowed()||!cloudWizardAvailable(req))return res.status(403).json({error:'Account connection is unavailable on this computer.'});
  const action=req.params.action;
- if(!['start','status','approve','inspect','issue','devices','revoke','publish-recovery','retry-recovery','connect-recovery','prepare-discovered-recovery'].includes(action))return res.status(404).json({error:'Unsupported account action.'});
+ if(!['start','status','approve','inspect','issue','devices','revoke','register-phone','recover-registered','publish-recovery','retry-recovery','connect-recovery','prepare-discovered-recovery'].includes(action))return res.status(404).json({error:'Unsupported account action.'});
  if(accountOperation)return res.status(409).json({error:'Another account operation is running.'});
  accountOperation=true;
  let ownsBackupOperation=false;
@@ -5522,7 +5523,44 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
   const now=Math.floor(Date.now()/1000);
   for(const [id,p] of accountPending)if(p.expiresAt<=now)accountPending.delete(id);
   let result:unknown;
-  if(action==='start'){
+  if(action==='register-phone'||action==='recover-registered'){
+   const allowed=()=>registeredRecoveryTest()&&localCloudRecoveryAllowed(req)&&cloudWizardAvailable(req)&&backupChangeObservationAllowed()&&!recoveryColdStart;
+   const otp=req.body?.otp;
+   if(!allowed()||manualBackupRunning||manualBackupMode()!=='windows-installed'||typeof otp!=='string'||!/^\d{6}$/.test(otp))throw Error();
+   writerActivityEpoch++;manualBackupRunning=true;ownsBackupOperation=true;
+   accountRecoveryCandidate=null;
+   if(action==='register-phone'){
+    const deviceId=req.body?.deviceId,seed=req.body?.seed;
+    if(req.body?.managedCopyConsent!==true||!accountIdValid(deviceId)||typeof seed!=='string'||!/^[A-Z2-7]{32}$/.test(seed)||await recoveryOnlyConnection())throw Error();
+    const args={deviceId,expectedEmail:owner.email};
+    const assertCurrent=async()=>{
+     if(!allowed()||!await stillCurrent())return false;
+     await broker.inspectDevice(args);
+     return allowed()&&await stillCurrent();
+    };
+    result=await withVerifiedManagedRecoveryKeys({project:process.cwd(),backupRoot,expectedOwnerEmail:owner.email,assertCurrent,
+     work:(keys:{password:string;salt:string;driveAccountId:string})=>broker.enrollRegistered({...args,...keys,seed,otp})});
+   }else{
+    const requestId=req.body?.requestId,p=accountPending.get(requestId);
+    if(!accountIdValid(requestId)||!p||p.email!==owner.email||p.revision!==owner.revision||p.authRevision!==authRevision||await readInstalledCloudSchedule())throw Error();
+    const rescan=await recoveryOnlyConnection();
+    if(!rescan&&!(await freshDriveSetupStatus(process.cwd(),backupRoot)).available)throw Error();
+    const database=JSON.stringify(await activeBackupIdentity());
+    const {keys,check}=await broker.recoverRegistered({requestId,expectedEmail:owner.email,otp});
+    accountPending.delete(requestId);
+    const current=async()=>allowed()&&await stillCurrent()&&await check()&&!await readInstalledCloudSchedule()&&
+     JSON.stringify(await activeBackupIdentity())===database&&allowed();
+    if(!await current()||await recoveryOnlyConnection()!==rescan)throw Error();
+    if(!rescan)await configureFreshDrive({project:process.cwd(),backupRoot,password:keys.password,salt:keys.salt,
+     recoveryOnly:true,expectedOwnerEmail:owner.email,verifyOwnerStillCurrent:stillCurrent,stillAllowed:allowed,
+     expectedRecoveryAccountId:keys.driveAccountId,verifyRecoveryStillCurrent:current});
+    const proof=await verifyRecoveryDrive(process.cwd(),keys);
+    const assertCurrent=async()=>await current()&&await recoveryOnlyConnection();
+    const discovery=await discoverAccountRecoveryBackups({listSets:()=>listEncryptedRecoverySets(process.cwd(),backupRoot),assertCurrent});
+    if(discovery.state==='authorization-changed'||await verifyRecoveryDrive(process.cwd())!==proof||!await assertCurrent())throw Error();
+    result={connected:true,recoveryOnly:true,discovery,operationalRecoveryAuthorized:false};
+   }
+  }else if(action==='start'){
    if(accountPending.size>=8)return res.status(409).json({error:'Too many pending sign-in requests.'});
    const code=req.body?.enrollmentCode;
    if(code!==undefined&&typeof code!=='string')return res.status(400).json({error:'Invalid enrollment code.'});
@@ -5628,6 +5666,8 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
   if(!await stillCurrent())throw Error('Owner changed.');
   return res.json(result);
  }catch{
+  if(action==='recover-registered')return res.status(409).json({error:'Recovery unconfirmed. Check the registered account, phone time and Drive status. Start a fresh sign-in and use a new code. After five attempts wait 15 minutes.'});
+  if(action==='register-phone')return res.status(409).json({error:'Setup unconfirmed. Check the original verified backup, authorized device and phone time. Keep the authenticator entry. Existing registrations cannot be replaced.'});
   if(action==='connect-recovery')return res.status(409).json({error:'Could not verify the device, recovery code or original Drive. Refresh account status before retrying. Keep the existing files and settings.'});
   return res.status(409).json({error:'Account operation could not be confirmed. Check the connection and registered account, then retry.'});}
  finally{if(ownsBackupOperation)manualBackupRunning=false;accountOperation=false;}

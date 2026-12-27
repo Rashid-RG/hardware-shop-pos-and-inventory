@@ -145,6 +145,31 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
    if(c.envelopeExists)throw Error('Existing recovery record must be preserved.');
    return sealRecoveryKeys({ownerId:c.ownerId,recoveryCode,password,salt,driveAccountId});
   },
+  async enrollRegistered({deviceId,expectedEmail,seed,otp,password,salt,driveAccountId}){
+   const {auth,c}=await boundDevice(deviceId,expectedEmail);
+   // A separate service-managed copy. Never send the user's offline recovery code.
+   const recoveryCode=randomSecret();
+   const envelope=await sealRecoveryKeys({ownerId:c.ownerId,recoveryCode,password,salt,driveAccountId});
+   const r=await post('/v1/registered/enroll',{...auth,email:c.email,seed,otp,recoveryCode,envelope});
+   if(r.enrolled!==true||r.deviceAuthorized!==false||r.ownerId!==c.ownerId||r.email!==c.email)throw Error('Enrollment unconfirmed.');
+   await confirmOwner();
+   return {enrolled:true,operationalRecoveryAuthorized:false};
+  },
+  async recoverRegistered({requestId,expectedEmail,otp}){
+   const p=await read('pending',requestId);
+   const auth={requestId,deviceVerifier:p.deviceVerifier,email:normalizedEmail(expectedEmail)};
+   const r=await post('/v1/registered/recover',{...auth,otp});
+   if(!ownerOk(r.ownerId)||r.email!==auth.email||r.deviceAuthorized!==false)throw Error('Registered account differs.');
+   const keys=await openRecoveryKeys(r.envelope,{ownerId:r.ownerId,recoveryCode:r.recoveryCode});
+   const check=async()=>{
+    if(p.expiresAt<=now())return false;
+    const current=await post('/v1/registered/check',auth);
+    await confirmOwner();
+    return current.current===true&&current.ownerId===r.ownerId&&current.email===auth.email&&current.deviceAuthorized===false&&p.expiresAt>now();
+   };
+   if(!await check())throw Error('Recovery request changed.');
+   return {keys,check};
+  },
   async recoverKeys({deviceId,expectedEmail,recoveryCode}){
    const {auth,c}=await boundDevice(deviceId,expectedEmail);
    const r=await post('/v1/recovery/read',auth),e=validateRecoveryEnvelope(r.envelope);

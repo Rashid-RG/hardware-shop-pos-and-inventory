@@ -1,3 +1,4 @@
+import {registeredRecovery} from './registered-recovery.mjs';
 import {randomSecret,secretValid,sha256,verifyGoogleIdentity,googlePublicKeys} from './google-identity.mjs';
 import {validateRecoveryEnvelope} from './recovery-envelope.mjs';
 const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
@@ -31,6 +32,10 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
  try{
   const c=config(env),url=new URL(req.url);
   if(url.origin!==c.origin)return json({error:'Unavailable'},404);
+  if(req.method==='POST'&&['/v1/registered/enroll','/v1/registered/recover','/v1/registered/check'].includes(url.pathname)){
+   try{return json(await registeredRecovery(url.pathname.split('/').pop(),await body(req),{env,one,now,idOk}));}
+   catch{return json({error:'Registered recovery unavailable'},403);}
+  }
   if(req.method==='POST'&&url.pathname==='/v1/device/start'){
    const b=await body(req);if(!Object.keys(b).every(k=>['deviceChallenge','enrollmentCode'].includes(k))||!secretValid(b.deviceChallenge)||(b.enrollmentCode!==undefined&&!secretValid(b.enrollmentCode)))return json({error:'Invalid request'},400);
    const enrollmentHash=b.enrollmentCode===undefined?null:await sha256(b.enrollmentCode);
@@ -190,6 +195,7 @@ export async function handleEdgeRequest(req,env,admit=null){
   const routes=new Map([
    ['POST /v1/device/start','sensitive'],['GET /v1/google/authorize','sensitive'],['GET /v1/google/callback','sensitive'],
    ['POST /v1/device/issue-approval','sensitive'],['POST /v1/device/approve','sensitive'],['POST /v1/device/revoke','sensitive'],['POST /v1/device/list','sensitive'],
+   ['POST /v1/registered/enroll','sensitive'],['POST /v1/registered/recover','sensitive'],['POST /v1/registered/check','sensitive'],
    ['POST /v1/recovery/publish','sensitive'],['POST /v1/recovery/context','sensitive'],['POST /v1/recovery/read','sensitive'],['POST /v1/device/check','poll'],['POST /v1/device/status','poll']
   ]);
   const group=routes.get(req.method+' '+url.pathname);

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {randomUUID,randomBytes} from 'node:crypto';
+import {registeredDrill} from './registered-recovery-fixture.mjs';
 import {encryptedReplacement} from './encrypted-replacement-fixture.mjs';
 import {generateRecoveryCode,openRecoveryKeys,sealRecoveryKeys} from '../cloud/account-broker/recovery-envelope.mjs';
 import {checkSavedRecoveryKit} from '../scripts/drive-setup.mjs';
@@ -46,7 +47,9 @@ const original={password:randomBytes(32).toString('hex'),salt:randomBytes(32).to
 const envelope=await sealRecoveryKeys({ownerId,recoveryCode,...original});
 const loadRecord=()=>openRecoveryKeys(envelope,{ownerId,recoveryCode});
 await checkSavedRecoveryKit({mode:'code',loadRecord,verifyOriginal:check=>check(original)});
-const recovered=await encryptedReplacement(snapshot.dump,original,loadRecord);
+const manual=await encryptedReplacement(snapshot.dump,original,loadRecord);
+const recovered=await registeredDrill(snapshot.dump,original);
+assert.ok(manual.equals(recovered),'Registered and manual replacement gave different archives');
 await temporaryPC(async(run,sql)=>{
  assert.equal(sql("SELECT count(*) FROM pg_tables WHERE schemaname='public';"),'0');
  // Restore only bytes returned by the replacement profile.

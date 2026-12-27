@@ -1,9 +1,10 @@
 import React,{useLayoutEffect,useRef,useState} from 'react';
 import {ShieldCheck,ExternalLink,RefreshCw} from 'lucide-react';
+import {RegisteredRecovery} from './RegisteredRecovery';
 import {RecoveryKitCheck} from './RecoveryKitCheck';
 import {verifiedRecoveryReview} from '../utils/replacementRecovery.mjs';
 type Device={deviceId:string;expiresAt:number};
-type Status={available:boolean;readOnlyDrive?:boolean;reason?:string;email?:string;devices?:Device[];pending?:{requestId:string;expiresAt:number}[]};
+type Status={available:boolean;registeredRecoveryTest?:boolean;readOnlyDrive?:boolean;reason?:string;email?:string;devices?:Device[];pending?:{requestId:string;expiresAt:number}[]};
 type AccountProps={
  authToken:string;
  onRecoveryConnected?:()=>void;
@@ -31,7 +32,7 @@ export function CloudAccountPanel({authToken,onRecoveryConnected,onPrepare}:Acco
   const r=await fetch('/api/admin/cloud-account'+(action?'/'+action:''),{method:body?'POST':'GET',headers:{Authorization:'Bearer '+authToken,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',signal:c.signal});
   const data=await r.json();c.signal.throwIfAborted();if(!r.ok)throw Error(typeof data.error==='string'?data.error:'Account connection unavailable.');return data;
  }
- async function run(action:string){
+ async function run(action:string,otp?:string,seed?:string){
   if(running.current)return;running.current=true;setBusy(true);setMessage('');setIssued('');setOthers([]);
   try{
    if(action==='load'){
@@ -39,11 +40,29 @@ export function CloudAccountPanel({authToken,onRecoveryConnected,onPrepare}:Acco
     const data:Status=await call();setState(data);
     setDevice(data.devices?.some(d=>d.deviceId===device)?device:data.devices?.[0]?.deviceId||'');
    }
+   else if(action==='register-phone'||action==='recover-registered'){
+    if(!state?.registeredRecoveryTest||!password||!otp)throw Error('Check the registered recovery details.');
+    setCandidate(null);setTrusted(false);setRecoveryMode(null);
+    if(action==='register-phone'){
+     const data=await call(action,{deviceId:device,seed,otp,currentPassword:password,managedCopyConsent:true});
+     if(data.enrolled!==true||data.operationalRecoveryAuthorized!==false)throw Error('Phone setup unconfirmed.');
+     setMessage('Phone recovery registered. Keep your authenticator entry and offline keys.');
+    }else{
+     const data=await call(action,{requestId:pending,otp,currentPassword:password});
+     if(data.connected!==true||data.recoveryOnly!==true||data.operationalRecoveryAuthorized!==false)throw Error('Read-only connection unconfirmed.');
+     setPhase('');setPending('');setUrl('');
+     setState({...state,pending:state.pending?.filter(p=>p.requestId!==pending),readOnlyDrive:true});
+     const found=data.discovery?.state==='candidate-found'?data.discovery.candidate:null;
+     const date=found?.capturedAt&&Number.isFinite(Date.parse(found.capturedAt))?new Date(found.capturedAt).toLocaleString():'';
+     setMessage(date?'Backup found from '+date+'. Open Recovery test to verify it. Live data is unchanged.':'Drive connected read-only. Review the backup list in Recovery test before continuing.');
+     onRecoveryConnected?.();
+    }
+   }
    else if(action==='start'){
     setCandidate(null);setTrusted(false);
     const data=await call('start',{currentPassword:password,...(enrollment?{enrollmentCode:enrollment.trim()}:{})});setPending(data.requestId);setUrl(data.authorizationUrl);setPhase('waiting');setMessage('Open the secure Google sign-in page, then check the status.');
    }else if(action==='status'){
-    const data=await call('status',{requestId:pending});setPhase(data.status);setUrl(data.status==='waiting'?url:'');setMessage(data.status==='pending-approval'?'Google identity verified. A separate device approval code is required.':data.status==='approved'?'Device approved. Confirm your local administrator password to finish.':data.status==='waiting'?'Complete Google sign-in first.':'Sign-in expired or was not confirmed.');
+    const data=await call('status',{requestId:pending});setPhase(data.status);setUrl(data.status==='waiting'?url:'');setMessage(data.status==='pending-approval'?(state?.registeredRecoveryTest?'Google identity verified. Use your registered phone for recovery or a separate approval code to authorize this PC.':'Google identity verified. A separate device approval code is required.'):data.status==='approved'?'Device approved. Confirm your local administrator password to finish.':data.status==='waiting'?'Complete Google sign-in first.':'Sign-in expired or was not confirmed.');
    }else if(action==='approve'){
     const data=await call('approve',{requestId:pending,currentPassword:password,...(phase==='pending-approval'&&approval?{approvalCode:approval.trim()}:{})});setDevice(data.deviceId);setPending('');setUrl('');setPhase('');setState(await call());setMessage('This computer is authorized. Backup recovery is still a separate verified operation.');
    }else if(action==='inspect'){
@@ -109,17 +128,20 @@ export function CloudAccountPanel({authToken,onRecoveryConnected,onPrepare}:Acco
    {!state?.available?<p role="status">{busy?'Checking account settings…':state?.reason==='verify-owner'?'Verify your registered business email in Business email & notifications first.':'Account service is not configured on this installation.'}</p>:<>
     <p className="break-all">Registered owner: <strong>{state.email}</strong></p>
     <label className="block">Current administrator password<input type="password" autoComplete="current-password" maxLength={128} value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} className={input}/></label>
+    {state.registeredRecoveryTest&&!pending&&!state.devices?.length&&<p>To recover without the old PC, leave the invitation blank. Connect the original Google account and check sign-in status. You will need the authenticator set up before the PC was lost.</p>}
     {!pending?<><label className="block">Enrollment invitation (first connection only)<input type="password" autoComplete="off" maxLength={43} value={enrollment} disabled={busy} onChange={e=>setEnrollment(e.target.value)} className={input}/></label><button className={button} disabled={busy||!password} onClick={()=>void run('start')}>Connect Google account</button>
     {!!state.pending?.length&&<label className="block">Resume pending request<select className={input} value="" disabled={busy} onChange={e=>{setPending(e.target.value);setPhase('waiting');}}><option value="">Choose request</option>{state.pending.map(p=><option key={p.requestId} value={p.requestId}>{p.requestId}</option>)}</select></label>}</>:<>
      {url&&<a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 font-semibold text-blue-700">Open Google sign-in <ExternalLink size={15}/></a>}
      <p className="break-all text-xs">Device request ID: {pending}</p>
      <button className={button} disabled={busy} onClick={()=>void run('status')}>Check sign-in status</button>
+     {state.registeredRecoveryTest&&phase==='pending-approval'&&<RegisteredRecovery key={pending} setup={false} busy={busy} hasPassword={!!password} submit={otp=>void run('recover-registered',otp)}/>}
      {(phase==='pending-approval'||phase==='approved')&&<>{phase==='pending-approval'&&<label className="block">Device approval code<input type="password" autoComplete="off" maxLength={43} value={approval} disabled={busy} onChange={e=>setApproval(e.target.value)} className={input}/></label>}<button className={button} disabled={busy||!password||(phase!=='approved'&&!approval)} onClick={()=>void run('approve')}>Authorize this computer</button></>}
      {phase==='pending-approval'&&<p className="text-xs text-slate-700">Use another authorized computer for this business to approve the request. If the old PC is unavailable, you can use both original encryption keys with the original Google account instead. Email alone cannot unlock a backup.</p>}
      <button className="ml-2 underline text-xs" disabled={busy} onClick={()=>{setPending('');setPhase('');setUrl('');setApproval('');}}>Start again</button>
     </>}
     {!!state.devices?.length&&<div className="space-y-2 border-t pt-3">
      <label className="block">Stored device<select className={input} disabled={busy} value={device} onChange={e=>{clearSelection();setDevice(e.target.value);}}><option value="">Select device</option>{state.devices.map(d=><option key={d.deviceId} value={d.deviceId}>{d.deviceId.slice(0,8)} · expires {new Date(d.expiresAt*1000).toLocaleDateString()}</option>)}</select></label>
+     {state.registeredRecoveryTest&&!pending&&device&&!state.readOnlyDrive&&<RegisteredRecovery key={device} setup busy={busy} hasPassword={!!password} submit={(otp,seed)=>void run('register-phone',otp,seed)}/>}
      <button className={button} disabled={busy||!device} onClick={()=>void run('inspect')}>Verify device authorization</button>
      <div className="rounded-lg border p-3 space-y-2">
       <h4 className="font-semibold">Encrypted backup recovery</h4>

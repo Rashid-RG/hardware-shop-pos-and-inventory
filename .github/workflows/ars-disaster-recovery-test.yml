@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - codex/ars-119-disaster-recovery-test
+      - codex/ars-119-registered-recovery-test
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,7 +33,7 @@ jobs:
         env:
           ARS_ENCRYPTED_REPLACEMENT_CI: '1'
         run: |
-          node --test tests/disaster-recovery.test.mjs tests/account-recovery-discovery.test.mjs tests/cloud-account-*.test.mjs tests/ars-replacement-cloud-recovery.test.mjs tests/drive-owner-setup.test.mjs
+          node --test tests/registered-recovery.test.mjs tests/disaster-recovery.test.mjs tests/account-recovery-discovery.test.mjs tests/cloud-account-*.test.mjs tests/ars-replacement-cloud-recovery.test.mjs tests/drive-owner-setup.test.mjs
           node --test tests/cloud-recovery-{guided,preflight,maintenance-request,source-verification,isolated-test,business-integrity,rollback-preparation,stage-uploads,upload-switch,readiness-resume,protected-rollback,latest-selection}.test.mjs tests/cloud-cutover-terminal-acknowledgement.test.mjs tests/windows-cloud-{recovery-hold,candidate-stage,cutover-admission}.test.mjs
       - name: Check original and replacement PC screens in an isolated Chrome profile
         run: node tests/ui/check-disaster-recovery.cjs

@@ -26,7 +26,7 @@ async function fixture(){
   }
   await delay();
  }
- let replacing=false,connected=false;
+ let replacing=false,connected=false,phone=false;
  const stem='ars-demo-v2-with-uploads',deviceId=crypto.randomUUID(),id=crypto.randomUUID(),drillId=crypto.randomUUID();
  const capturedAt=new Date().toISOString();
  const restoredCounts=Object.fromEntries(recoveryRows.map(([k])=>[k,'4'])),currentCounts={...restoredCounts,sales_transactions:'9'};
@@ -36,12 +36,23 @@ async function fixture(){
   if(method==='GET'){
    if(path==='/api/backup/local-status')return Response.json({enabled:true,running:false,platform:'windows',mode:'windows-installed'});
    if(path==='/api/backup/cloud-readiness')return Response.json({installed:true,checked:true,ready:!replacing||connected,firstVerified:!replacing,recoveryOnly:connected,setupAllowed:replacing&&!connected});
-   if(path==='/api/admin/cloud-account')return Response.json({available:true,email:'owner@example.invalid',devices:[{deviceId,expiresAt:2000000000}]});
+   if(path==='/api/admin/cloud-account')return Response.json({available:true,registeredRecoveryTest:phone,email:'owner@example.invalid',devices:phone&&replacing?[]:[{deviceId,expiresAt:2000000000}]});
    if(path==='/api/backup/local-history')return Response.json({backups:[]});
    return Response.json({},{status:503});
   }
   writes.push(path);
   const b=JSON.parse(init.body);
+  if(phone){
+   if(path.endsWith('/register-phone')&&b.currentPassword==='fixture'&&b.managedCopyConsent&&/^[A-Z2-7]{32}$/.test(b.seed)&&b.otp==='123456'&&b.deviceId===deviceId)
+    return Response.json({enrolled:true,operationalRecoveryAuthorized:false});
+   if(path.endsWith('/start')&&!b.enrollmentCode&&b.currentPassword==='fixture')return Response.json({requestId:id,authorizationUrl:'https://example.invalid/'});
+   if(path.endsWith('/status')&&b.requestId===id)return Response.json({status:'pending-approval'});
+   if(path.endsWith('/recover-registered')&&b.currentPassword==='fixture'&&b.requestId===id&&b.otp==='012345'&&Object.keys(b).length===3){
+    connected=true;
+    return Response.json({connected:true,recoveryOnly:true,operationalRecoveryAuthorized:false,discovery:{state:'candidate-found',candidate:{stem,capturedAt}}});
+   }
+   throw Error('Unexpected phone recovery request');
+  }
   if(path==='/api/backup/cloud-recovery-check'&&b.currentPassword==='fixture'&&b.mode==='keys'&&b.salt==='b'.repeat(64)&&b.password==='a'.repeat(64)){
    return Response.json({checked:true,mode:'keys',operationalRecoveryAuthorized:false});
   }
@@ -85,6 +96,30 @@ async function fixture(){
  const row=[...document.querySelectorAll('tr')].find(r=>r.querySelector('th')?.textContent==='Invoices');
  if(!row||[...row.querySelectorAll('td')].map(d=>d.textContent).join(',')!=='4,9')throw Error('Invoice comparison failed');
  if(writes.length!==3||button('Save protected recovery request')||!shown('Further checks are required'))throw Error('Unexpected activation or retry');
+ phone=true;connected=false;replacing=false;
+ root.render(React.createElement(View,{authToken:'original-phone',key:'enroll'}));
+ await wait('enrollment profile',()=>!shown('Compare recovered records'));
+ await click('Business account & device authorization');
+ await fill('I agree to store an encrypted copy');
+ await click('Show authenticator setup key');
+ const seed=await wait('phone setup',()=>[...document.querySelectorAll('code')].find(n=>/^[A-Z2-7]{32}$/.test(n.textContent))?.textContent);
+ await fill('Current administrator password','fixture');
+ await fill('Six-digit authenticator code','123456');
+ await click('Confirm phone recovery');
+ await wait('confirmation',()=>shown('Phone recovery registered'));
+ if(shown(seed))throw Error('Setup seed retained');
+ replacing=true;
+ root.render(React.createElement(View,{authToken:'replacement-phone',key:'recover',startRecovery:true}));
+ await wait('fresh profile',()=>!shown('Phone recovery registered')&&button('Use two recovery keys'));
+ await click('Business account & device authorization');
+ await fill('Current administrator password','fixture');
+ await click('Connect Google account');
+ await click('Check sign-in status');
+ await fill('Six-digit authenticator code','012345');
+ await fill('Current administrator password','fixture');
+ await click('Find backups with my phone');
+ await wait('registered backup discovery',()=>shown('Backup found from'));
+ if(writes.length!==7||!connected||[...document.querySelectorAll('input[type=password]')].some(n=>n.value))throw Error('Unexpected write or credential retained');
  document.body.dataset.result='passed';
 }
 async function run(){
