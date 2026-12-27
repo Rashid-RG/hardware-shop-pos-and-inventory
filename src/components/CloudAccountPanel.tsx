@@ -66,7 +66,14 @@ export function CloudAccountPanel({authToken,onRecoveryConnected,onPrepare}:Acco
    }else if(action==='approve'){
     const data=await call('approve',{requestId:pending,currentPassword:password,...(phase==='pending-approval'&&approval?{approvalCode:approval.trim()}:{})});setDevice(data.deviceId);setPending('');setUrl('');setPhase('');setState(await call());setMessage('This computer is authorized. Backup recovery is still a separate verified operation.');
    }else if(action==='inspect'){
-    const data=await call('inspect',{deviceId:device});setMessage(data.envelopeExists?'Device authorized. An encrypted recovery record exists.':'Device authorized. No encrypted recovery record has been published.');
+    const data=await call('inspect',{deviceId:device});
+    const manual=data.envelopeExists?'Device authorized. An encrypted recovery record exists.':'Device authorized. No encrypted recovery record has been published.';
+    const activity=state?.registeredRecoveryTest&&data.phoneActivity;
+    if(activity){
+     const attempt=activity.lastAttempt?new Date(activity.lastAttempt*1000).toLocaleString():'none';
+     const granted=activity.lastClaim?new Date(activity.lastClaim*1000).toLocaleString():'none';
+     setMessage('Phone recovery registered. Last phone recovery attempt — '+attempt+'. Last successful phone check — '+granted+'. '+(data.envelopeExists?'A separate offline-code record exists.':'Keep both original keys offline.'));
+    }else setMessage(manual);
    }else if(action==='devices'){
     const data=await call('devices',{deviceId:device,currentPassword:password});
     setOthers(data.devices);
@@ -134,15 +141,15 @@ export function CloudAccountPanel({authToken,onRecoveryConnected,onPrepare}:Acco
      {url&&<a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 font-semibold text-blue-700">Open Google sign-in <ExternalLink size={15}/></a>}
      <p className="break-all text-xs">Device request ID: {pending}</p>
      <button className={button} disabled={busy} onClick={()=>void run('status')}>Check sign-in status</button>
-     {state.registeredRecoveryTest&&phase==='pending-approval'&&<RegisteredRecovery key={pending} setup={false} busy={busy} hasPassword={!!password} submit={otp=>void run('recover-registered',otp)}/>}
+     {state.registeredRecoveryTest&&phase==='pending-approval'&&<RegisteredRecovery scope={pending} setup={false} busy={busy} hasPassword={!!password} submit={otp=>void run('recover-registered',otp)}/>}
      {(phase==='pending-approval'||phase==='approved')&&<>{phase==='pending-approval'&&<label className="block">Device approval code<input type="password" autoComplete="off" maxLength={43} value={approval} disabled={busy} onChange={e=>setApproval(e.target.value)} className={input}/></label>}<button className={button} disabled={busy||!password||(phase!=='approved'&&!approval)} onClick={()=>void run('approve')}>Authorize this computer</button></>}
      {phase==='pending-approval'&&<p className="text-xs text-slate-700">Use another authorized computer for this business to approve the request. If the old PC is unavailable, you can use both original encryption keys with the original Google account instead. Email alone cannot unlock a backup.</p>}
      <button className="ml-2 underline text-xs" disabled={busy} onClick={()=>{setPending('');setPhase('');setUrl('');setApproval('');}}>Start again</button>
     </>}
     {!!state.devices?.length&&<div className="space-y-2 border-t pt-3">
      <label className="block">Stored device<select className={input} disabled={busy} value={device} onChange={e=>{clearSelection();setDevice(e.target.value);}}><option value="">Select device</option>{state.devices.map(d=><option key={d.deviceId} value={d.deviceId}>{d.deviceId.slice(0,8)} · expires {new Date(d.expiresAt*1000).toLocaleDateString()}</option>)}</select></label>
-     {state.registeredRecoveryTest&&!pending&&device&&!state.readOnlyDrive&&<RegisteredRecovery key={device} setup busy={busy} hasPassword={!!password} submit={(otp,seed)=>void run('register-phone',otp,seed)}/>}
-     <button className={button} disabled={busy||!device} onClick={()=>void run('inspect')}>Verify device authorization</button>
+     {state.registeredRecoveryTest&&!pending&&device&&!state.readOnlyDrive&&<RegisteredRecovery scope={device} setup busy={busy} hasPassword={!!password} submit={(otp,seed)=>void run('register-phone',otp,seed)}/>}
+     <button className={button} disabled={busy||!device} onClick={()=>void run('inspect')}>Verify device authorization{state.registeredRecoveryTest?' and check phone activity':''}</button>
      <div className="rounded-lg border p-3 space-y-2">
       <h4 className="font-semibold">Encrypted backup recovery</h4>
       {!state.readOnlyDrive&&!!device&&!recoveryMode&&<RecoveryKitCheck authToken={authToken} deviceId={device} disabled={busy}/>}

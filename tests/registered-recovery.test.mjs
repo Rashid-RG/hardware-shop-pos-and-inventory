@@ -155,3 +155,18 @@ test('installed route binds verified original and fresh sign-in to read-only dis
   assert.ok(denied.res.code>=400,mode);assert.equal(denied.connected||denied.listed,false);
  }
 });
+test('an approved original PC can review admitted phone attempts and successful claims without opening the backup',async t=>{
+ t.mock.method(Date,'now',()=>1800000000000);
+ const f=await registeredFixture(t),pc=f.desktop();
+ const inspect=async()=>(await f.first.client.inspectDevice({deviceId:f.deviceId,expectedEmail:f.expectedEmail})).phoneActivity;
+ assert.equal(await inspect(),undefined);
+ await f.enroll(keys);
+ assert.deepEqual(await inspect(),{lastAttempt:null,lastClaim:null});
+ const id=await pc.identify();
+ await assert.rejects(recover(f,pc,id,{otp:await f.otp(-1)}));
+ assert.deepEqual(await inspect(),{lastAttempt:1800000000,lastClaim:null});
+ await recover(f,pc,id);
+ assert.deepEqual(await inspect(),{lastAttempt:1800000000,lastClaim:1800000000});
+ f.db.exec('UPDATE authorized_devices SET revoked_at=authorized_at');
+ await assert.rejects(inspect());
+});

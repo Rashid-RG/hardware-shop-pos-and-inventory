@@ -6,6 +6,7 @@ CREATE TABLE registered_recovery (
  email TEXT NOT NULL,
  wrapped TEXT NOT NULL,
  last_step INTEGER NOT NULL,
+ last_attempt INTEGER,
  window_start INTEGER NOT NULL DEFAULT 0,
  attempts INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(owner_id,owner_revision)

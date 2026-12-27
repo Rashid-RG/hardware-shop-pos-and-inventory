@@ -44,6 +44,18 @@ const signedIn=`SELECT 1 FROM device_signin_requests r JOIN business_owners o ON
  AND r.owner_id=registered_recovery.owner_id AND r.owner_revision=registered_recovery.owner_revision
  AND NOT EXISTS(SELECT 1 FROM authorized_devices WHERE request_id=r.request_id)`;
 
+// Only an approved PC may read the registered owner's two activity timestamps.
+// Failure of this optional TEST query must leave manual recovery available.
+export async function phoneActivity(env,one,deviceId,credential,at){
+ if(env.REGISTERED_RECOVERY_TEST!=='true'||/production/i.test(env.PUBLIC_ORIGIN))return {};
+ const result=await one(env,`SELECT a.last_attempt,
+  (SELECT MAX(claimed_at) FROM registered_recovery_claims c WHERE c.owner_id=a.owner_id AND c.owner_revision=a.owner_revision) AS last_claim
+  FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision
+  JOIN registered_recovery a ON a.owner_id=o.owner_id AND a.owner_revision=o.revision AND a.email=o.email AND a.subject=o.google_subject
+  WHERE d.device_id=? AND d.credential_hash=? AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1`,deviceId,credential,at);
+ return result?{phoneActivity:{lastAttempt:result.last_attempt,lastClaim:result.last_claim}}:{};
+}
+
 export async function registeredRecovery(action,b,{env,one,now,idOk}){
  const secret=env.REGISTERED_RECOVERY_KEY;
  requireValid(env.REGISTERED_RECOVERY_TEST==='true'&&!/production/i.test(env.PUBLIC_ORIGIN)&&secretValid(secret)&&secret!==env.GOOGLE_CLIENT_SECRET);
@@ -80,9 +92,9 @@ export async function registeredRecovery(action,b,{env,one,now,idOk}){
  requireValid(action==='recover');
  // Reserve an attempt before checking the phone code, shared by all sign-ins for this owner.
  const at=now(),cutoff=at-900;
- const row=await one(env,`UPDATE registered_recovery SET attempts=CASE WHEN window_start<=? THEN 1 ELSE attempts+1 END,
+ const row=await one(env,`UPDATE registered_recovery SET last_attempt=?,attempts=CASE WHEN window_start<=? THEN 1 ELSE attempts+1 END,
   window_start=CASE WHEN window_start<=? THEN ? ELSE window_start END
-  WHERE (window_start<=? OR attempts<5) AND EXISTS(${signedIn}) RETURNING *`,cutoff,cutoff,at,cutoff,...args('pending-approval'));
+  WHERE (window_start<=? OR attempts<5) AND EXISTS(${signedIn}) RETURNING *`,at,cutoff,cutoff,at,cutoff,...args('pending-approval'));
  requireValid(row);
  const record=await protect(secret,row);
  const step=await match(record.seed,b.otp,now());

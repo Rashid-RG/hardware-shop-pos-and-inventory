@@ -92,7 +92,10 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
   },
   async inspectDevice({deviceId,expectedEmail}){
    const {d,c}=await boundDevice(deviceId,expectedEmail);
-   return Object.freeze({deviceId:d.id,ownerId:c.ownerId,email:c.email,expiresAt:d.expiresAt,envelopeExists:c.envelopeExists});
+   const a=c.phoneActivity;
+   const validTime=value=>value===null||Number.isSafeInteger(value)&&value>0&&value<=now()+600;
+   const activity=a&&validTime(a.lastAttempt)&&validTime(a.lastClaim)?{phoneActivity:{lastAttempt:a.lastAttempt,lastClaim:a.lastClaim}}:{};
+   return Object.freeze({deviceId:d.id,ownerId:c.ownerId,email:c.email,expiresAt:d.expiresAt,envelopeExists:c.envelopeExists,...activity});
   },
   async listOtherDevices({deviceId,expectedEmail}){
    const {auth}=await boundDevice(deviceId,expectedEmail);

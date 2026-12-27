@@ -1,4 +1,4 @@
-import {registeredRecovery} from './registered-recovery.mjs';
+import {registeredRecovery,phoneActivity} from './registered-recovery.mjs';
 import {randomSecret,secretValid,sha256,verifyGoogleIdentity,googlePublicKeys} from './google-identity.mjs';
 import {validateRecoveryEnvelope} from './recovery-envelope.mjs';
 const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
@@ -155,7 +155,8 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
    const where=" WHERE d.device_id=? AND d.credential_hash=? AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1";
    if(url.pathname==='/v1/recovery/context'){
     const row=await one(env,"SELECT d.owner_id,o.email,CASE WHEN e.owner_id IS NULL THEN 0 ELSE 1 END AS has_envelope"+scoped+"LEFT JOIN owner_recovery_envelopes e ON e.owner_id=d.owner_id"+where,b.deviceId,credential,now());
-    return row?json({ownerId:row.owner_id,email:row.email,envelopeExists:row.has_envelope===1,recoveryAuthorized:false}):json({error:'Recovery unavailable'},403);
+    const activity=row?await phoneActivity(env,one,b.deviceId,credential,now()).catch(()=>({})):{};
+    return row?json({...activity,ownerId:row.owner_id,email:row.email,envelopeExists:row.has_envelope===1,recoveryAuthorized:false}):json({error:'Recovery unavailable'},403);
    }
    let raw,digest;
    if(publish){

@@ -43,6 +43,7 @@ async function fixture(){
   writes.push(path);
   const b=JSON.parse(init.body);
   if(phone){
+   if(path.endsWith('/inspect')&&b.deviceId===deviceId)return Response.json({phoneActivity:{lastAttempt:1800000000,lastClaim:null}});
    if(path.endsWith('/register-phone')&&b.currentPassword==='fixture'&&b.managedCopyConsent&&/^[A-Z2-7]{32}$/.test(b.seed)&&b.otp==='123456'&&b.deviceId===deviceId)
     return Response.json({enrolled:true,operationalRecoveryAuthorized:false});
    if(path.endsWith('/start')&&!b.enrollmentCode&&b.currentPassword==='fixture')return Response.json({requestId:id,authorizationUrl:'https://example.invalid/'});
@@ -108,9 +109,11 @@ async function fixture(){
  await click('Confirm phone recovery');
  await wait('confirmation',()=>shown('Phone recovery registered'));
  if(shown(seed))throw Error('Setup seed retained');
+ await click('Verify device authorization and check phone activity');
+ await wait('phone activity',()=>shown('Last phone recovery attempt'));
  replacing=true;
  root.render(React.createElement(View,{authToken:'replacement-phone',key:'recover',startRecovery:true}));
- await wait('fresh profile',()=>!shown('Phone recovery registered')&&button('Use two recovery keys'));
+ await wait('fresh profile',()=>!shown('Last phone recovery attempt')&&button('Use two recovery keys'));
  await click('Business account & device authorization');
  await fill('Current administrator password','fixture');
  await click('Connect Google account');
@@ -119,7 +122,7 @@ async function fixture(){
  await fill('Current administrator password','fixture');
  await click('Find backups with my phone');
  await wait('registered backup discovery',()=>shown('Backup found from'));
- if(writes.length!==7||!connected||[...document.querySelectorAll('input[type=password]')].some(n=>n.value))throw Error('Unexpected write or credential retained');
+ if(writes.length!==8||!connected||[...document.querySelectorAll('input[type=password]')].some(n=>n.value))throw Error('Unexpected write or credential retained');
  document.body.dataset.result='passed';
 }
 async function run(){

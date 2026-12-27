@@ -1,9 +1,10 @@
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useState} from 'react';
 
-type Props={setup:boolean;busy:boolean;hasPassword:boolean;submit:(otp:string,seed?:string)=>void};
-export function RegisteredRecovery({setup,busy,hasPassword,submit}:Props){
+type Props={scope:string;setup:boolean;busy:boolean;hasPassword:boolean;submit:(otp:string,seed?:string)=>void};
+export function RegisteredRecovery({scope,setup,busy,hasPassword,submit}:Props){
  const [seed,setSeed]=useState(''),[otp,setOtp]=useState(''),[consent,setConsent]=useState(false);
  const reset=()=>{setOtp('');setSeed('');setConsent(false);};
+ useLayoutEffect(()=>{reset();},[scope,setup]);
  useEffect(()=>{
   if(!seed&&!otp)return;
   const timer=setTimeout(reset,seed?180000:60000);
