@@ -136,7 +136,7 @@ export async function rehearseFullOutageWriterHandover(options){
  assertDisposableOutageClients(options?.client,options?.guardian);
  return handoverFullOutageWriter(options);
 }
-// The live entry is disabled in production. It never clears a hold itself.
+// The live entry is limited to the registered Windows scope. It never clears a hold itself.
 // A synchronous accept callback must install ownership or refuse the transfer.
 export async function transferLiveFullOutageWriter(options,accept){
  if(!allowLiveFullOutageWriterTransfer(options?.binding?.runtime))throw Error('Live full outage writer transfer is not authorized for this runtime.');
@@ -152,7 +152,16 @@ async function handoverFullOutageWriter({client,guardian,binding,evidence,assert
  const lose=()=>controller.abort();
  client.on('error',lose);client.on('end',lose);
  const local=()=>{if(controller.signal.aborted||assertLocal()!==true)throw Error('Outage handover protection lost.');};
- const assertActive=async()=>{local();await assertMaintenanceOwner(client,owner);local();};
+ // Keep the session checks inside the nested table and activity checks.
+ // inspectOutageUnderFence rechecks the local incident before and after
+ // each protected read. Re-reading the same files inside each subordinate
+ // lock query can exhaust the Windows scan budget on a healthy database.
+ const assertSession=async()=>{
+  controller.signal.throwIfAborted();
+  await assertMaintenanceOwner(client,owner);
+  controller.signal.throwIfAborted();
+ };
+ const assertActive=async()=>{local();await assertSession();local();};
  const lock=async(id,shared=false)=>{
   const q=await client.query('SELECT '+(shared?'pg_try_advisory_lock_shared':'pg_try_advisory_lock')+'($1::integer,$2::integer) AS acquired',[HANDOFF_CLASS,id]);
   if(q.rows?.length!==1||q.rows[0]?.acquired!==true)throw Error('Replacement ownership unavailable.');
@@ -165,7 +174,7 @@ async function handoverFullOutageWriter({client,guardian,binding,evidence,assert
   local();await client.connect();await verifyDesktopSessionDatabase(client,binding);
   await acquireHandoffGate(client);await lock(WRITER_ID);await acquireMaintenanceTransactionFence(client);
   owner=await assertMaintenanceOwner(client);await assertActive();
-  const receipt=await withMaintenanceTableFence(client,{owner,signal:controller.signal,assertActive},fence=>withExclusiveDesktopReview(client,fence,strict=>inspectOutageUnderFence({client,binding,evidence,local,reconstruct,baseline,strict,onReconstructed:state=>{rebuiltState=state;}})));
+  const receipt=await withMaintenanceTableFence(client,{owner,signal:controller.signal,assertActive:assertSession},fence=>withExclusiveDesktopReview(client,fence,strict=>inspectOutageUnderFence({client,binding,evidence,local,reconstruct,baseline,strict,onReconstructed:state=>{rebuiltState=state;}})));
   await assertActive();await assertDesktopReviewQuiet(client);
   if(receipt.preOutageProjectionMatched!==true||receipt.publicTableBaselineStatus!=='matched'||receipt.catalogBaselineStatus!=='matched'||receipt.structuralReview?.state!=='structural-checks-matched')throw Error('Matching baseline and structural evidence required for rehearsal.');
   // Downgrade only this session's gate while retaining writer and fence.
@@ -195,8 +204,8 @@ async function handoverFullOutageWriter({client,guardian,binding,evidence,assert
   await verifyNewOwnership(true);
   await unlock(TRANSACTION_FENCE_ID);
   await verifyNewOwnership(false);
-  // Only a disposable callback may exercise the recovered state and writer.
-  // It must complete before cleanup; no live connection is returned.
+  // The replacement is exercised under the new witness before adoption.
+  // Only synchronous acceptance can retain it after this scope ends.
   const handoff=Object.freeze({...receipt,kind:'full-outage-writer-handoff-observation',newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,backendPid:owner.pid,backendStarted:owner.started,guardianPid:witness.owner.pid,guardianStarted:witness.owner.started});
   if(exerciseReplacement){
    if(await exerciseReplacement(Object.freeze({client,witness,state:rebuiltState,observation:receipt,handoff,signal:controller.signal,verify:()=>verifyNewOwnership(false)}))!==true)throw Error('Disposable replacement exercise not accepted.');

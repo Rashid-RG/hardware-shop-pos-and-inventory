@@ -167,7 +167,7 @@ import { listImportExpenseReview, linkImportExpense } from './backend/importExpe
 import { initFinancialAccounts, listFinancialAccounts, createFinancialAccount, registerFinancialOpeningBalance, recordFinancialTransfer, registerCustomerCheque, listCustomerCheques, transitionCustomerCheque, registerSupplierCheque, listSupplierCheques, transitionSupplierCheque, recordFinancialReconciliation, listFinancialReconciliations, listFinancialMovements, recordPaidExpense, assignRepresentativeAccount, listRepresentativeAccounts, linkRepresentativeLogin, resolveRepresentativeFinancialIdentity, requestCashHandover, decideCashHandover, financialCashFlow, financialProfitReport, correctHistoricalInvoiceCost, type FinancialAccountKind } from './backend/financialAccounts';
 import { initArsProfitLedger, recordArsProfitAllocation, recordArsOwnershipAgreement } from './backend/partnerProfit';
 import {reviewTestRecords,applyTestRecord} from './backend/testRecordCleanup.mjs';
-import { checkoutTransaction, refundInTransaction, refundTransaction, previewMixedInvoiceRefund, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
+import { pool, checkoutTransaction, refundInTransaction, refundTransaction, previewMixedInvoiceRefund, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
 import { invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount, invoiceLinePricing, moneyTimesQuantity, sumMoney, validStoredMoney } from './src/utils/invoiceTotals';
 import {parseSupplierContact,updateSupplierContact} from './backend/supplierContact.mjs';
 import {parseStaffContact,updateStaffContact} from './backend/staffContact.mjs';
@@ -414,7 +414,8 @@ if (!process.env.DATABASE_URL) {
 }
 
 const DB_STATE_KEY = 'default';
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+// Share the backend/db pool so imported business operations enter the same
+// desktop activity, transaction fence and durable commit checks as routes.
 
 // The legacy Windows server holds mutable state in process memory and replaces
 // normalized tables during saves. Only one instance may own a PostgreSQL
@@ -1508,7 +1509,6 @@ const escapeCsvCell = (value: unknown): string => {
 };
 
 pool.on('error', (error) => {
-  console.error('Unexpected PostgreSQL pool error:', error);
   // pg-pool reports errors from idle clients here, and removes those
   // clients. Do not reset the writer or infer an interrupted transaction.
   // A registered desktop must pause new business admission until the same
@@ -2462,7 +2462,7 @@ const getActiveShopContext = (state: DBState, req?: express.Request) => {
 const initPostgres = async (database:Pool|PoolClient=pool) => {
   await initInvoiceDraftStore(database);
   await initBusinessEmailOutbox(database);
-  // Installed startup and recovery use this connection, separate from backend/db.ts.
+  // Startup and recovery may pass their protected connection explicitly.
   await initCustomerEmailPreferences(database);
   await initCustomerEmailDelivery(database);
   await initCustomerEmailReminders(database);
@@ -3383,14 +3383,16 @@ app.use('/api', (req, res, next) => {
     if (res.destroyed || res.writableEnded) return release();
     res.once('finish', release);
     res.once('close', () => {
-      if (!res.writableFinished && !mutationAdmission.neverAdmitted(res)) {
+      if (res.writableFinished || mutationAdmission.neverAdmitted(res)) return release();
+      mutationAdmission.onInterruptedResponse(res,(confirmed:boolean)=>{
+        if(confirmed)return release();
         interruptedWriteRequiresReview = true;
         databaseWriteHealthy = false;
         try { recordWriterLoss(runtimePaths.root, 'interrupted-write'); }
         catch (error) { console.error('Interrupted write evidence persistence failed. Do not restart.',error); }
         console.error('A write connection closed before its response completed. Further writes disabled; reconcile the original operation before restarting.');
-      }
-      release();
+        release();
+      });
     });
     // A prior queued request may have failed while this request was waiting.
     if (shutdownRequested) {
@@ -3434,7 +3436,7 @@ app.use('/api',(req,res,next)=>{
   if(!desktopCheckpoint||!['POST','PUT','PATCH','DELETE'].includes(req.method)||driveWizardRequest(req.method,req.path))return next();
   const request={open:true,wakeRead:false};
   const close=()=>{request.open=false;};
-  res.once('close',close);
+  res.once('close',()=>mutationAdmission.onInterruptedResponse(res,close));
   res.once('finish',close);
   requestScope.run(request,next);
 });
@@ -7324,6 +7326,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   // PostgreSQL is authoritative for checkout: the transaction updates only
   // the affected rows and commits everything together, or rolls back all of it.
   // Do not call saveDb() here: it rewrites all normalized tables.
+  let settleCheckout:((invoice?:SalesTransaction)=>void)|undefined;
   try {
     // Consume a saved editable draft in the exact same commit as the sale.
     // Replayed invoice requests never consume a subsequently created draft.
@@ -7341,17 +7344,23 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
       if(retired.state!=='discarded')throw Error('Saved invoice draft changed or access denied.');
     };
     if(desktopCheckpoint&&request&&req.body.recoveryVersion===1&&requestId===draftRevision&&validChequeRequestId(requestId)){
-      try{desktopCheckpoint.markCheckout(requestScope.getStore(),requestId,request.fingerprint,activeShopId,request.actor);}
+      try{
+        if(desktopCheckpoint.markCheckout(requestScope.getStore(),requestId,request.fingerprint,activeShopId,request.actor)){
+          settleCheckout=mutationAdmission.trackCheckout(res,requestId,activeShopId);
+        }
+      }
       catch(error){desktopCheckpointFailure(error);throw error;}
     }
     const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque,checkoutCheques,immediatePayments,retireDraft,saleNotifications((client,invoice)=>enqueueInvoiceOwnerEmail(client,invoice,activeShopName)));
     if(result.replayed){
       const saved=await loadStateFromNormalized();
       const existing=saved?.transactions.find(t=>t.id===txId&&t.shopId===activeShopId);
+      settleCheckout?.(existing);
       if(!existing)return res.status(503).json({error:'Invoice recorded but cannot be loaded. Check invoice history.'});
       return res.json(existing);
     }
   } catch (error) {
+    settleCheckout?.();
     if(error instanceof Error&&['Only fully paid cash or bank invoices can post immediate funds.','Select an active invoice payment account matching the payment method.'].includes(error.message))return res.status(409).json({error:error.message});
     if((checkoutCheque||checkoutCheques)&&error instanceof Error&&['Duplicate cheque in this invoice.','Cheque amounts exceed the invoice total.','Enter positive cheque amounts with at most two decimal places.','Cheque already registered for this customer.','Pending cheques plus this cheque exceed customer outstanding balance.','Pending cheques plus this cheque exceed invoice outstanding balance.','Cheque exceeds invoice outstanding balance.','Cheque exceeds customer outstanding balance or customer is unavailable.','Direct cheque requires a protected manager-authorized credit invoice.','Cheque date must be on or after the receipt date.','Enter valid checkout cheque details.'].includes(error.message))return res.status(409).json({error:error.message});
     if(immediatePayments&&error instanceof Error&&['Protected manager-authorized mixed credit invoice required.','Verified positive credit limit and nonnegative balance required for mixed checkout.','Historical unallocated collections require reconciliation before mixed checkout.','Resolve existing pending cheques before mixed checkout.','Select an active matching mixed payment account.','Mixed payment exceeds permitted debt allocation.','Mixed payment customer balance changed.','Cheque amounts exceed remaining invoice debt.'].includes(error.message))return res.status(409).json({error:error.message});
@@ -7368,7 +7377,9 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     const refreshed = await loadStateFromNormalized();
     if (!refreshed) throw new Error('Could not refresh the committed database state');
     db = refreshed;
+    settleCheckout?.(db.transactions.find(t=>t.id===txId&&t.shopId===activeShopId));
   } catch (refreshError) {
+    settleCheckout?.();
     databaseWriteHealthy = false;
     console.error('Checkout saved but state hydration failed. Further writes disabled.', refreshError);
   }

@@ -29,7 +29,7 @@ test('diagnostic GETs do not mark the desktop session checkpoint as a failed bus
  // Preserve the original fail-closed invariant for every admitted or
  // unclassified request; only proven pre-admission cancellation is exempt.
  const admission=read('scripts/mutation-admission-evidence.mjs');
- assert.match(admission,/response\.once\('close',\(\)=>\{if\(!response\.writableFinished\)settle\(false\);\}\)/);
+ assert.match(admission,/response\.once\('close',\(\)=>\{\s*if\(!response\.writableFinished\)tracker\.onInterruptedResponse\(response,confirmed=>\{\s*if\(confirmed\)finish\(true\);else settle\(false\);/);
  assert.match(admission,/const ok=tracker\.responseSettled\(response,finished\);/);
  assert.match(admission,/finish\(ok,ok\?undefined:desktopRequestFailureEvidence\(response,finished\)\);/);
  const finalGate=server.lastIndexOf("if (req.method==='GET' && (req.path==='/health'||req.path==='/ready')) return next();",enter);

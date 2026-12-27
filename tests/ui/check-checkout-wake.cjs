@@ -85,6 +85,36 @@ async function fixture(){
   if(resolutions!==1||unexpected||button('Retry exact invoice')||button('Continue saved draft'))throw Error('Unexpected invoice activity '+warm+' '+resolutions+' '+unexpected);
   page.unmount();
  }
+ // A business editor mounted while disconnected keeps its in-memory edit.
+ // Only the credentialed read for the encrypted working copy may run on wake.
+ const {WorkRecovery,useWorkCopy}=require('./src/components/WorkRecovery.tsx');
+ const {openVault}=require('./src/utils/workRecovery.mjs');
+ const secret='a7'.repeat(32);
+ let lookups=0,other=0;
+ window.fetch=async(url,init={})=>{
+  if(url!=='/api/work-recovery/key'||(init.method||'GET')!=='GET'||
+    init.headers?.['X-Shop-Id']!=='shop'||init.headers?.Authorization!=='Bearer test'){
+    other++;throw Error('Unexpected transport');
+  }
+  return ++lookups===1?Response.json({},{status:503}):Response.json({key:secret});
+ };
+ const Editor=({qty})=>{
+  useWorkCopy('Stock',true,{qty});
+  return React.createElement('output',null,'Stock edit '+qty);
+ };
+ const desktop=createRoot(document.querySelector('main'));
+ const stock=(qty,billingPaused)=>desktop.render(React.createElement(WorkRecovery,{
+  billingPaused,token:'test',shop:'shop',navigation:{tab:'products',enabled:true,allowed:['products'],select:()=>{throw Error('Unexpected navigation');}}
+ },React.createElement(Editor,{qty})));
+ stock(1,true);
+ await wait('No initial storage failure',()=>document.body.innerText.includes('Stock edit 1')&&button('Retry'));
+ stock(4,true);
+ await wait('Local edit missing',()=>document.body.innerText.includes('Stock edit 4'));
+ stock(4,false);
+ await wait('Working copy did not recover',()=>document.body.innerText.includes('Review recent entries (1)'));
+ const entries=await (await openVault(secret,localStorage)).list();
+ if(entries.length!==1||entries[0].fields.qty!==4||other||lookups!==2)throw Error('Unexpected editor recovery');
+ desktop.unmount();
  document.body.dataset.result='passed';
 }
 const dir=fs.mkdtempSync(path.resolve('.ars-checkout-wake-'));

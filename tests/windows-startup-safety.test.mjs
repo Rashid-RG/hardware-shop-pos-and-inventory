@@ -223,7 +223,7 @@ test('interrupted admitted writes fail closed and block successful maintenance h
  const shutdown=s.slice(s.indexOf('  const shutdown = (signal: string, incidentDigest?: string) => {'),s.indexOf("process.on('unhandledRejection'"));
  const abandoned=queue.indexOf('if (res.destroyed || res.writableEnded) return release()');
  assert.ok(abandoned>=0&&abandoned<queue.indexOf("res.once('close'"));
- assert.match(queue,/if \(!res\.writableFinished && !mutationAdmission\.neverAdmitted\(res\)\) \{\s+interruptedWriteRequiresReview = true;\s+databaseWriteHealthy = false;\s+try \{ recordWriterLoss\(runtimePaths\.root, 'interrupted-write'\)/);
+ assert.match(queue,/if \(res\.writableFinished \|\| mutationAdmission\.neverAdmitted\(res\)\) return release\(\);\s+mutationAdmission\.onInterruptedResponse\(res,\(confirmed:boolean\)=>\{\s+if\(confirmed\)return release\(\);\s+interruptedWriteRequiresReview = true;\s+databaseWriteHealthy = false;\s+try \{ recordWriterLoss\(runtimePaths\.root, 'interrupted-write'\)/);
  assert.match(queue,/interruptedWriteRequiresReview = true/);
  assert.match(queue,/databaseWriteHealthy = false/);
  assert.ok(shutdown.includes('if (interruptedWriteRequiresReview)'));

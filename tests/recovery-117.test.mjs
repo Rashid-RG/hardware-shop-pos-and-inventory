@@ -10,6 +10,18 @@ const body=JSON.stringify({recoveryVersion:1,requestId:id,draftRevision:id});
 const draft={schema:1,lines:[{productId:'p',discount:0,quantity:2}],paymentMethod:'Cash',discountMode:'amount',discountInput:'0'};
 const scope={ownerId:'account',ownerCreatedAt:'time',shopId:'shop'};
 const row={revision:id,payload:draft,checkout_revision:id,updated_at:'now'};
+test('server and imported business operations use one transaction fence and commit journal',()=>{
+ const read=file=>readFileSync(new URL('../'+file,import.meta.url),'utf8');
+ const server=read('server.ts'),db=read('backend/db.ts');
+ const shared=server.match(/import \{([^{}]+)\} from '\.\/backend\/db';/)?.[1].split(',').map(s=>s.trim());
+ for(const item of ['pool','checkoutTransaction','refundTransaction','updateProductWithAudit','receivePurchaseOrder','addCustomerCreditPayment','insertSupplierPayment']){
+  assert.ok(shared?.includes(item),item);
+ }
+ assert.doesNotMatch(server,/\b(?:let|const|var) pool\s*=/);
+ assert.match(db,/export const pool = new Pool/);
+ assert.match(server,/installTransactionFence\(pool,[^;]+beginDesktopActivity,[^;]+desktopCommitEvidence\?\.prepare/);
+ assert.equal(db.match(/new Pool\(/g)?.length,1);
+});
 test('every registered business write pauses synchronously before transport and resumes without replay',async()=>{
  let calls=0,paused=0;
  const target=Object.assign(new EventTarget(),{location:new URL('http://127.0.0.1:3000'),fetch:async()=>{calls++;return Response.json({ok:true});}});
@@ -104,4 +116,30 @@ test('closing the invoice UI never aborts a dispatched draft operation or create
  assert.equal(watcher.busy(),true);
  finish(Response.json({state:'saved'}));await posted;
  assert.equal(watcher.busy(),false);assert.equal(calls,1);watcher.dispose();
+});
+
+import {EventEmitter} from 'node:events';
+import {bindAdmittedDesktopResponse,createMutationAdmissionTracker} from '../scripts/mutation-admission-evidence.mjs';
+test('dropped checkout stays busy until the handler verifies its committed invoice and shop',async()=>{
+ for(const scenario of ['success','wrong invoice','other shop','unknown','late','uncertain','other route']){
+  const tracker=createMutationAdmissionTracker(),events=[];
+  const r=Object.assign(new EventEmitter(),{statusCode:200,writableFinished:false,req:{method:'POST',route:{path:scenario==='other route'?'/api/payments':'/api/transactions'}}});
+  tracker.queued(r);tracker.admitted(r);
+  bindAdmittedDesktopResponse(r,tracker,()=>ok=>events.push(ok));
+  if(scenario==='other route'){
+   assert.throws(()=>tracker.trackCheckout(r,id,'shop'));
+   r.emit('close');assert.deepEqual(events,[false]);continue;
+  }
+  const finish=tracker.trackCheckout(r,id,'shop');
+  const sale={id:'tx-'+(scenario==='wrong invoice'?next:id),shopId:scenario==='other shop'?'another':'shop',status:'Completed',invoiceNumber:'TEST'};
+  if(scenario==='late')finish(sale);
+  if(scenario==='uncertain')tracker.uncertain(r);
+  r.emit('close');
+  tracker.onInterruptedResponse(r,ok=>events.push(ok));
+  assert.deepEqual(events,[]);
+  finish(scenario==='unknown'?undefined:sale);
+  await Promise.resolve();
+  const accepted=['success','late'].includes(scenario);
+  assert.deepEqual(events,[accepted,accepted]);
+ }
 });

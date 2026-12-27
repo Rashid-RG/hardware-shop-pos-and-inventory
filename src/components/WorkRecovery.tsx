@@ -77,6 +77,13 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
   pending.current.set(slot,{title,fields});setStatus('Saving recovery copy…');void flush();
  };
  const [attempt,setAttempt]=useState(0);
+ const wasPaused=useRef(billingPaused);
+ useLayoutEffect(()=>{
+  // If opening the workspace raced a disconnect, retry only the read for
+  // this operator's vault key. Keep queued local edits and the current tab.
+  if(wasPaused.current&&!billingPaused&&!vault.current)setAttempt(n=>n+1);
+  wasPaused.current=billingPaused;
+ },[billingPaused]);
  useLayoutEffect(()=>{
   live.current=true;
   const controller=new AbortController();
@@ -96,7 +103,7 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
   async function unlock(){
    try{
     if(!shop||!token)throw Error();
-    const r=await fetch('/api/work-recovery/key',{cache:'no-store',signal:controller.signal,headers:{Authorization:'Bearer '+token,'X-Shop-Id':shop}});
+    const r=await fetch('/api/work-recovery/key',{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]),headers:{Authorization:'Bearer '+token,'X-Shop-Id':shop}});
     if(!r.ok)throw Error();
     const secret=(await r.json()).key;
     const v=await openVault(secret,localStorage);

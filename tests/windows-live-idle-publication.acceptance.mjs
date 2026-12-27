@@ -208,7 +208,8 @@ try{
     assert.equal(assertNoUnsettledIdlePublication(runtime),true);
     assert.equal(inspectDesktopRestartCheckpoint(loc,project,version).phase,'idle');
    }finally{await admin.end();}
-   token=(await request('/api/auth/login','POST',{email,password,shopId})).token;assert.ok(token);
+   // The original operator session must survive an ordinary reconnect.
+   assert.ok(token);
    assert.equal((await request('/api/transactions','POST',invoice)).id,prior.id);
    const next=await request('/api/transactions','POST',{...invoice,requestId:randomUUID()});
    assert.notEqual(next.id,prior.id);
@@ -220,6 +221,21 @@ try{
     assert.equal(Number((await reader.query('SELECT count(*) FROM sales_transactions WHERE id IN ($1,$2)',[prior.id,next.id])).rows[0].count),2);
    }finally{await reader.end();}
    console.log('Both Windows sessions replaced with original billing intact, replay deduplicated and new sale verified.');
+   const edit={...product,quantity:9,expectedStockQuantity:6,reason:'Verified post-outage adjustment'};
+   assert.equal((await request('/api/products/'+product.id,'PUT',edit)).quantity,9);
+   await request('/api/products/'+product.id,'PUT',edit,409);
+   assert.equal((await request('/api/customers/'+customer.id+'/credit','PUT',{creditLimit:110000})).creditLimit,110000);
+   const supplier=await request('/api/suppliers','POST',{name:'Reconnected supplier '+suffix});
+   const verify=createClient();
+   try{
+    await verify.connect();
+    assert.equal(Number((await verify.query('SELECT quantity FROM products WHERE id=$1',[product.id])).rows[0].quantity),9);
+    const edits=await verify.query("SELECT quantity FROM stock_logs WHERE product_id=$1 AND type='Stock Adjust'",[product.id]);
+    assert.equal(edits.rowCount,1);assert.equal(Number(edits.rows[0].quantity),3);
+    assert.equal(Number((await verify.query('SELECT credit_limit FROM customers WHERE id=$1',[customer.id])).rows[0].credit_limit),110000);
+    assert.equal((await verify.query('SELECT id FROM suppliers WHERE id=$1 AND shop_id=$2',[supplier.id,shopId])).rowCount,1);
+   }finally{await verify.end();}
+   console.log('Original operator resumed stock editing, customer credit settings and supplier entry without restarting.');
   }else{
   let observed,lastReady;
   await until(async()=>{

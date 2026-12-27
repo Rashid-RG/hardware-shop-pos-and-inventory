@@ -229,10 +229,15 @@ export default function POSView({
     id: '', name: '', phone: '', email: '', address: '',
     loyaltyBalance: 0, purchaseCount: 0,
   });
-  const [billingCustomerName, setBillingCustomerName] = useState<string>('');
+  // The first receipt lookup must see the same customer details as later renders.
+  const billingField = (value?: string) => {
+    const text = String(value || '').trim();
+    return text === '-' ? '' : text;
+  };
+  const [billingCustomerName, setBillingCustomerName] = useState<string>(()=>billingField(selectedCustomer.name));
   const [customerSearch, setCustomerSearch] = useState('');
-  const [billingCustomerPhone, setBillingCustomerPhone] = useState<string>('');
-  const [billingCustomerAddress, setBillingCustomerAddress] = useState<string>('');
+  const [billingCustomerPhone, setBillingCustomerPhone] = useState<string>(()=>billingField(selectedCustomer.phone));
+  const [billingCustomerAddress, setBillingCustomerAddress] = useState<string>(()=>billingField(selectedCustomer.address));
   const [selectedSalesRepId, setSelectedSalesRepId] = useState<string>(restoredDraft?.repId || '');
   const activeSalesReps = employees.filter(rep => rep.shopId === taxConfig.activeShopId && rep.name.trim());
   const [cart, setCart] = useState<CartItem[]>(restoredDraft?.cart || []);
@@ -602,13 +607,9 @@ export default function POSView({
   });
 
   useEffect(() => {
-    const normalize = (value?: string) => {
-      const text = String(value || '').trim();
-      return text === '-' ? '' : text;
-    };
-    setBillingCustomerName(normalize(selectedCustomer.name));
-    setBillingCustomerPhone(normalize(selectedCustomer.phone));
-    setBillingCustomerAddress(normalize(selectedCustomer.address));
+    setBillingCustomerName(billingField(selectedCustomer.name));
+    setBillingCustomerPhone(billingField(selectedCustomer.phone));
+    setBillingCustomerAddress(billingField(selectedCustomer.address));
   }, [selectedCustomer.id]);
 
   const availableWholesaleCustomers = customers.filter((c) => c.id !== 'cust-walkin' && c.shopId === taxConfig.activeShopId && [c.name, c.id, c.phone, c.email, c.address].some((value) => String(value || '').toLowerCase().includes(customerSearch.trim().toLowerCase())));

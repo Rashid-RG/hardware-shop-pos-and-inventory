@@ -64,6 +64,7 @@ try{
  fs.copyFileSync(path.join(app,'dist','index.html'),path.join(dist,'index.html'));
  const target=randomUUID();
  const beforeCommit=path.join(root,'before-commit-'+target),afterCommit=path.join(root,'after-commit-'+target);
+ const dropReply=path.join(root,'drop-reply-'+target);
  const crashFile=path.join(root,'crash-idle-'+target);
  const stallFile=path.join(root,'stall-commit-'+target);
  const pauseFile=path.join(root,'paused-'+target),resumeFile=path.join(root,'continue-'+target);
@@ -87,7 +88,8 @@ try{
    const reply='        const affirmative=result.rows.length===1&&result.rows[0]?.owned===true;';
    const state='const registeredDesktopNeedsWriterCheck=';
    const commitRead='const first=await lease.query<{owned:boolean}>(ownershipProbe);';
-   for(const key of [admit,reply,state,commitRead])assert.equal(original.split(key).length,2,key);
+   const afterSale='    if(result.replayed){\n      const saved=await loadStateFromNormalized();';
+   for(const key of [admit,reply,state,commitRead,afterSale])assert.equal(original.split(key).length,2,key);
    // Only in this temporary bundle. Throw on a fresh timer turn after
    // the same server that processed both invoices has become idle.
    const injection=`
@@ -101,6 +103,11 @@ try{
     },100);
    `;
    const contents=original.replace(state,injection+'let delayOneReply=false;\n'+state)
+    .replace(afterSale,`if(fs.existsSync(${JSON.stringify(dropReply)})){
+      fs.unlinkSync(${JSON.stringify(dropReply)});
+      res.destroy();
+      await new Promise(done=>setTimeout(done,300));
+    }\n${afterSale}`)
     .replace(commitRead,`${commitRead}
       if(request?.open&&fs.existsSync(${JSON.stringify(stallFile)})){
         if(first.rows[0]?.owned!==true)throw Error('Expected a real ownership result');
@@ -209,6 +216,9 @@ try{
  const second=await prepare(restored.revision);
  fs.writeFileSync(stallFile,'delay one real foreground lock reply',{flag:'wx'});
  const next=await request('/api/transactions','POST',guarded(second.revision),200,shop);
+ // A reply can arrive before the post-wake ownership check settles. Match
+ // the UI, which waits for a fresh ready response before checking outcomes.
+ await idle();
  assert.equal((await resolve(second.revision)).state,'unconfirmed');
  assert.equal(await request('/api/invoice-draft','GET',undefined,200,shop),null);
  assert.equal((await request('/api/transactions','POST',guarded(second.revision),200,shop)).id,next.id);
@@ -320,6 +330,24 @@ try{
   }
   console.log('Protected checkout crash verified:',expected);
  }
+ const lost=await prepare(null);
+ await idle();
+ fs.writeFileSync(dropReply,'disconnect',{flag:'wx'});
+ await assert.rejects(request('/api/transactions','POST',guarded(lost.revision),200,shop),/fetch failed|socket|terminated/i);
+ assert.equal(fs.existsSync(dropReply),false);
+ await idle();
+ const lostHeaders={'X-ARS-Request-Id':lost.revision,'X-ARS-Request-Hash':createHash('sha256').update(JSON.stringify(guarded(lost.revision))).digest('hex')};
+ const recovered=await request('/api/transactions/checkout-outcome','GET',undefined,200,lostHeaders);
+ assert.equal(recovered.state,'saved');assert.equal(recovered.id,'tx-'+lost.revision);
+ assert.equal((await request('/api/transactions','POST',guarded(lost.revision),200,shop)).id,recovered.id);
+ const check=createClient();
+ try{
+  await check.connect();
+  assert.equal(Number((await check.query('SELECT quantity FROM products WHERE id=$1',[product.id])).rows[0].quantity),2);
+  assert.equal(Number((await check.query('SELECT count(*) FROM sales_transactions WHERE customer_id=$1',[customer.id])).rows[0].count),4);
+  assert.equal(Number((await check.query('SELECT credit_balance FROM customers WHERE id=$1',[customer.id])).rows[0].credit_balance),Number(prior.total)*4);
+ }finally{await check.end();}
+ console.log('Interrupted HTTP response after real COMMIT recovered once with exact receipt, stock and credit.');
  await close();
  console.log('Windows wake billing passed: delayed writer during checkout, temporary refusal, two invoices, duplicate prevention, stock and credit, two clean closes and one reopen.');
 }finally{

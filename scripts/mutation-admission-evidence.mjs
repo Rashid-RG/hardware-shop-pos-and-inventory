@@ -23,7 +23,27 @@ const serviceChecks=new Set([
 ]);
 export function createMutationAdmissionTracker(){
  const states=new WeakMap();
+ const checkouts=new WeakMap();
  return Object.freeze({
+  // Keep the write queue and busy checkpoint until the original handler
+  // finishes. Only a server-marked, revision-bound sale can opt in.
+  trackCheckout(response,requestId,shopId){
+   if(states.get(response)!=='admitted'||response.destroyed||response.writableEnded||
+      response.req?.method!=='POST'||response.req?.route?.path!=='/api/transactions'||
+      !shopId||!requestId||checkouts.has(response))throw Error('Checkout admission unavailable.');
+   let resolve;
+   const completion=new Promise(done=>{resolve=done;});
+   checkouts.set(response,completion);
+   // The caller supplies the row read back after the original COMMIT.
+   return invoice=>resolve(states.get(response)==='admitted'&&invoice?.id==='tx-'+requestId&&
+    invoice.shopId===shopId&&invoice.status==='Completed'&&
+    typeof invoice.invoiceNumber==='string'&&!!invoice.invoiceNumber.trim());
+  },
+  onInterruptedResponse(response,settle){
+   const pending=checkouts.get(response);
+   if(!pending)return settle(false);
+   void pending.then(ok=>settle(ok===true&&states.get(response)==='admitted'));
+  },
   queued(response){
    if(states.has(response))throw Error('Duplicate mutation admission.');
    states.set(response,'queued');
@@ -105,7 +125,11 @@ export function bindAdmittedDesktopResponse(response,tracker,beginActivity){
   finish(ok,ok?undefined:desktopRequestFailureEvidence(response,finished));
  };
  response.once('finish',()=>settle(true));
- response.once('close',()=>{if(!response.writableFinished)settle(false);});
+ response.once('close',()=>{
+  if(!response.writableFinished)tracker.onInterruptedResponse(response,confirmed=>{
+   if(confirmed)finish(true);else settle(false);
+  });
+ });
 }
 
 // The route inventory is explicit: only server-owned business lookups and

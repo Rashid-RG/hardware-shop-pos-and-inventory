@@ -94,10 +94,10 @@ test('observation retries report failure without letting diagnostics affect prot
  assert.equal(reported,1);assert.deepEqual(result,receipt);
 });
 
-test('production full outage transfer is separately locked before opening any database session',async()=>{
+test('full outage transfer rejects unregistered sessions before opening a database connection',async()=>{
  const {transferLiveFullOutageWriter}=await import('../scripts/full-outage-idle-review.mjs');
  const {liveFullOutageWriterTransferEnabled}=await import('../scripts/writer-loss-closure-policy.mjs');
- assert.equal(liveFullOutageWriterTransferEnabled,false);
+ assert.equal(liveFullOutageWriterTransferEnabled,true);
  let touched=false;
  await assert.rejects(transferLiveFullOutageWriter({binding:{runtime:'unregistered'},client:{connect(){touched=true;}},exerciseReplacement:async()=>true},()=>{touched=true;return true;}),/not authorized/);
  assert.equal(touched,false);
