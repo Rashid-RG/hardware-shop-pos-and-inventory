@@ -378,7 +378,7 @@ jobs:
       - name: Check unfinished drafts, resume after restart and confirmed saves
         if: github.ref == 'refs/heads/codex/ars-119-draft-recovery-test'
         run: |
-          node --test tests/work-recovery.test.mjs tests/workspace-resume.test.mjs tests/ars-customer-workspace.test.mjs tests/ars-staff-unsaved-editor.test.mjs tests/ars-product-unsaved-editor.test.mjs
+          node --test tests/work-recovery.test.mjs tests/workspace-resume.test.mjs tests/ars-customer-workspace.test.mjs tests/ars-staff-unsaved-editor.test.mjs tests/ars-product-unsaved-editor.test.mjs tests/ars-accounting-editor-modernization.test.mjs
           node tests/ui/check-workspace-resume.cjs
           node tests/ui/check-first-login-resume.cjs
           node tests/ui/check-draft-lifecycle.cjs
