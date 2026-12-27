@@ -64,8 +64,25 @@ test('the active stage finishes but a new checkout, backup or writer check defer
 test('the server settles background activity before a deferred writer check',()=>{
  const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
  const cycle=server.slice(server.indexOf('reportWork=runOperationalStages'),server.indexOf('const outstandingReportTimer='));
- assert.match(cycle,/\],quietBetweenStages\)/);
+ assert.match(cycle,/\],\(\)=>!deferredLookup&&quietBetweenStages\(\)\)/);
+ assert.match(cycle,/if\(deferredLookup&&desktopCheckpoint&&singleWriterLease\)\{void verifyWriterRead\(singleWriterLease,true\);return;/);
  assert.match(cycle,/backgroundMutationActive=false;finish\?\.\(settled\)[\s\S]*registeredDesktopNeedsWriterCheck\(\)[\s\S]*verifyWriterRead\(singleWriterLease,true\)/);
  assert.match(server,/preparedUpdateOnClose:checking\?null:/);
  assert.match(cycle,/takeDeferredCheck\(desktopUpdateMonitor.details\(\)\)[\s\S]*desktopUpdateMonitor.checkNow\(\)/);
+});
+
+test('unavailable report discovery defers the cycle before any report generation or delivery',async()=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ const {runInNewContext}=await import('node:vm');
+ const src=readFileSync(new URL('../backend/outstandingReports.ts',import.meta.url),'utf8');
+ const section=src.slice(src.indexOf('export async function runOutstandingSchedules')).replace('export ','');
+ const snapshots=[];
+ const run=runInNewContext(stripTypeScriptTypes(section)+'\nrunOutstandingSchedules',{console:{warn(){}},generateOutstandingSnapshot:async(_db,shop)=>snapshots.push(shop)});
+ assert.equal(await run({query:async()=>{throw Error('server starting');}}),false);
+ assert.deepEqual(snapshots,[]);
+ const db={query:async()=>({rows:[{shop_id:'a'},{shop_id:'b'}]})};
+ assert.equal(await run(db,()=>snapshots.length===0),false);
+ assert.deepEqual(snapshots,['a']);
+ assert.equal(await run(db),true);
+ assert.deepEqual(snapshots,['a','a','b']);
 });

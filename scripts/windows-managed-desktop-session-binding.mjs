@@ -7,7 +7,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {inspectOperationalRelease} from './installed-operational-restart.mjs';
 import {inspectWindowsPermanentRegistration} from './windows-repair-runtime-binding.mjs';
 import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
-import {readDesktopEvidence,parseDesktopEvidence,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent,checkpointName} from './windows-desktop-session-checkpoint.mjs';
+import {readDesktopEvidence,parseDesktopEvidence,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent,restartCheckpointName} from './windows-desktop-session-checkpoint.mjs';
 import {assertNoUnsettledIdlePublication} from './idle-operational-publication.mjs';
 
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
@@ -94,7 +94,7 @@ async function readManagedEvidence(client,loc,project,version,intent=undefined){
  const binding=await captureUnderGate(client,loc,project,version,intent);
  const record=readDesktopEvidence(path.join(loc.control,'instance.json'),8192),r=parseDesktopEvidence(record);
  if(r?.schema!==1||!same(r.project,project)||!Number.isSafeInteger(r.pid)||r.pid<1||typeof r.startedUtc!=='string'||!/^[1-9]\d{0,18}$/.test(r.startedUtc))throw Error('Invalid managed desktop instance.');
- const name=checkpointName(r.pipe),saved=readDesktopEvidence(path.join(loc.control,name)),p=parseDesktopEvidence(saved);
+ const name=restartCheckpointName(loc.control,r.pipe),saved=readDesktopEvidence(path.join(loc.control,name)),p=parseDesktopEvidence(saved);
  const {schema,kind,pid,pipe,sequence,phase,activationAllowed,checkout,...actual}=p;
  if(Object.hasOwn(p,'checkout')&&phase!=='busy')throw Error('Unexpected checkout marker.');
  if(schema!==1||kind!=='windows-desktop-session-checkpoint'||pid!==r.pid||pipe!==r.pipe||!Number.isSafeInteger(sequence)||sequence<2||activationAllowed!==false||!isDeepStrictEqual(actual,binding))throw Error('Managed desktop checkpoint does not prove settlement.');

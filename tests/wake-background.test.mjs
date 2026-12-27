@@ -80,12 +80,18 @@ test('an actual failed read during background work never gets retried as idle',a
   assert.equal(await f.check(),false);assert.equal(f.reads.length,1);assert.equal(f.losses(),1);
  }
 });
-test('no unbounded wait and no extra tries for a stuck background job',async()=>{
+test('a slow background job stays paused across deadlines and requires its own settlement',async()=>{
  const f=setup();let ticks=0;f.setTick(()=>assert.ok(++ticks<=40));f.setRead(timeout);
  assert.equal(await f.check(),false);assert.equal(f.reads.length,1);assert.equal(f.losses(),0);
  assert.equal(f.c.writerHeartbeatRetrying,true);
- for(let n=0;n<3;n++)assert.equal(await f.check(),false);
- assert.equal(f.losses(),1);assert.equal(f.c.failure,'Query read timeout');
+ for(let n=0;n<12;n++)assert.equal(await f.check(),false);
+ assert.equal(f.losses(),0);assert.equal(f.c.writerHeartbeatRetrying,true);
+ assert.equal(f.reads.length,13);
+ f.setRead(()=>true);
+ assert.equal(await f.check(),false,'ownership alone cannot release an unfinished job');
+ f.c.backgroundMutationActive=false;f.c.settledBackgroundEpoch=3n;f.c.backgroundCompletion.finish(true);
+ assert.equal(await f.check(),true);assert.equal(f.losses(),0);
+ assert.equal(f.c.writerHeartbeatRetrying,false);
 });
 test('a changed session or unsafe state blocks the fresh read during settlement',async()=>{
  for(const state of [{shutdownRequested:true},{desktopCheckpoint:null},{singleWriterLease:null},{databaseWriteHealthy:false},{interruptedWriteRequiresReview:true},{pendingMutationRequests:1},{manualBackupRunning:true},{startupGateHeld:true}]){
@@ -289,5 +295,32 @@ test('no recheck can bless changed, incomplete or failed work or a clock reversa
   });
   assert.equal(await f.check(),false,reason);assert.equal(f.losses(),1,reason);
   assert.equal(f.c.lastWriterVerificationAt,99000,reason);
+ }
+});
+
+test('idle timeouts beyond the wake window never become a durable incident on their own',async()=>{
+ for(const mode of ['resume','negative','transport','coded-timeout','other-checkpoint','epoch','commit']){
+  const f=setup({busy:false});
+  f.c.desktopCheckpoint.peekSettledCheckpoint=()=>({checkpointDigest:'a'.repeat(64)});
+  f.setRead(timeout);
+  assert.equal(await f.check(),false);
+  assert.equal(f.c.writerHeartbeatRetrying,true);
+  const early=f.reads.length;
+  for(let i=0;i<10;i++){
+   assert.equal(await f.check(),false);assert.equal(f.losses(),0);
+   assert.equal(f.reads.length,early+i+1);
+  }
+  f.setRead(()=>{
+   if(mode==='negative')return false;
+   if(mode==='transport')throw Error('Connection terminated');
+   if(mode==='coded-timeout')throw Object.assign(Error('Query read timeout'),{code:'ECONNRESET'});
+   if(mode==='other-checkpoint')f.c.changedDigest='b'.repeat(64);
+   if(mode==='epoch')f.c.writerActivityEpoch++;
+   if(mode==='commit')f.c.unresolvedCommit=true;
+   return true;
+  });
+  assert.equal(await f.check(),mode==='resume',mode);
+  assert.equal(f.losses(),mode==='resume'?0:1,mode);
+  if(mode==='resume')assert.equal(f.c.writerHeartbeatRetrying,false);
  }
 });

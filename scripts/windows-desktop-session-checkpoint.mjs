@@ -20,6 +20,18 @@ export function checkpointName(pipe){
  if(!pipeOk(pipe))throw Error('Invalid desktop session identity.');
  return 'session-checkpoint-'+pipe.slice(8)+'.json';
 }
+// Only a missing file permits the second copy. A changed or unreadable
+// primary is conflicting evidence and must never be silently replaced.
+export function restartCheckpointName(control,pipe){
+ const primary=checkpointName(pipe);
+ try{fs.lstatSync(path.join(control,primary));return primary;}
+ catch(error){if(error.code!=='ENOENT')throw error;}
+ const reserve=primary+'.reserve';
+ const saved=parseDesktopEvidence(readDesktopEvidence(path.join(control,reserve)));
+ if(saved.pipe!==pipe||!['idle','drained'].includes(saved.phase)||Object.hasOwn(saved,'checkout'))
+  throw Error('No settled desktop checkpoint available.');
+ return reserve;
+}
 export function readDesktopEvidence(p,max=65536){
  const s=fs.lstatSync(p);
  if(!s.isFile()||s.nlink!==1||s.size<1||s.size>max||!same(fs.realpathSync(p),p))throw Error('Invalid desktop restart evidence.');
@@ -100,14 +112,9 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
    return true;
   }catch{return false;}
  };
- // Keep a single durable record. A torn overwrite fails JSON/digest checks.
- // Flush the busy transition before admitting any new operation.
- const publish=(next,initial=false)=>{
-  if(next!=='busy'){checkout=null;checkoutOwner=null;}
-  const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-session-checkpoint',...identity,...(checkout?{checkout}:{}),sequence:++sequence,phase:next,activationAllowed:false})+'\n');
-  const old=initial?null:readDesktopEvidence(file);
-  if(old&&old.digest!==current)throw Error('Desktop checkpoint changed.');
-  const fd=fs.openSync(file,initial?'wx':'r+',0o600);
+ const reserve=file+'.reserve';
+ const persist=(target,raw,initial)=>{
+  const fd=fs.openSync(target,initial?'wx':'r+',0o600);
   try{
    const st=fs.fstatSync(fd);
    if(!st.isFile()||st.nlink!==1)throw Error('Invalid desktop checkpoint file.');
@@ -115,8 +122,34 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
    if(fs.writeSync(fd,raw,0,raw.length,0)!==raw.length)throw Error('Incomplete desktop checkpoint write.');
    fs.fsyncSync(fd);
   }finally{fs.closeSync(fd);}
-  const observed=readDesktopEvidence(file);
+  const observed=readDesktopEvidence(target);
   if(!observed.raw.equals(raw))throw Error('Desktop checkpoint write not verified.');
+  return observed;
+ };
+ const readCurrent=()=>{
+  try{return readDesktopEvidence(file);}
+  catch(error){
+   if(error.code!=='ENOENT'||active||fault||phase!=='idle'||hasRetainedDesktopCommitIntent(path.dirname(file)))throw error;
+   const other=readDesktopEvidence(reserve);
+   if(other.digest!==current)throw Error('Desktop checkpoint changed.');
+   return persist(file,other.raw,true);
+  }
+ };
+ // Invalidate the settled reserve BEFORE admitting work. Publish it last
+ // on a clean settlement. Neither a stale copy nor a busy one can be used
+ // to infer the outcome of an interrupted write.
+ const publish=(next,initial=false)=>{
+  if(!initial&&readCurrent().digest!==current)throw Error('Desktop checkpoint changed.');
+  if(next!=='busy'){checkout=null;checkoutOwner=null;}
+  const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-session-checkpoint',...identity,...(checkout?{checkout}:{}),sequence:++sequence,phase:next,activationAllowed:false})+'\n');
+  let newReserve=initial;
+  if(!initial){
+   try{if(readDesktopEvidence(reserve).digest!==current)throw Error('Desktop reserve changed.');}
+   catch(error){if(error.code!=='ENOENT')throw error;newReserve=true;}
+  }
+  if(next==='busy')persist(reserve,raw,newReserve);
+  const observed=persist(file,raw,initial);
+  if(next!=='busy')persist(reserve,raw,newReserve);
   current=observed.digest;phase=next;
  };
  publish('busy',true);
@@ -137,7 +170,7 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
   if(active!==0||fault||phase!=='idle')return undefined;
   try{
    if(hasRetainedDesktopCommitIntent(path.dirname(file)))return undefined;
-   const saved=readDesktopEvidence(file);
+   const saved=readCurrent();
    if(saved.digest!==current)return undefined;
    return Object.freeze({checkpointDigest:current,sequence,pid:identity.pid,pipe:identity.pipe});
   }catch{return undefined;}
@@ -274,7 +307,7 @@ function readDesktopRestartEvidence(loc,project,version){
  const binding=captureDesktopSessionBinding(loc,project,version);
  const record=readDesktopEvidence(path.join(loc.control,'instance.json'),8192),r=parseDesktopEvidence(record);
  if(r?.schema!==1||!same(r.project,project)||!Number.isSafeInteger(r.pid)||r.pid<1||typeof r.startedUtc!=='string'||!/^[1-9]\d{0,18}$/.test(r.startedUtc)||!pipeOk(r.pipe))throw Error('Invalid previous desktop process identity.');
- const name=checkpointName(r.pipe);
+ const name=restartCheckpointName(loc.control,r.pipe);
  const saved=readDesktopEvidence(path.join(loc.control,name)),p=parseDesktopEvidence(saved);
  const {schema,kind,pid,pipe,sequence,phase,activationAllowed,checkout,...actual}=p;
  if(Object.hasOwn(p,'checkout')&&phase!=='busy')throw Error('Unexpected checkout marker.');

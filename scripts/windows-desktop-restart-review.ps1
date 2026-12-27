@@ -91,6 +91,14 @@ function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[str
  if ($env:ARS_RUNTIME_ROOT -ine $runtime) {throw 'Desktop restart runtime mapping changed.'}
  $name='session-checkpoint-'+$record.pipe.Substring(8)+'.json'
  $checkpoint=Join-Path $control $name
+ $primaryCheckpoint=$checkpoint
+ # A missing primary may have an independently flushed settled copy.
+ # The signed reviewer rechecks its phase, identity and exclusive database
+ # ownership. Never prefer the reserve over an existing or damaged primary.
+ if (-not (Test-Path -LiteralPath $primaryCheckpoint) -and (Test-Path -LiteralPath ($primaryCheckpoint+'.reserve') -PathType Leaf)) {
+   $name+='.reserve'
+   $checkpoint=Join-Path $control $name
+ }
  if (-not (Test-Path -LiteralPath $checkpoint -PathType Leaf)) {
    $failure=[InvalidOperationException]::new('Previous session has no durable shutdown checkpoint. Retain its control record for support review. Reference ARS-DESKTOP-CHECKPOINT-MISSING.')
    $failure.Data['ArsDesktopRestartBlockedCode']='ARS-DESKTOP-CHECKPOINT-MISSING'
@@ -138,6 +146,7 @@ function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[str
  # Commit-intent evidence can never be retired by this path. Check it
  # again immediately before preserving the previous record.
  if (@(Get-ChildItem -LiteralPath $control -Force -ErrorAction Stop | Where-Object Name -like 'commit-intent-*').Count -ne 0) {throw 'Retained database commit intent requires protected review.'}
+ if ($checkpoint -cne $primaryCheckpoint -and (Test-Path -LiteralPath $primaryCheckpoint)) {throw 'Primary checkpoint changed during review.'}
  $prefix=if ($sameBoot -and $review.phase -ceq 'idle') {'idle-verified-instance-'} elseif ($sameBoot) {'drained-verified-instance-'} else {'reboot-verified-instance-'}
  $archive=Join-Path $control ($prefix+[guid]::NewGuid().ToString('N')+'.json')
  [IO.File]::Move($recordPath,$archive)

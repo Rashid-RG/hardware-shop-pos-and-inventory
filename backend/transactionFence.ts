@@ -10,7 +10,9 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
       const raw = typeof args[0] === 'string' ? args[0] : args[0]?.text;
       const sql = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
       const readOnlyBegin = sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY';
-      const begin = sql === 'BEGIN' || readOnlyBegin;
+      // Scheduled snapshots and reminders use repeatable-read transactions.
+      // Admit exactly that BEGIN through the same fence as a normal write.
+      const begin = sql === 'BEGIN' || readOnlyBegin || sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ';
       if (!begin && !['COMMIT', 'ROLLBACK'].includes(sql)) {
         // A checked-out client is NOT a license to execute unfenced SQL.
         // The only admission query is issued through the raw internal client
@@ -60,7 +62,7 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
         if (state.active) throw new Error('Nested transaction boundary rejected.');
         state.active = true;
         try {
-          const result = await original(state.readOnly && sql === 'BEGIN' ? 'BEGIN READ ONLY' : sql);
+          const result = await original(state.readOnly && !readOnlyBegin ? sql + ' READ ONLY' : sql);
           // Only the trusted admission callback may query before the fence
           // has been acquired. Keep the raw handle private and time-limited.
           let admitting = true;

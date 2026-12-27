@@ -9,7 +9,7 @@ export async function confirmIdleWriterHeartbeat(probe,{eligible,onRetry,activit
  catch(error){
   // node-postgres reports its client-side query deadline with this message.
   // All other errors, explicit ownership loss and uncertain writes fail closed.
-  if(error?.message!=='Query read timeout'||!initiallyEligible||!unchanged())throw error;
+  if(error?.message!=='Query read timeout'||'code' in error||!initiallyEligible||!unchanged())throw error;
   onRetry();
   if(!unchanged())throw error;
   const owned=await probe();
@@ -79,7 +79,7 @@ export async function confirmRegisteredIdleWriterHeartbeat(probe,{
   try{
    if((await probe())!==true)return false;
   }catch(error){
-   if(error?.message!=='Query read timeout'||!unchanged())throw error;
+   if(error?.message!=='Query read timeout'||'code' in error||!unchanged())throw error;
    timeout=error;
   }
   const finished=now();

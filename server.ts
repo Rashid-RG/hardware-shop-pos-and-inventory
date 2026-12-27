@@ -875,7 +875,7 @@ const registeredDesktopNeedsWriterCheck=()=>!!desktopCheckpoint&&!!singleWriterL
 let writerRecheckPending:{
   client:Client;session:NonNullable<typeof desktopCheckpoint>;epoch:bigint;
   cycle:typeof backgroundCompletion;needsCycle:boolean;digest?:string;
-  lastCheck:number;misses:number;
+  lastCheck:number;
 }|undefined;
 const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
   if(singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)return Promise.resolve(false);
@@ -916,12 +916,18 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
       };
       const pause=()=>{keepPaused=true;writerHeartbeatRetrying=true;return false;};
       let readStarted=0;
+      let observedIdle:string|undefined;
       const defer=()=>{
-        if(!session||(!writerRecheckPending&&!mayDelay))return false;
+        if(!session||shutdownRequested||startupGateHeld)return false;
+        // After the fast retries, a local query deadline still says nothing
+        // about ownership. Continue on the watchdog, one bounded read per
+        // tick. Only the original settled evidence can enter from idle.
+        if(!writerRecheckPending&&!mayDelay&&
+           (!observedIdle||session.peekSettledCheckpoint()?.checkpointDigest!==observedIdle))return false;
         const now=Date.now();
         const pending=writerRecheckPending??{client,session,cycle,epoch,needsCycle:beganWithTask,
-          lastCheck:readStarted,misses:0};
-        if(!Number.isFinite(now)||now<pending.lastCheck||now<readStarted||++pending.misses>3)return false;
+          lastCheck:readStarted,digest:mayDelay?undefined:observedIdle};
+        if(!Number.isFinite(now)||now<pending.lastCheck||now<readStarted)return false;
         evidence(pending);
         pending.lastCheck=now;
         writerRecheckPending=pending;
@@ -974,7 +980,7 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         readStarted=started;
         delayError=undefined;
         const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]).catch((error:unknown)=>{
-          if(error instanceof Error&&error.message==='Query read timeout')delayError=error;
+          if(error instanceof Error&&error.message==='Query read timeout'&&!('code' in error))delayError=error;
           throw error;
         });
         const affirmative=result.rows.length===1&&result.rows[0]?.owned===true;
@@ -996,7 +1002,6 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         }
         const after=evidence(pending);
         pending.lastCheck=end;
-        pending.misses=0;
         // A job that finished during this probe needs another read bracketed
         // by the same settled checkpoint on the next watchdog tick.
         if(!before||!after)return pause();
@@ -1021,7 +1026,6 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
       }
       // Only an already-running read may finish during ordinary close.
       // Keep admission shut and require its exact original idle evidence.
-      let observedIdle:string|undefined;
       const heartbeatOptions={
         eligible:()=>singleWriterLease===client&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&(!shutdownRequested||!!observedIdle)&&pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning&&!startupGateHeld,
         activityEpoch:()=>writerActivityEpoch,
@@ -1044,7 +1048,7 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
           const elapsed=Date.now()-firstReadAt;
           if(!beganDuringBackground||(!backgroundMutationActive&&settledBackgroundEpoch!==epoch)||!backgroundOnly()||
              reads!==1||firstReadAt<=0||!Number.isFinite(elapsed)||elapsed<=8000||
-             !(error instanceof Error)||error.message!=='Query read timeout')throw error;
+             !(error instanceof Error)||error.message!=='Query read timeout'||'code' in error)throw error;
           suspendedTimeout=error;
           return false;
         })
@@ -1288,7 +1292,7 @@ const assertWriterBeforeCommit = async () => {
          prior.cycle!==backgroundCompletion||prior.needsCycle||prior.digest||prior.lastCheck>wake)))
         throw Error('Wake request changed');
       writerHeartbeatRetrying=true;
-      writerRecheckPending??={client:lease,session,cycle:backgroundCompletion,epoch,needsCycle:false,lastCheck:wake,misses:0};
+      writerRecheckPending??={client:lease,session,cycle:backgroundCompletion,epoch,needsCycle:false,lastCheck:wake};
     }
     if(!writerHeartbeatRetrying||!current())throw Error('Wake ownership unverified');
     const fresh=await lease.query<{owned:boolean}>({...ownershipProbe,values:[...ownershipProbe.values]});
@@ -11537,7 +11541,12 @@ async function startServer() {
     settledBackgroundEpoch=undefined;
     const completion=desktopCheckpoint?createBackgroundCompletion(cycleEpoch):undefined;
     backgroundCompletion=completion;
-    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('system-notifications',queueSystemNotifications),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail),observedBackgroundStage('customer-email-delivery',deliverCustomerEmail),observedBackgroundStage('owner-proof',refreshOwnerProof)],quietBetweenStages)
+    let deferredLookup=false;
+    const scheduledReports=async()=>{
+      const ready=await runOutstandingSchedules(pool,()=>backgroundAllowed()&&quietBetweenStages());
+      if(ready===false)deferredLookup=true;
+    };
+    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',scheduledReports),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('system-notifications',queueSystemNotifications),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail),observedBackgroundStage('customer-email-delivery',deliverCustomerEmail),observedBackgroundStage('owner-proof',refreshOwnerProof)],()=>!deferredLookup&&quietBetweenStages())
       .then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);})
       .finally(()=>{
         reportWork=null;backgroundMutationActive=false;finish?.(settled);
@@ -11548,6 +11557,7 @@ async function startServer() {
         // Settle the previous stage before checking a stale writer, so a
         // completed background task does not masquerade as an active write.
         if(!settled||shutdownRequested||interruptedWriteRequiresReview)return;
+        if(deferredLookup&&desktopCheckpoint&&singleWriterLease){void verifyWriterRead(singleWriterLease,true);return;}
         if(registeredDesktopNeedsWriterCheck()&&singleWriterLease){void verifyWriterRead(singleWriterLease,true);return;}
         if(desktopUpdateMonitor&&automaticDesktopUpdate?.takeDeferredCheck(desktopUpdateMonitor.details())){
           void desktopUpdateMonitor.checkNow();

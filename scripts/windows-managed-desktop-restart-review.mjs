@@ -8,7 +8,7 @@ import dotenv from 'dotenv';
 import {installedStartupLocations} from './installed-startup-evidence.mjs';
 import {installedDatabaseConnection} from './installed-database-host.mjs';
 import {reviewStoppedCheckout} from './windows-desktop-restart-protection.mjs';
-import {readDesktopEvidence,checkpointName,parseDesktopEvidence} from './windows-desktop-session-checkpoint.mjs';
+import {readDesktopEvidence,restartCheckpointName,parseDesktopEvidence} from './windows-desktop-session-checkpoint.mjs';
 import {inspectManagedDesktopRestartCheckpoint} from './windows-managed-desktop-session-binding.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
@@ -19,7 +19,7 @@ async function main(){
  const config=readDesktopEvidence(path.join(loc.runtime,'.env.local'));
  const c=new Client(installedDatabaseConnection('win32',dotenv.parse(config.raw)));
  const instance=parseDesktopEvidence(readDesktopEvidence(path.join(loc.control,'instance.json'),8192));
- const previous=parseDesktopEvidence(readDesktopEvidence(path.join(loc.control,checkpointName(instance.pipe))));
+ const previous=parseDesktopEvidence(readDesktopEvidence(path.join(loc.control,restartCheckpointName(loc.control,instance.pipe))));
  const evidence=previous.phase==='busy'&&previous.checkout?await reviewStoppedCheckout(c,loc,project,version,config.digest,true):await withMaintenanceSession(c,'hardware_pos_ars',scope=>withMaintenanceTableFence(c,scope,fence=>withExclusiveDesktopReview(c,fence,async strict=>{
   const first=await inspectManagedDesktopRestartCheckpoint(c,loc,project,version);
   if(config.digest!==first.binding.configurationDigest)throw Error('Managed configuration differs.');

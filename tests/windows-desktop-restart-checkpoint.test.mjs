@@ -606,3 +606,35 @@ test('only the original isolated checkout can retain a busy proof until crash re
  assert.equal(observeDesktopRestartEvidence(f.loc,f.project,f.binding.version).checkout,undefined);
  other();database();end();assert.equal(f.inspect().phase,'idle');
 });
+
+test('a missing primary can use only the matching settled reserve after sleep or restart',t=>{
+ for(const state of ['idle','drained','busy','startup','fault','intent','changed','other','absent']){
+  const f=fixture(t),c=f.create();
+  if(state!=='startup')c.startupFinished();
+  if(state==='drained')assert.equal(c.finishShutdown(true),true);
+  if(state==='busy')c.enter('request');
+  if(state==='fault')c.enter('database')(false);
+  if(state==='intent')fs.writeFileSync(path.join(f.loc.control,'commit-intent-pending'),'{}');
+  const reserve=f.file+'.reserve',original=fs.readFileSync(f.file);
+  assert.deepEqual(fs.readFileSync(reserve),original);
+  if(state==='changed')fs.writeFileSync(f.file,'{}');
+  else fs.unlinkSync(f.file);
+  if(state==='other')f.write(reserve,{...JSON.parse(original),pid:999});
+  if(state==='absent')fs.unlinkSync(reserve);
+  if(state==='idle'||state==='drained'){
+   const checked=f.inspect();
+   assert.equal(checked.phase,state);assert.equal(checked.checkpointDigest,digest(original));
+   assert.equal(checked.checkpointName,path.basename(reserve));
+   if(state==='idle'){
+    assert.equal(c.peekSettledCheckpoint().checkpointDigest,digest(original));
+    assert.deepEqual(fs.readFileSync(f.file),original);
+    const done=c.enter('request');
+    assert.equal(JSON.parse(fs.readFileSync(reserve)).phase,'busy');
+    done();assert.equal(f.inspect().phase,'idle');
+   }
+  }else{
+   assert.throws(f.inspect,state);
+   assert.equal(c.peekSettledCheckpoint(),undefined,state);
+  }
+ }
+});

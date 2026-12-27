@@ -2,6 +2,32 @@
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {throw 'Disposable Windows CI only.'}
 . (Join-Path $PSScriptRoot 'windows-desktop-restart-review.ps1')
+# Exercise the launcher clock without running a launcher or invoking Docker.
+$tokens=$null
+$parseErrors=$null
+$launcher=Join-Path $PSScriptRoot 'start-local.ps1'
+$tree=[Management.Automation.Language.Parser]::ParseFile($launcher,[ref]$tokens,[ref]$parseErrors)
+if ($parseErrors) {throw 'Invalid startup script.'}
+$defs=@($tree.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Update-ArsStartupWait'},$true))
+if ($defs.Count -ne 1) {throw 'Expected exactly one launcher deadline function.'}
+. ([scriptblock]::Create($defs[0].Extent.Text))
+$clock=[pscustomobject]@{Elapsed=[pscustomobject]@{TotalSeconds=2}}
+$clock | Add-Member -MemberType ScriptMethod -Name Restart -Value {$this.Elapsed.TotalSeconds=0}
+$progress=@{last=0;resumes=0}
+foreach ($seconds in @(2,45,90,120,160,180)) {
+ $clock.Elapsed.TotalSeconds=$seconds
+ Update-ArsStartupWait $clock $progress
+ if ($progress.last -ne $seconds -or $progress.resumes -ne 0) {throw 'Slow startup must still time out.'}
+}
+foreach ($resume in 1..3) {
+ $clock.Elapsed.TotalSeconds=28800
+ Update-ArsStartupWait $clock $progress
+ if ($clock.Elapsed.TotalSeconds -ne 0 -or $progress.last -ne 0 -or $progress.resumes -ne $resume) {throw 'Suspend consumed startup deadline.'}
+}
+$clock.Elapsed.TotalSeconds=28800
+Update-ArsStartupWait $clock $progress
+if ($progress.last -ne 28800 -or $progress.resumes -ne 3) {throw 'Startup extension must be bounded.'}
+Write-Host 'Launcher deadline and simulated overnight suspend checks passed.'
 $boot=Get-ArsDesktopBootTicks
 $record=[pscustomobject]@{schema=1;pid=[int]$PID;pipe=('ars-pos-'+'a'*32);startedUtc=([string]$boot)}
 $rejected=$false

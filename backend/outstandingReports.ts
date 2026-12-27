@@ -30,7 +30,19 @@ export async function generateOutstandingSnapshot(db:Pool,shopId:string){
  await c.query('COMMIT');return true;
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
 }
-export async function runOutstandingSchedules(db:Pool){
- const shops=(await db.query('SELECT shop_id FROM ars_outstanding_report_schedule WHERE enabled ORDER BY shop_id')).rows;
- for(const shop of shops)try{await generateOutstandingSnapshot(db,shop.shop_id);}catch(e){console.error('Outstanding scheduled snapshot failed',e);}
+export async function runOutstandingSchedules(db:Pool,canContinue=()=>true){
+ let shops:{shop_id:string}[];
+ try{
+  shops=(await db.query('SELECT shop_id FROM ars_outstanding_report_schedule WHERE enabled ORDER BY shop_id')).rows;
+ }catch(error){
+  // Only the read that discovers due reports can be deferred. No snapshot
+  // started. A failed transaction or release is tracked by the pool itself.
+  console.warn('Scheduled report lookup unavailable. Waiting for the next cycle.');
+  return false;
+ }
+ for(const shop of shops){
+  if(!canContinue())return false;
+  try{await generateOutstandingSnapshot(db,shop.shop_id);}catch(e){console.error('Outstanding scheduled snapshot failed',e);}
+ }
+ return true;
 }

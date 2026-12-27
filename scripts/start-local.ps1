@@ -174,6 +174,18 @@ function Test-DockerDaemon {
   try {return (Invoke-ArsDockerProbe 'info --format "{{.ServerVersion}}"').success}
   catch {return $false}
 }
+# Do not charge time spent asleep to a launch deadline. Measure between
+# completed probes. Even a slow CLI is bounded, and cannot extend the
+# window indefinitely. This helper grants no permission to launch.
+function Update-ArsStartupWait($Clock,[hashtable]$Progress) {
+  $now=$Clock.Elapsed.TotalSeconds
+  if (($now-$Progress.last) -gt 45 -and $Progress.resumes -lt 3) {
+    $Clock.Restart()
+    $Progress.resumes++
+    $now=0
+  }
+  $Progress.last=$now
+}
 function Assert-ArsLocalDockerContext([switch]$AllowUnavailable) {
   if ($env:DOCKER_HOST -or $env:DOCKER_CONTEXT) {throw 'Docker environment overrides are unsupported for installed ARS. Select the local Docker Desktop context.'}
   $context=Invoke-ArsDockerProbe 'context show'
@@ -298,12 +310,22 @@ if ($windowsPilot) {
   $password=$passwordLines[0].Substring('ARS_WINDOWS_DB_PASSWORD='.Length)
   if ((Get-DatabaseUrlFromEnvFile) -cne "postgresql://ars:$password@127.0.0.1:5433/hardware_pos_ars") { throw 'Pilot database configuration mismatch.' }
   Publish-ArsStartupStage 'docker'
-  Assert-ArsLocalDockerContext
+  # A waking VM can be slow even answering "context show". An invalid or
+  # non-local context still throws before any engine access.
+  $contextDeadline=[Diagnostics.Stopwatch]::StartNew()
+  $contextProgress=@{last=0;resumes=0}
+  while (-not (Assert-ArsLocalDockerContext -AllowUnavailable)) {
+    Update-ArsStartupWait $contextDeadline $contextProgress
+    if ($contextDeadline.Elapsed.TotalSeconds -ge 90) {throw 'Local Docker context unavailable. No database changes were made.'}
+    Start-Sleep -Milliseconds 750
+  }
   # Do not inspect or start a container until the Docker engine is responsive.
   if (-not (Test-DockerDaemon)) {
     $null=Start-DockerDesktopIfAvailable
     $engineDeadline=[Diagnostics.Stopwatch]::StartNew()
+    $engineProgress=@{last=0;resumes=0}
     while (-not (Test-DockerDaemon)) {
+      Update-ArsStartupWait $engineDeadline $engineProgress
       if ($engineDeadline.Elapsed.TotalSeconds -ge 180) {throw 'Docker Desktop is not ready. Open Docker Desktop, wait for Engine running, then retry ARS. No database was created or replaced.'}
       Start-Sleep -Milliseconds 750
     }
@@ -311,9 +333,11 @@ if ($windowsPilot) {
   # The engine can answer info before the VM's container inventory is
   # ready after hibernation. Wait without creating any resources.
   $inventoryDeadline=[Diagnostics.Stopwatch]::StartNew()
+  $inventoryProgress=@{last=0;resumes=0}
   $db=Get-ArsPilotContainer
   while ($null -eq $db) {
-    if ($inventoryDeadline.Elapsed.TotalSeconds -ge 45) {throw 'Existing ARS database container is unavailable. No database was created or replaced.'}
+    Update-ArsStartupWait $inventoryDeadline $inventoryProgress
+    if ($inventoryDeadline.Elapsed.TotalSeconds -ge 120) {throw 'Existing ARS database container is unavailable. No database was created or replaced.'}
     Start-Sleep -Milliseconds 750
     $db=Get-ArsPilotContainer
   }
@@ -338,11 +362,15 @@ if ($windowsPilot) {
   # Test-NetConnection process. A successful connection is followed by the
   # independent physical binding check below.
   $databaseDeadline=[Diagnostics.Stopwatch]::StartNew()
+  $databaseProgress=@{last=0;resumes=0}
   $nextContainerCheck=0
   $verifiedRunning=$false
   $firstContainerObservation=$true
   while ($true) {
-    if ($databaseDeadline.Elapsed.TotalSeconds -ge 90) {throw 'PostgreSQL is not ready or the registered credentials were rejected. No replacement database was created.'}
+    $beforeResume=$databaseProgress.resumes
+    Update-ArsStartupWait $databaseDeadline $databaseProgress
+    if ($beforeResume -ne $databaseProgress.resumes) {$nextContainerCheck=0;$verifiedRunning=$false;$firstContainerObservation=$false}
+    if ($databaseDeadline.Elapsed.TotalSeconds -ge 180) {throw 'PostgreSQL is not ready or the registered credentials were rejected. No replacement database was created.'}
     if ($databaseDeadline.Elapsed.TotalSeconds -ge $nextContainerCheck) {
       # Reuse the just-verified initial inspection for the fast path. On
       # every retry, fetch fresh state; authenticate and confirm again below.
@@ -525,7 +553,10 @@ if ($portProcess) {
     # Only a temporary readiness failure is retryable. Never open a
     # different release, start another writer, or kill an unknown listener.
     $reopenDeadline=[Diagnostics.Stopwatch]::StartNew()
-    while ($reopenDeadline.Elapsed.TotalSeconds -lt 30) {
+    $reopenProgress=@{last=0;resumes=0}
+    while ($true) {
+      Update-ArsStartupWait $reopenDeadline $reopenProgress
+      if ($reopenDeadline.Elapsed.TotalSeconds -ge 180) {break}
       Assert-ArsExistingDesktopIdentity $existing $existingDigest $owner
       $existingReadiness=Get-ArsDesktopReleaseReadiness $version $owner.Id
       if ($existingReadiness -eq 0) {

@@ -267,6 +267,15 @@ try{
  const saved=readDesktopEvidence(path.join(control,checkpointName(pipe)));
  assert.equal(saved.digest,observed.checkpointDigest);
  assert.equal((await reviewDesktopRestartUnderProtection(createClient(),loc,project,version)).phase,'idle');
+ // The primary disappeared after a verified idle process exit. Keep the
+ // original for comparison and re-run the full PostgreSQL exclusion review.
+ const primary=path.join(control,checkpointName(pipe));
+ fs.renameSync(primary,primary+'.fixture-original');
+ const redundant=await reviewDesktopRestartUnderProtection(createClient(),loc,project,version);
+ assert.equal(redundant.checkpointName,checkpointName(pipe)+'.reserve');
+ assert.equal(redundant.checkpointDigest,saved.digest);
+ assert.equal(redundant.phase,'idle');
+ console.log('Missing primary recovered from exact settled reserve under exclusive database review.');
  fs.renameSync(record,path.join(control,'idle-verified-instance-'+pipe+'.json'));
  token=undefined;
  pipe='ars-pos-'+randomUUID().replaceAll('-','');

@@ -384,7 +384,8 @@ test('reopening a registered desktop instance retries only temporary readiness a
  const b=launcher.slice(launcher.indexOf('if ($portProcess) {'),launcher.indexOf('# A successful Docker startup'));
  assert.match(b,/if \(\$RecoveryAuthorizationDigest\) \{throw/);
  assert.match(b,/Assert-ArsExistingDesktopIdentity \$existing \$existingDigest \$owner/);
- assert.match(b,/\$reopenDeadline.Elapsed.TotalSeconds -lt 30/);
+ assert.match(b,/Update-ArsStartupWait \$reopenDeadline \$reopenProgress/);
+ assert.match(b,/\$reopenDeadline.Elapsed.TotalSeconds -ge 180/);
  assert.match(b,/if \(\$existingReadiness -ne 2\)/);
  assert.match(b,/if \(\$existingReadiness -eq 0\) \{\s*Assert-ArsExistingDesktopIdentity[\s\S]*?Open-ArsDesktopWindow \$owner\.Id \$existing\.startedUtc\s*return/);
  assert.doesNotMatch(b,/catch\s*\{\s*\}|Start-Process|Stop-Process|Remove-Item/);

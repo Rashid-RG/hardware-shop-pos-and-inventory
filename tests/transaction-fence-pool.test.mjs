@@ -164,3 +164,19 @@ test('an uncertain database operation in an audited read scope still prevents no
  client.release();
  assert.deepEqual(events,[false]);
 });
+
+test('report and reminder repeatable reads retain isolation, writer protection and audited read restrictions',async()=>{
+ for(const readOnly of [true,false]){
+  const {client,pool,calls,flags,released}=fixture(undefined,undefined,()=>readOnly);
+  await pool.connect();
+  await assert.rejects(client.query('BEGIN ISOLATION LEVEL REPEATABLE READ; COMMIT'));
+  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+  assert.equal(calls[0],'BEGIN ISOLATION LEVEL REPEATABLE READ'+(readOnly?' READ ONLY':''));
+  assert.equal(calls[1],'fence');
+  if(readOnly)await assert.rejects(client.query('SET TRANSACTION READ WRITE'));
+  flags.fenceLost=true;
+  await assert.rejects(client.query('COMMIT'),/fence ownership/);
+  await client.query('ROLLBACK');client.release();
+  assert.equal(calls.includes('COMMIT'),false);assert.deepEqual(released,[undefined]);
+ }
+});

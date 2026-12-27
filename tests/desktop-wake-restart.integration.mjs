@@ -187,7 +187,7 @@ for(const pauseAt of [1,6,8])for(const outcome of ['owned','lost','changed','int
 }
 
 test('private PostgreSQL restart rolls back unfinished payment and cannot revive the original writer',{timeout:90000},async t=>{
- if(process.env.GITHUB_ACTIONS!=='true'||!['refs/heads/codex/windows-erp-resume-test','refs/heads/codex/ars-117-recovery-test'].includes(process.env.GITHUB_REF)
+ if(process.env.GITHUB_ACTIONS!=='true'||!['refs/heads/codex/windows-erp-resume-test','refs/heads/codex/ars-117-recovery-test','refs/heads/codex/ars-118-recovery-test'].includes(process.env.GITHUB_REF)
    ||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.ARS_WAKE_RESTART_CI!=='1')
   throw Error('Requires the hosted TEST workflow');
  const {default:pg}=await import('pg');
