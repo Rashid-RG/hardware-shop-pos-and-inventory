@@ -3,7 +3,7 @@ import {execFile} from 'node:child_process';
 import {lstat,mkdir,mkdtemp,link,rm,appendFile,realpath,readFile,writeFile,rename,readdir} from 'node:fs/promises';
 import {resolve,dirname,relative,isAbsolute,sep,join} from 'node:path';
 import {homedir} from 'node:os';
-import {createHash,createDecipheriv} from 'node:crypto';
+import {createHash,createDecipheriv,timingSafeEqual} from 'node:crypto';
 import {verifyBackup} from './verify-backup.mjs';
 import {recoveryMembers,parseEncryptedSets,firstCloudBackupVerified} from './cloud-recovery-download.mjs';
 import {assertCloudUploadAllowed,resolveBackupRclone,managedCredentialDirectory,protectManagedCredentials,prepareManagedConfigEncryption,managedPasswordCommand,managedConfigPasswordArgs,encryptedConfigHeader} from './backup-rclone.mjs';
@@ -383,4 +383,25 @@ export async function verifyBusinessDriveConnection(project,ownerEmail,accountId
    throw Error('Original protected Drive connection required.');
  assertRecoveredDriveAccount(await googleAccountId(ctx.settings,ownerEmail),accountId);
  return ctx.binding.settingsHash;
+}
+
+// A check of credentials held outside Windows. Only return a fixed summary.
+// The owner-bound Drive lock also checks the last recorded remote copy.
+export async function checkSavedRecoveryKit({mode,submitted,loadRecord,verifyOriginal}){
+ const validPair=k=>validKey(k?.password)&&validKey(k?.salt)&&k.password!==k.salt;
+ if(typeof verifyOriginal!=='function'||(mode!=='keys'&&mode!=='code'))throw Error('Invalid recovery check.');
+ if(mode==='keys'?!validPair(submitted):typeof loadRecord!=='function')throw Error('Recovery material required.');
+ // Fetch the account record through the approved device only. Never send
+ // original keys or the saved code to the remote service.
+ const saved=mode==='code'?await loadRecord():submitted;
+ if(!validPair(saved))throw Error('Invalid recovery material.');
+ let matched=false;
+ await verifyOriginal(async current=>{
+  if(matched||!validPair(current)||typeof current.driveAccountId!=='string'||!idPattern.test(current.driveAccountId))throw Error('Original Drive required.');
+  const equal=timingSafeEqual(Buffer.from(saved.password+saved.salt,'hex'),Buffer.from(current.password+current.salt,'hex'));
+  if(!equal||(mode==='code'&&saved.driveAccountId!==current.driveAccountId))throw Error('Recovery check failed.');
+  matched=true;
+ });
+ if(!matched)throw Error('Incomplete recovery check.');
+ return Object.freeze({checked:true,mode,operationalRecoveryAuthorized:false});
 }

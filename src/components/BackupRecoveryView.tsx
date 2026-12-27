@@ -6,6 +6,8 @@ import {GoogleDriveSetupWizard} from './GoogleDriveSetupWizard';
 import {driveLabel,dailyLabel as cloudDailyLabel} from '../utils/driveStatus.mjs';
 import {activateDaily,DriveCapacityRefusal} from '../utils/driveActivation.mjs';
 import {CloudRecoveryDownloadPanel} from './CloudRecoveryDownloadPanel';
+import {RecoveryKitCheck} from './RecoveryKitCheck';
+import {verifiedRecoveryReview,recoveryRows} from '../utils/replacementRecovery.mjs';
 import {CloudAccountPanel} from './CloudAccountPanel';
 import { Copy, DatabaseBackup, ShieldCheck, Cloud, HardDrive, RefreshCw, History, Settings, Search } from 'lucide-react';
 
@@ -89,13 +91,21 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
   const [recoveryConfirmation,setRecoveryConfirmation] = useState('');
   const [recoveryResult,setRecoveryResult] = useState<{target:string;counts:{products:string;customers:string;sales:string};packaging?:{status:string;invalidConfigurations?:number;invalidSaleSnapshots?:string;invalidPurchaseSnapshots?:string};includesUploads?:boolean;verifiedAt?:string;isolation?:string;uploadArchiveChecked?:boolean;recordCounts?:Record<string,string>;sourceEvidence?:{sourceComparison:string;tableCount:number};businessIntegrity?:{accounting:{status:string;journals?:string;unbalancedJournals?:string;orphanLines?:string};packaging:{status:string;negativeStock?:string;mixedStockModes?:string}};drillId?:string}|null>(null);
   const [recoveryError,setRecoveryError] = useState('');
-  const [recoveryPreflight,setRecoveryPreflight]=useState<{existingCoreRecords:boolean;blockers:string[];currentCounts:Record<string,string>;operationalRecoveryAuthorized:false;handoffEvidenceReady?:boolean}|null>(null);
+  const [recoveryPreflight,setRecoveryPreflight]=useState<{existingCoreRecords:boolean;blockers:string[];currentCounts:Record<string,string>;restoredCounts?:Record<string,string>;operationalRecoveryAuthorized:false;handoffEvidenceReady?:boolean}|null>(null);
   const [rollbackCandidate,setRollbackCandidate]=useState<{archive:string;testedAt:string;counts:Record<string,number>}|null>(null);
   const [handoffPassword,setHandoffPassword]=useState(''),[maintenanceRequest,setMaintenanceRequest]=useState<{requestId:string;expiresAt:number;copyId:string;drillId:string}|null>(null);
   const handoffRunning=React.useRef(false);
   React.useEffect(()=>{setHandoffPassword('');setMaintenanceRequest(null);},[authToken,downloadedCopy?.id,recoveryResult?.drillId]);
+  React.useEffect(()=>{
+    if(!maintenanceRequest)return;
+    const timer=window.setTimeout(()=>{
+      setMaintenanceRequest(null);setHandoffPassword('');setRecoveryPreflight(null);setRollbackCandidate(null);
+      setRecoveryError('The maintenance request expired. Review recovery readiness again.');
+    },Math.max(0,maintenanceRequest.expiresAt-Date.now()));
+    return ()=>window.clearTimeout(timer);
+  },[maintenanceRequest]);
   async function requestProtectedRecovery(){
-    if(handoffRunning.current||action||!downloadedCopy||!recoveryResult?.drillId||!recoveryPreflight?.handoffEvidenceReady||!handoffPassword)return;
+    if(handoffRunning.current||action||!downloadedCopy||!recoveryResult?.drillId||!trustedBackupConfirmed||!recoveryPreflight?.handoffEvidenceReady||!handoffPassword||maintenanceRequest)return;
     handoffRunning.current=true;
     const copy=downloadedCopy,drillId=recoveryResult.drillId,password=handoffPassword;
     setHandoffPassword('');
@@ -109,28 +119,48 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
     finally{setHandoffPassword('');setAction('');handoffRunning.current=false;}
   }
   const guidedRecoveryRunning=React.useRef(false);
+  const session=React.useRef(0);
+  React.useLayoutEffect(()=>{
+    setDownloadedCopy(null);setTrustedBackupConfirmed(false);setRecoveryConfirmation('');
+    setRecoveryResult(null);setRecoveryPreflight(null);setRollbackCandidate(null);setRecoveryError('');
+    return ()=>{session.current++;};
+  },[authToken]);
+  async function prepareAccountBackup(stem:string,request:()=>Promise<unknown>){
+    if(guidedRecoveryRunning.current||action||busy||cloudBusy||local?.running||local?.mode!=='windows-installed')
+      throw Error('Wait until this Windows PC is ready for recovery.');
+    guidedRecoveryRunning.current=true;
+    const generation=session.current;
+    setWorkspace('recovery');setAction('guided-recovery');setRecoveryError('');
+    setDownloadedCopy(null);setTrustedBackupConfirmed(false);setRecoveryArchive('');setRecoveryConfirmation('');
+    setRecoveryResult(null);setRecoveryPreflight(null);setRollbackCandidate(null);setMaintenanceRequest(null);
+    try{
+      const data:any=await request();
+      if(generation!==session.current)throw new DOMException('Session changed','AbortError');
+      if(!verifiedRecoveryReview(stem,data)){
+        const label:Record<string,string>={'download':'Download and checksum verification','isolated-test':'Isolated restore test','review':'Recovery readiness review'};
+        const phase=data?.state==='incomplete'?label[data.failedStage]:null;
+        throw Error((phase||'Recovery review')+' could not be confirmed. Use Find downloaded recovery copies to review retained files. Live data is unchanged.');
+      }
+      setDownloadedCopy({stem,id:data.copy.id});setTrustedBackupConfirmed(true);
+      setRecoveryResult(data.drill);setRecoveryPreflight(data.review);
+    }catch(error){
+      if(generation===session.current)setRecoveryError(error instanceof Error?error.message:'Recovery preparation unavailable.');
+      throw error;
+    }finally{setAction('');guidedRecoveryRunning.current=false;}
+  }
   async function prepareGuidedRecovery(stem:string){
     if(guidedRecoveryRunning.current||action||busy||cloudBusy||local?.running||local?.mode!=='windows-installed')return;
-    guidedRecoveryRunning.current=true;
+    const generation=session.current;
+    if(!await confirmation.ask({title:'Prepare trusted business backup',message:'Only continue if this backup belongs to your business and you trust its origin. ARS will download the selected copy, verify its files, test restoration in a separate PostgreSQL instance and review this computer. No live data will be replaced. Backup: '+stem,confirmLabel:'Prepare and verify backup'}))return;
+    if(generation!==session.current)return;
     try{
-      if(!await confirmation.ask({title:'Prepare trusted business backup',message:'Only continue if this backup belongs to your business and you trust its origin. ARS will download the selected copy, verify its files, test restoration in a separate PostgreSQL instance and review this computer. No live data will be replaced. Backup: '+stem,confirmLabel:'Prepare and verify backup'}))return;
-      setAction('guided-recovery');setRecoveryError('');setRecoveryResult(null);setRecoveryPreflight(null);setRollbackCandidate(null);setDownloadedCopy(null);setRecoveryArchive('');setRecoveryConfirmation('');setTrustedBackupConfirmed(false);
-      const r=await fetch('/api/backup/cloud-recovery-prepare',{method:'POST',headers:{Authorization:'Bearer '+authToken,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({stem,trustedBackupConfirmed:true,confirmation:'PREPARE TRUSTED RECOVERY COPY'})});
-      const data=await r.json();
-      if(!r.ok||data.operationalRecoveryAuthorized!==false||!['review-complete','incomplete'].includes(data.state))throw Error(data.error||'Recovery preparation unavailable.');
-      if(data.copy?.stem===stem&&typeof data.copy.id==='string'){
-        setDownloadedCopy({stem,id:data.copy.id});setTrustedBackupConfirmed(true);
-        if(data.drill?.success===true&&data.drill.operationalRecoveryAuthorized===false&&typeof data.drill.drillId==='string')setRecoveryResult(data.drill);
-      }
-      if(data.state==='review-complete'){
-        if(!data.copy||!data.drill||data.review?.operationalRecoveryAuthorized!==false||data.review.drillId!==data.drill.drillId)throw Error('Recovery review unavailable.');
-        setRecoveryPreflight(data.review);
-      }else{
-        const label:Record<string,string>={'download':'Download and checksum verification','isolated-test':'Isolated restore test','review':'Recovery readiness review'};
-        setRecoveryError((label[data.failedStage]||'Recovery preparation')+' was not confirmed. Verified copies are retained. Use Find downloaded recovery copies or retry the remaining check. No operational data was replaced.');
-      }
-    }catch(error){setRecoveryError(error instanceof Error?error.message:'Recovery preparation unavailable.');}
-    finally{setAction('');guidedRecoveryRunning.current=false;}
+      await prepareAccountBackup(stem,async()=>{
+        const r=await fetch('/api/backup/cloud-recovery-prepare',{method:'POST',headers:{Authorization:'Bearer '+authToken,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({stem,trustedBackupConfirmed:true,confirmation:'PREPARE TRUSTED RECOVERY COPY'})});
+        const data=await r.json();
+        if(!r.ok)throw Error(data.error||'Recovery preparation unavailable.');
+        return data;
+      });
+    }catch{/* The shared preparation reports the stopped stage in Recovery test. */}
   }
   async function prepareRollbackCandidate(){
     if(!downloadedCopy||!recoveryResult?.drillId||!recoveryPreflight||action)return;
@@ -517,13 +547,25 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
       </section>
     </section>
     {driveWizard&&<GoogleDriveSetupWizard authToken={authToken} reconnect={driveWizard==='reconnect'} recover={driveWizard==='recover'} onClose={()=>{setDriveWizard(null);setCloudMessage("Setup closed. Refresh connection status before trying again.");void checkCloud();}} onConnected={()=>{if(driveWizard==='recover'){setDiscover(true);setWorkspace('recovery');}void checkCloud();setDriveWizard(null);setCloudMessage(driveWizard==='recover'?'Recovery-only connection prepared. Select, download and verify an existing backup under Recovery test.':'Google Drive connection confirmed. Run an encrypted backup now and verify it before enabling the daily schedule.');}}/>}
+    {workspace==='backup'&&local?.mode==='windows-installed'&&cloudReady?.ready&&cloudReady.firstVerified&&!cloudReady.recoveryOnly&&
+      <section className="rounded-xl border border-slate-200 bg-white p-4">
+       <h3 className="font-semibold">Before replacing this PC</h3>
+       <p className="mt-1 text-sm">Keep both original keys outside this computer. Save the Google application registration separately. For a linked recovery code, open Business account &amp; device authorization.</p>
+       <RecoveryKitCheck authToken={authToken} disabled={busy||cloudBusy||!!action||local.running}/>
+      </section>}
     {showOptions&&<section className="space-y-1 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs">
-      <h3 className="font-bold">Recover an existing business</h3>
+      <h3 className="text-base font-bold">Recover an existing business</h3>
+      <ol className="list-decimal space-y-1 pl-5 text-sm">
+       <li>Sign in to the original Google Drive and use the same Google desktop application registration.</li>
+       <li>If the old PC is unavailable, choose both saved keys. A linked recovery code also works with independent device approval.</li>
+       <li>Check the backup date and business, then run the isolated test. Compare the recovered records with this computer before requesting maintenance.</li>
+      </ol>
+      <p className="font-semibold">Keep the original PC and backups. This build does not activate a recovered database for billing.</p>
       <p>With a recovery code, verify your registered email and open Business account &amp; device authorization below. With two recovery keys, use the original Google account. Only previously uploaded data can be recovered.</p>
       {cloudReady?.ready?<p>Open Recovery test to review dated copies. Check that uploads are included before choosing a backup.</p>:local?.mode==='windows-installed'&&local.enabled&&cloudReady?.setupAllowed===true&&cloudReady.checked?<button type="button" className="mr-4 rounded bg-blue-900 p-2 text-white" disabled={local.running||cloudBusy||busy||!!action||!!driveWizard} onClick={()=>setDriveWizard('recover')}>Use two recovery keys</button>:<p>Drive recovery needs the installed Windows database host and backup tools.</p>}
       <button type="button" className="underline" onClick={()=>setShowOptions(false)}>Dismiss</button>
     </section>}
-    <CloudAccountPanel authToken={authToken} onRecoveryConnected={()=>void checkCloud()}/>
+    <CloudAccountPanel authToken={authToken} onRecoveryConnected={()=>{setWorkspace('recovery');void checkCloud();}} onPrepare={prepareAccountBackup}/>
     {(workspace==='backup'||workspace==='recovery')&&<section className="rounded-xl border border-slate-200 bg-white p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -559,13 +601,27 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
       <CloudRecoveryDownloadPanel autoDiscover={discover} authToken={authToken} disabled={busy||cloudBusy||!!action||local.running} connected={!!cloudReady?.ready} canRestore={local.mode==='windows-installed'} onGuidedPrepare={prepareGuidedRecovery} onSelectCopy={copy=>{setDownloadedCopy(copy);setRecoveryArchive('');setTrustedBackupConfirmed(false);setRecoveryConfirmation('');setRecoveryResult(null);setRecoveryPreflight(null);setRollbackCandidate(null);}}/>
       {action==='guided-recovery'&&<p role="status" className="rounded-lg bg-slate-100 p-3 text-xs">Preparing the selected backup: download, isolated restoration and recovery review. Keep the application open. Your working database is not being replaced.</p>}
       <p className="text-xs text-slate-600">Restore a verified backup into a new isolated database. This does not replace the working database. Local archive tests retain their test database for inspection. Downloaded cloud copies use a disposable separate PostgreSQL instance without network access or live database volumes.</p>
-      <label className="block text-xs font-semibold">1. Choose a complete backup<select className="mt-1 block w-full rounded border p-2" value={recoveryArchive} disabled={!!action||busy||cloudBusy} onChange={e=>{setDownloadedCopy(null);setTrustedBackupConfirmed(false);setRecoveryArchive(e.target.value);setRecoveryConfirmation('');setRecoveryResult(null);}}><option value="">Select a backup</option>{history.filter(row=>row.complete).map(row=><option key={row.name} value={row.name}>{new Date(row.createdAt).toLocaleString()} · {row.name}</option>)}</select></label>
+      <label className="block text-xs font-semibold">1. Choose a complete backup<select className="mt-1 block w-full rounded border p-2" value={recoveryArchive} disabled={!!action||busy||cloudBusy} onChange={e=>{setDownloadedCopy(null);setTrustedBackupConfirmed(false);setRecoveryPreflight(null);setRollbackCandidate(null);setRecoveryArchive(e.target.value);setRecoveryConfirmation('');setRecoveryResult(null);}}><option value="">Select a backup</option>{history.filter(row=>row.complete).map(row=><option key={row.name} value={row.name}>{new Date(row.createdAt).toLocaleString()} · {row.name}</option>)}</select></label>
       {downloadedCopy&&<div className="rounded border border-amber-300 bg-amber-50 p-3 text-xs"><strong>Selected downloaded copy: {downloadedCopy.stem}</strong><label className="mt-2 flex items-start gap-2"><input type="checkbox" checked={trustedBackupConfirmed} disabled={!!action||local.running} onChange={e=>setTrustedBackupConfirmed(e.target.checked)}/> I trust the origin of this backup and confirm it is an ARS backup from our business. Checksums alone do not establish that a database archive is safe to execute.</label><button type="button" disabled={!!action} onClick={()=>{setDownloadedCopy(null);setTrustedBackupConfirmed(false);setRecoveryConfirmation('');}} className="mt-2 underline">Clear selection</button></div>}
       <label className="block text-xs font-semibold">2. Type RESTORE TEST to confirm<input className="mt-1 block w-full rounded border p-2" value={recoveryConfirmation} onChange={e=>setRecoveryConfirmation(e.target.value)} disabled={!!action||busy||cloudBusy} placeholder="RESTORE TEST"/></label>
       <button type="button" disabled={(!recoveryArchive&&!downloadedCopy)||(!!downloadedCopy&&!trustedBackupConfirmed)||recoveryConfirmation!=='RESTORE TEST'||!!action||busy||cloudBusy||local.running} onClick={recoverTest} className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white disabled:opacity-40">3. Run isolated recovery test</button>
       {action&&(action===recoveryArchive||action===downloadedCopy?.id)&&<p role="status" className="text-xs">Backup operation in progress. Do not start another restore.</p>}
       {recoveryError&&<p role="alert" className="text-xs text-rose-700">{recoveryError}</p>}
-      {recoveryResult&&<div role="status" className={'rounded-lg p-3 text-xs space-y-2 '+(recoveryResult.packaging?.status==='structural-check-passed'?'bg-emerald-50 text-emerald-900':'bg-amber-50 text-amber-900')}><strong>Isolated recovery test passed — operational recovery not authorized</strong>{recoveryResult.isolation==='separate-postgres-instance'&&<p>Separate temporary PostgreSQL instance · no live volume or published port. The test instance is removed after verification.</p>}<p className="break-all">{recoveryResult.target}</p><p>Products: {recoveryResult.counts.products} · Customers: {recoveryResult.counts.customers} · Sales: {recoveryResult.counts.sales}</p><p>Shared-stock integrity: {recoveryResult.packaging?.status==='structural-check-passed'?'Structural checks passed':recoveryResult.packaging?.status==='invalid'?'Invalid configurations or historical selling-unit snapshots detected':'Not fully verified'}</p>{recoveryResult.packaging?.status==='invalid'&&<p role="alert">Do not use this backup for operational recovery until the reported integrity issues have been reviewed.</p>}{recoveryResult.businessIntegrity&&<><p>Journal integrity: {recoveryResult.businessIntegrity.accounting.status==='structural-check-passed'?'Structural checks passed':recoveryResult.businessIntegrity.accounting.status==='invalid'?'Reconciliation required':'Schema incomplete'}</p>{recoveryResult.businessIntegrity.accounting.unbalancedJournals!==undefined&&<p>Unbalanced journals: {recoveryResult.businessIntegrity.accounting.unbalancedJournals} · orphan journal lines: {recoveryResult.businessIntegrity.accounting.orphanLines}</p>}{recoveryResult.businessIntegrity.packaging.negativeStock!==undefined&&<p>Negative stock records: {recoveryResult.businessIntegrity.packaging.negativeStock} · mixed stock modes: {recoveryResult.businessIntegrity.packaging.mixedStockModes}</p>}<p>Structural checks do not establish financial completeness or stock valuation.</p></>}{recoveryResult.sourceEvidence&&<p>Table fingerprints: {recoveryResult.sourceEvidence.tableCount} public tables scanned · {recoveryResult.sourceEvidence.sourceComparison==='all-public-tables-matched'?'All matched the source snapshot manifest':'Original source manifest unavailable; restored fingerprints recorded only'}.</p>}<p>Uploads: {recoveryResult.includesUploads?(recoveryResult.uploadArchiveChecked?'Archive checksum and decompression checked in isolation.':'Included in the selected backup; inspect recovered files separately.'):'Database-only archive; no uploaded-file coverage confirmed.'}</p>{recoveryResult.recordCounts&&<div className="grid grid-cols-2 gap-1">{Object.entries(recoveryResult.recordCounts).filter(([key])=>!['products','customers','sales_transactions'].includes(key)).map(([key,value])=><p key={key}>{key.replaceAll('_',' ')}: {value}</p>)}</div>}<p>Compare restored counts, inventory value and accounting balances with the original records. This is not a production restore.</p>{downloadedCopy&&recoveryResult.drillId&&<button type="button" disabled={!!action||busy||cloudBusy||local.running} onClick={()=>void reviewRecoveryTarget()} className="rounded border bg-white px-3 py-2 text-slate-900 font-semibold">Review recovery readiness</button>}{recoveryPreflight&&<div className="rounded border bg-white p-3 text-slate-900 space-y-2"><strong>{recoveryPreflight.existingCoreRecords?'Existing business records detected — protected':'No records detected in the eight checked tables'}</strong><p>This is an observation, not proof that the local installation is empty.</p><p>Current products: {recoveryPreflight.currentCounts.products} · customers: {recoveryPreflight.currentCounts.customers} · invoices: {recoveryPreflight.currentCounts.sales_transactions}</p>{recoveryPreflight.blockers.map(b=><p key={b}>{b}</p>)}{recoveryPreflight.handoffEvidenceReady&&<div className="rounded border p-3 space-y-2"><strong>Protected recovery request</strong><p>The isolated checks support a maintenance review. Your current data will be retained. This request does not authorize shutdown, switching or reopening.</p><label className="block">Current administrator password<input type="password" autoComplete="current-password" maxLength={128} className="block w-full rounded border p-2" disabled={!!action||busy||cloudBusy} value={handoffPassword} onChange={e=>setHandoffPassword(e.target.value)}/></label><button type="button" disabled={!!action||busy||cloudBusy||local.running||!handoffPassword} onClick={()=>void requestProtectedRecovery()} className="rounded border px-3 py-2 font-semibold disabled:opacity-40">Save protected recovery request</button>{maintenanceRequest&&maintenanceRequest.copyId===downloadedCopy?.id&&maintenanceRequest.drillId===recoveryResult.drillId&&<div role="status" className="rounded bg-slate-100 p-2"><p>Recovery request saved. No business data replaced.</p><p className="select-all break-all">Request ID: {maintenanceRequest.requestId}</p><p>Expires: {new Date(maintenanceRequest.expiresAt).toLocaleString()}</p><p>Native protected maintenance preparation is required. Operational restoration is not enabled from this screen.</p></div>}</div>}<button type="button" disabled={!!action||busy||cloudBusy||local.running} onClick={()=>void prepareRollbackCandidate()} className="rounded border px-3 py-2 font-semibold">Prepare and test local rollback backup</button>{rollbackCandidate&&<div className="rounded border p-2"><strong>Rollback candidate tested</strong><p className="break-all">{rollbackCandidate.archive}</p><p>Final shutdown-protected rollback backup and operational activation are still required.</p></div>}</div>}</div>}
+      {recoveryResult&&recoveryPreflight?.restoredCounts&&downloadedCopy&&<section className="rounded-lg border border-slate-200 bg-white p-4">
+       <h4 className="font-bold text-slate-900">Compare recovered records</h4>
+       <p className="mt-1 break-all text-xs text-slate-600">{downloadedCopy.stem}</p>
+       <p className="my-2 text-sm">{recoveryPreflight.existingCoreRecords?'This PC already contains business records. Preserve them before any replacement.':'The checked tables on this PC contain no business records. Other local data may still exist.'}</p>
+       <table className="w-full text-left text-sm tabular-nums">
+        <caption className="sr-only">Record counts from the isolated test and this computer</caption>
+        <thead><tr><th scope="col">Records</th><th scope="col" className="text-right">Backup</th><th scope="col" className="text-right">This PC</th></tr></thead>
+        <tbody>{recoveryRows.map(([key,label])=><tr key={key} className="border-t border-slate-200">
+         <th scope="row" className="py-1 font-normal">{label}</th>
+         <td className="text-right">{recoveryPreflight.restoredCounts?.[key]}</td><td className="text-right">{recoveryPreflight.currentCounts[key]}</td>
+        </tr>)}</tbody>
+       </table>
+       <p role="status" className="mt-3 text-sm font-semibold">{recoveryPreflight.handoffEvidenceReady?'Ready for maintenance review. Your working database remains unchanged.':'Further checks are required. Review the findings below.'}</p>
+      </section>}
+      {recoveryResult&&<div role="status" className={'rounded-lg p-3 text-xs space-y-2 '+(recoveryResult.packaging?.status==='structural-check-passed'?'bg-emerald-50 text-emerald-900':'bg-amber-50 text-amber-900')}><strong>Isolated recovery test passed — operational recovery not authorized</strong>{recoveryResult.isolation==='separate-postgres-instance'&&<p>Separate temporary PostgreSQL instance · no live volume or published port. The test instance is removed after verification.</p>}<p className="break-all">{recoveryResult.target}</p><p>Products: {recoveryResult.counts.products} · Customers: {recoveryResult.counts.customers} · Sales: {recoveryResult.counts.sales}</p><p>Shared-stock integrity: {recoveryResult.packaging?.status==='structural-check-passed'?'Structural checks passed':recoveryResult.packaging?.status==='invalid'?'Invalid configurations or historical selling-unit snapshots detected':'Not fully verified'}</p>{recoveryResult.packaging?.status==='invalid'&&<p role="alert">Do not use this backup for operational recovery until the reported integrity issues have been reviewed.</p>}{recoveryResult.businessIntegrity&&<><p>Journal integrity: {recoveryResult.businessIntegrity.accounting.status==='structural-check-passed'?'Structural checks passed':recoveryResult.businessIntegrity.accounting.status==='invalid'?'Reconciliation required':'Schema incomplete'}</p>{recoveryResult.businessIntegrity.accounting.unbalancedJournals!==undefined&&<p>Unbalanced journals: {recoveryResult.businessIntegrity.accounting.unbalancedJournals} · orphan journal lines: {recoveryResult.businessIntegrity.accounting.orphanLines}</p>}{recoveryResult.businessIntegrity.packaging.negativeStock!==undefined&&<p>Negative stock records: {recoveryResult.businessIntegrity.packaging.negativeStock} · mixed stock modes: {recoveryResult.businessIntegrity.packaging.mixedStockModes}</p>}<p>Structural checks do not establish financial completeness or stock valuation.</p></>}{recoveryResult.sourceEvidence&&<p>Table fingerprints: {recoveryResult.sourceEvidence.tableCount} public tables scanned · {recoveryResult.sourceEvidence.sourceComparison==='all-public-tables-matched'?'All matched the source snapshot manifest':'Original source manifest unavailable; restored fingerprints recorded only'}.</p>}<p>Uploads: {recoveryResult.includesUploads?(recoveryResult.uploadArchiveChecked?'Archive checksum and decompression checked in isolation.':'Included in the selected backup; inspect recovered files separately.'):'Database-only archive; no uploaded-file coverage confirmed.'}</p>{recoveryResult.recordCounts&&<div className="grid grid-cols-2 gap-1">{Object.entries(recoveryResult.recordCounts).filter(([key])=>!['products','customers','sales_transactions'].includes(key)).map(([key,value])=><p key={key}>{key.replaceAll('_',' ')}: {value}</p>)}</div>}<p>Compare restored counts, inventory value and accounting balances with the original records. This is not a production restore.</p>{downloadedCopy&&recoveryResult.drillId&&<button type="button" disabled={!!action||busy||cloudBusy||local.running} onClick={()=>void reviewRecoveryTarget()} className="rounded border bg-white px-3 py-2 text-slate-900 font-semibold">Review recovery readiness</button>}{recoveryPreflight&&<div className="rounded border bg-white p-3 text-slate-900 space-y-2"><strong>{recoveryPreflight.existingCoreRecords?'Existing business records detected — protected':'No records detected in the eight checked tables'}</strong><p>This is an observation, not proof that the local installation is empty.</p><p>Current products: {recoveryPreflight.currentCounts.products} · customers: {recoveryPreflight.currentCounts.customers} · invoices: {recoveryPreflight.currentCounts.sales_transactions}</p>{recoveryPreflight.blockers.map(b=><p key={b}>{b}</p>)}{recoveryPreflight.handoffEvidenceReady&&<div className="rounded border p-3 space-y-2"><strong>Protected recovery request</strong><p>The isolated checks support a maintenance review. Your current data will be retained. This request does not authorize shutdown, switching or reopening.</p><label className="block">Current administrator password<input type="password" autoComplete="current-password" maxLength={128} className="block w-full rounded border p-2" disabled={!!action||busy||cloudBusy} value={handoffPassword} onChange={e=>setHandoffPassword(e.target.value)}/></label><button type="button" disabled={!!action||busy||cloudBusy||local.running||!trustedBackupConfirmed||!!maintenanceRequest||!handoffPassword} onClick={()=>void requestProtectedRecovery()} className="rounded border px-3 py-2 font-semibold disabled:opacity-40">Save protected recovery request</button>{maintenanceRequest&&maintenanceRequest.copyId===downloadedCopy?.id&&maintenanceRequest.drillId===recoveryResult.drillId&&<div role="status" className="rounded bg-slate-100 p-2"><p>Recovery request saved. No business data replaced.</p><p className="select-all break-all">Request ID: {maintenanceRequest.requestId}</p><p>Expires: {new Date(maintenanceRequest.expiresAt).toLocaleString()}</p><p>Native protected maintenance preparation is required. Operational restoration is not enabled from this screen.</p></div>}</div>}<button type="button" disabled={!!action||busy||cloudBusy||local.running} onClick={()=>void prepareRollbackCandidate()} className="rounded border px-3 py-2 font-semibold">Prepare and test local rollback backup</button>{rollbackCandidate&&<div className="rounded border p-2"><strong>Rollback candidate tested</strong><p className="break-all">{rollbackCandidate.archive}</p><p>Final shutdown-protected rollback backup and operational activation are still required.</p></div>}</div>}</div>}
     </section>}
     <section hidden={workspace!=='advanced'} className="rounded-xl border border-slate-200 bg-white p-3"><h3 className="text-sm font-bold text-slate-800">Advanced setup, verification and recovery tools</h3>
     <div className="mt-2 space-y-2">

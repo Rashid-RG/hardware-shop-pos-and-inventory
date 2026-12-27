@@ -1,0 +1,100 @@
+name: ARS disaster recovery TEST
+on:
+  push:
+    branches:
+      - codex/ars-119-disaster-recovery-test
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ars-disaster-recovery-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  account-and-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Install the local encrypted storage fixture dependency
+        run: |
+          if ! command -v rclone; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends rclone
+          fi
+      - name: Exercise the broker, encrypted replacement and retained evidence
+        env:
+          ARS_ENCRYPTED_REPLACEMENT_CI: '1'
+        run: |
+          node --test tests/disaster-recovery.test.mjs tests/account-recovery-discovery.test.mjs tests/cloud-account-*.test.mjs tests/ars-replacement-cloud-recovery.test.mjs tests/drive-owner-setup.test.mjs
+          node --test tests/cloud-recovery-{guided,preflight,maintenance-request,source-verification,isolated-test,business-integrity,rollback-preparation,stage-uploads,upload-switch,readiness-resume,protected-rollback,latest-selection}.test.mjs tests/cloud-cutover-terminal-acknowledgement.test.mjs tests/windows-cloud-{recovery-hold,candidate-stage,cutover-admission}.test.mjs
+      - name: Check original and replacement PC screens in an isolated Chrome profile
+        run: node tests/ui/check-disaster-recovery.cjs
+      - name: Recheck the sleep and recovery interlock
+        run: node --test tests/workspace-resume.test.mjs tests/desktop-connection-presentation.test.mjs tests/desktop-wake-116.test.mjs tests/recovery-117.test.mjs
+  disposable-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-cloud-cutover-only
+          POSTGRES_DB: hardware_pos_ci
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hardware_pos_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Install local backup tools
+        run: |
+          if ! command -v rclone; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends rclone
+          fi
+      - name: Restore encrypted synthetic records on an empty networkless server
+        env:
+          ARS_REPLACEMENT_DRILL: disposable-only
+        run: node tests/disaster-recovery.postgres.mjs
+      - name: Verify protected switching, interrupted recovery and rollback on disposable PostgreSQL
+        env:
+          ARS_CLOUD_CUTOVER_CI: disposable-postgres
+          ARS_CLOUD_CUTOVER_CONTAINER: ${{ job.services.postgres.id }}
+        run: node --test tests/cloud-recovery-database-switch.test.mjs tests/windows-cloud-registration-switch.test.mjs
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Verify Windows credential protection and native maintenance exclusion
+        run: |
+          node --test tests/windows-account-credential-native.test.mjs
+          if ($LASTEXITCODE) { throw 'Credential isolation failed' }
+          node tests/windows-cloud-native-gate.acceptance.mjs
+      - run: npm run lint
+      - run: npm run build

@@ -26,7 +26,7 @@ export async function prepareGuidedCloudRecovery({stem,stillAllowed,download,tes
   const review=describeReview(receipt,counts);
   if(review?.drillId!==drill.drillId||review.operationalRecoveryAuthorized!==false||typeof review.handoffEvidenceReady!=='boolean')throw Error('Invalid recovery review.');
   await check();
-  return result('review-complete',{review});
+  return result('review-complete',{review:{...review,copyId:receipt.copyId,stem:receipt.stem}});
  }catch{
   // Retained copies and drill receipts can be selected in the existing
   // recovery interface after an interruption; never delete or substitute.

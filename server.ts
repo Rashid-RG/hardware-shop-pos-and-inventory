@@ -47,7 +47,7 @@ import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivab
 import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed} from './scripts/backup-rclone.mjs';
-import {driveWizardRequest,runDriveAuthorization,savedDriveOwner,freshDriveSetupStatus,configureFreshDrive,verifyRecoveryDrive,managedReconnectStatus,reconnectManagedDrive,withVerifiedManagedRecoveryKeys} from './scripts/drive-setup.mjs';
+import {driveWizardRequest,runDriveAuthorization,savedDriveOwner,freshDriveSetupStatus,configureFreshDrive,verifyRecoveryDrive,managedReconnectStatus,reconnectManagedDrive,withVerifiedManagedRecoveryKeys,checkSavedRecoveryKit} from './scripts/drive-setup.mjs';
 import {createAccountBrokerClient} from './scripts/account-broker-client.mjs';
 import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/windows-account-credentials.mjs';
 import {createManagedMailClient} from './scripts/managed-mail-client.mjs';
@@ -5699,6 +5699,50 @@ app.get('/api/backup/cloud-retention-review',requireRole(['Super Admin']),async(
   return res.json(result);
  }catch{return res.status(409).json({error:'Retention review unavailable. No backups were deleted.'});}
  finally{manualBackupRunning=false;}
+});
+// Check an offline kit on the original machine without replacing any keys,
+// enrolling a device, scheduling uploads, or opening a recovery request.
+app.post('/api/backup/cloud-recovery-check',requireRole(['Super Admin']),requireBusinessEmailOwner,accountBrokerLimiter,async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const {mode,currentPassword,deviceId,recoveryCode,password,salt,confirmation}=req.body||{};
+ const codeMode=mode==='code';
+ const allowed=()=>!res.destroyed&&!recoveryColdStart&&cloudWizardAvailable(req)&&localCloudRecoveryAllowed(req)&&manualBackupMode()==='windows-installed'&&backupChangeObservationAllowed()&&(!codeMode||accountBrokerEnabled());
+ if(!allowed()||accountOperation||manualBackupRunning)return res.status(409).json({error:'Use the original Windows backup computer when backup operations are idle.'});
+ if(confirmation!=='CHECK SAVED RECOVERY KIT'||typeof currentPassword!=='string'||!currentPassword||currentPassword.length>128||
+    (codeMode?(!accountIdValid(deviceId)||typeof recoveryCode!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(recoveryCode)||password!==undefined||salt!==undefined):
+     (mode!=='keys'||deviceId!==undefined||recoveryCode!==undefined||typeof password!=='string'||typeof salt!=='string'||password.length!==64||salt.length!==64)))
+  return res.status(400).json({error:'Select one saved recovery method and enter the administrator password.'});
+ accountOperation=true;writerActivityEpoch++;manualBackupRunning=true;
+ try{
+  const account=ownerEmailAccount(req),owner=await verifiedCloudOwner(req),sessionId=(req as AppRequest).authSessionId;
+  if(!account||!owner||!sessionId||await recoveryOnlyConnection())throw Error('Original owner required.');
+  const revision=getAuthRevision(account);
+  if(!await bcrypt.compare(currentPassword,account.passwordHash))throw Error('Owner confirmation failed.');
+  const stillCurrent=async()=>{
+   if(!allowed())return false;
+   const session=await pool.query('SELECT 1 FROM auth_sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>NOW()',[sessionId,account.id]);
+   const current=await verifiedCloudOwner(req),user=ownerEmailAccount(req);
+   return session.rowCount===1&&!!current&&!!user&&user.id===account.id&&getAuthRevision(user)===revision&&current.email===owner.email&&current.revision===owner.revision&&allowed();
+  };
+  if(!await stillCurrent())throw Error('Owner changed.');
+  const broker=codeMode?createAccountBrokerClient({origin:accountBrokerOrigin,store:createWindowsAccountCredentialStore(process.cwd()),allowed:accountBrokerEnabled,stillCurrent}):null;
+  const args={deviceId,expectedEmail:owner.email};
+  const assertCurrent=async()=>{
+   if(!await stillCurrent()||await recoveryOnlyConnection())return false;
+   if(broker&&!(await broker.inspectDevice(args)).envelopeExists)return false;
+   return stillCurrent();
+  };
+  const summary=await checkSavedRecoveryKit({
+   mode,submitted:codeMode?null:{password,salt},
+   loadRecord:async()=>{if(!broker)throw Error('Approved device required.');return broker.recoverKeys({...args,recoveryCode});},
+   verifyOriginal:(work:(keys:{password:string;salt:string;driveAccountId:string})=>Promise<void>)=>
+    withVerifiedManagedRecoveryKeys({project:process.cwd(),backupRoot,expectedOwnerEmail:owner.email,assertCurrent,work})
+  });
+  if(!await assertCurrent())throw Error('Recovery protection changed.');
+  return res.json(summary);
+ }catch{
+  return res.status(409).json({error:'Could not verify this recovery kit. Check the owner, saved credentials and original Drive connection. Keep all existing keys and backups.'});
+ }finally{manualBackupRunning=false;accountOperation=false;}
 });
 app.post('/api/backup/cloud-recovery-prepare',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
  res.set('Cache-Control','no-store');

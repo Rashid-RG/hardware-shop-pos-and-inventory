@@ -1,8 +1,15 @@
 import React,{useLayoutEffect,useRef,useState} from 'react';
 import {ShieldCheck,ExternalLink,RefreshCw} from 'lucide-react';
+import {RecoveryKitCheck} from './RecoveryKitCheck';
+import {verifiedRecoveryReview} from '../utils/replacementRecovery.mjs';
 type Device={deviceId:string;expiresAt:number};
 type Status={available:boolean;readOnlyDrive?:boolean;reason?:string;email?:string;devices?:Device[];pending?:{requestId:string;expiresAt:number}[]};
-export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:string;onRecoveryConnected?:()=>void}){
+type AccountProps={
+ authToken:string;
+ onRecoveryConnected?:()=>void;
+ onPrepare?:(stem:string,request:()=>Promise<unknown>)=>Promise<void>;
+};
+export function CloudAccountPanel({authToken,onRecoveryConnected,onPrepare}:AccountProps){
  const [state,setState]=useState<Status|null>(null),[open,setOpen]=useState(false),[password,setPassword]=useState(''),[enrollment,setEnrollment]=useState(''),[approval,setApproval]=useState(''),[pending,setPending]=useState(''),[url,setUrl]=useState(''),[phase,setPhase]=useState(''),[device,setDevice]=useState(''),[target,setTarget]=useState(''),[issued,setIssued]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
  const [recoveryCode,setRecoveryCode]=useState(''),[saved,setSaved]=useState(false),[recoveryMode,setRecoveryMode]=useState<'publish'|'connect'|null>(null);
  const [candidate,setCandidate]=useState<{stem:string;capturedAt:string;deviceId:string}|null>(null),[trusted,setTrusted]=useState(false);
@@ -57,9 +64,15 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
     if(!candidate||candidate.deviceId!==device||!trusted||!password)throw Error('Confirm the displayed backup and administrator password.');
     const selected=candidate;
     setCandidate(null);setTrusted(false);
-    const data=await call(action,{deviceId:selected.deviceId,currentPassword:password,stem:selected.stem,trustedBackupConfirmed:true,confirmation:'PREPARE TRUSTED RECOVERY COPY'});
+    const prepare=()=>call(action,{deviceId:selected.deviceId,currentPassword:password,stem:selected.stem,trustedBackupConfirmed:true,confirmation:'PREPARE TRUSTED RECOVERY COPY'});
+    if(onPrepare){
+     await onPrepare(selected.stem,prepare);
+     setMessage('Open Recovery test to compare the checked backup with this PC. Live data is unchanged.');
+     return;
+    }
+    const data=await prepare();
     if(data.operationalRecoveryAuthorized!==false)throw Error('Unexpected recovery authorization.');
-    if(data.state==='review-complete'&&data.copy?.stem===selected.stem&&data.review?.operationalRecoveryAuthorized===false){
+    if(verifiedRecoveryReview(selected.stem,data)){
      setMessage(data.review.handoffEvidenceReady===true?'Isolated verification passed. Review the retained recovery copy in Backup & Recovery before maintenance handoff. No live data was replaced.':'Recovery copy tested, but further evidence is required before maintenance handoff. Review the retained recovery copy below. No live data was replaced.');
     }else{setMessage('Preparation was not confirmed. Check retained recovery copies below before retrying. No operational restoration was authorized.');}
    }else if(action==='publish-recovery'||action==='retry-recovery'||action==='connect-recovery'){
@@ -102,6 +115,7 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
      <p className="break-all text-xs">Device request ID: {pending}</p>
      <button className={button} disabled={busy} onClick={()=>void run('status')}>Check sign-in status</button>
      {(phase==='pending-approval'||phase==='approved')&&<>{phase==='pending-approval'&&<label className="block">Device approval code<input type="password" autoComplete="off" maxLength={43} value={approval} disabled={busy} onChange={e=>setApproval(e.target.value)} className={input}/></label>}<button className={button} disabled={busy||!password||(phase!=='approved'&&!approval)} onClick={()=>void run('approve')}>Authorize this computer</button></>}
+     {phase==='pending-approval'&&<p className="text-xs text-slate-700">Use another authorized computer for this business to approve the request. If the old PC is unavailable, you can use both original encryption keys with the original Google account instead. Email alone cannot unlock a backup.</p>}
      <button className="ml-2 underline text-xs" disabled={busy} onClick={()=>{setPending('');setPhase('');setUrl('');setApproval('');}}>Start again</button>
     </>}
     {!!state.devices?.length&&<div className="space-y-2 border-t pt-3">
@@ -109,6 +123,7 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
      <button className={button} disabled={busy||!device} onClick={()=>void run('inspect')}>Verify device authorization</button>
      <div className="rounded-lg border p-3 space-y-2">
       <h4 className="font-semibold">Encrypted backup recovery</h4>
+      {!state.readOnlyDrive&&!!device&&!recoveryMode&&<RecoveryKitCheck authToken={authToken} deviceId={device} disabled={busy}/>}
       <p className="text-xs text-slate-600">{state.readOnlyDrive?
        'This PC has a read-only recovery connection. Find backups again using your saved code. This does not restore data or turn on uploads.':
        'On the original PC, protect your backup keys after a verified backup. On a replacement PC, use your saved code to find backups.'}</p>
