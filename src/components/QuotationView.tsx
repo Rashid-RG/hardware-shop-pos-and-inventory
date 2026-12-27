@@ -127,7 +127,7 @@ export default function QuotationView({
     const customer=customers.find(c=>c.id===saved.customerId&&c.shopId===taxConfig.activeShopId);
     if((saved.customerId&&!customer)||!saved.quoteItems.every(line=>products.some(p=>p.id===line.productId&&
       (!line.sellingUnitId||p.sharedStockUnits?.units.some(u=>u.id===line.sellingUnitId&&u.baseUnits===line.baseUnitsPerSaleUnit))))){
-      notify.warning('Quotation references changed. Check recent entries before continuing.');return;
+      notify.warning('Quotation references changed. Check unfinished entries before continuing.');return;
     }
     setSelectedCustomer(customer||null);setQuoteItems(saved.quoteItems);setQuoteDiscount(saved.quoteDiscount);
     setQuoteNotes(saved.quoteNotes);setValidUntil(saved.validUntil);setIsComposing(true);

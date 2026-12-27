@@ -11,7 +11,7 @@ export default function LandedCostApprovalPanel({shipmentId,reference,authToken,
  const [data,setData]=useState<Preview|null>(null),[error,setError]=useState(''),[evidence,setEvidence]=useState(''),[pending,setPending]=useState<Pending|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[revision,setRevision]=useState(0);
  const lock=useRef(false),key='ars:landed-approval:'+JSON.stringify([shopId,shipmentId]),scope=useRef(key);scope.current=key;
  useWorkspaceBlocker(()=>lock.current||busy);
- const closeApproval=()=>{if(lock.current||busy)return;if(!pending&&evidence.trim()&&!window.confirm('Discard the unrecorded approval evidence? No approval will be posted.'))return;onClose();};
+ const closeApproval=()=>{if(lock.current||busy)return;if(!pending&&evidence.trim()&&!window.confirm('Discard the unrecorded approval evidence? No approval will be posted.'))return;if(!pending)finishLandedCostDraft();onClose();};
  const endpoint='/api/ars/import-shipments/'+encodeURIComponent(shipmentId)+'/landed-cost';
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
  const money=(n:number)=>n.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});

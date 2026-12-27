@@ -392,7 +392,7 @@ export default function SupplierPurchaseView({
          !p.poItems.every(line=>products.some(v=>v.id===line.productId&&
            (!line.variantId||v.variants?.some(a=>a.id===line.variantId))&&
            (!line.sellingUnitId||v.sharedStockUnits?.units.some(u=>u.id===line.sellingUnitId&&u.baseUnits===line.baseUnitsPerPurchaseUnit))))){
-        notify.warning('The purchase catalog changed. Check recent entries before continuing.');return;
+        notify.warning('The purchase catalog changed. Check unfinished entries before continuing.');return;
       }
       setPoSupplierId(p.poSupplierId);setPoItems(p.poItems);setSelectedAddProductId(p.selectedAddProductId);
       setVariantId(p.variantId);setSellingUnitId(p.sellingUnitId);setAddQty(p.addQty);setAddCost(p.addCost);

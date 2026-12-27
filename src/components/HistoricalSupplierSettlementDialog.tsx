@@ -23,7 +23,7 @@ export default function HistoricalSupplierSettlementDialog({bill,authToken,shopI
  const lock=useRef(false),initialDate=useRef(date);
  const dirty=!!(amount||accountId||note)||method!=='Cash'||date!==initialDate.current;
  useWorkspaceBlocker(()=>lock.current||busy||!!pending||dirty);
- const closePayment=()=>{if(lock.current||busy||pending)return;if(dirty&&!window.confirm('Discard unrecorded payment details? No payment will be submitted.'))return;onClose();};
+ const closePayment=()=>{if(lock.current||busy||pending)return;if(dirty&&!window.confirm('Discard unrecorded payment details? No payment will be submitted.'))return;if(!pending)finishSupplierSettlementDraft();onClose();};
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
  const endpoint='/api/historical-payables/'+encodeURIComponent(bill.id);
  useEffect(()=>{const c=new AbortController();setReady(false);Promise.all([fetch('/api/financial-accounts',{headers,signal:c.signal,cache:'no-store'}),fetch(endpoint+'/payments',{headers,signal:c.signal,cache:'no-store'})]).then(async responses=>{const values=await Promise.all(responses.map(r=>r.json()));if(responses.some(r=>!r.ok)||values.some(v=>!Array.isArray(v)))throw Error('Unable to load payment accounts or history.');if(!c.signal.aborted){setAccounts(values[0]);setHistory(values[1]);setReady(true);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[authToken,shopId,bill.id,revision]);

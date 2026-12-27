@@ -65,7 +65,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
     if(uncertain||d.closingShiftId&&openShift?.id!==d.closingShiftId)return false;
     setFloatAmount(d.floatAmount);setActualCash(d.actualCash);setClosingNote(d.closingNote);
     setClosingShiftId(d.closingShiftId);
-  });
+  },uncertain,!!(floatAmount||actualCash||closingNote));
 
   const shiftDraftDirty=!!(floatAmount||actualCash||closingNote);
   useWorkspaceBlocker(()=>shiftLock.current||isBusy||shiftDraftDirty||uncertain);

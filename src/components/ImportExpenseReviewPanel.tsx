@@ -118,7 +118,7 @@ function CreditorPayments({approvalId,obligation,authToken,shopId,owner,canAppro
  const key='ars:import-settlement:'+JSON.stringify([owner||'',shopId,obligation.id]),lock=useRef(false),live=useRef(true);
  const paymentDirty=!!(accountId||amount||date||evidence);
  useWorkspaceBlocker(()=>lock.current||busy||!pending&&paymentDirty);
- const closePayment=()=>{if(lock.current||busy)return;if(!pending&&paymentDirty&&!window.confirm('Discard unrecorded creditor payment details? No payment will be submitted.'))return;onClose();};
+ const closePayment=()=>{if(lock.current||busy)return;if(!pending&&paymentDirty&&!window.confirm('Discard unrecorded creditor payment details? No payment will be submitted.'))return;if(!pending)finishCreditorPaymentDraft();onClose();};
  const url='/api/import-obligations/'+encodeURIComponent(obligation.id)+'/settlements',headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'};
  useEffect(()=>{live.current=true;if(owner)try{setPending(JSON.parse(localStorage.getItem(key)||'null'));setReady(true);}catch{setError('Unable to restore saved settlement request.');}return()=>{live.current=false;};},[key]);
  useEffect(()=>{const c=new AbortController();Promise.all([url,'/api/financial-accounts'].map(async path=>{const r=await fetch(path,{headers,signal:c.signal,cache:'no-store'});const d=await r.json();if(!r.ok||!Array.isArray(d))throw Error(d.error||'Unable to load creditor payments.');return d;})).then(([p,a])=>{if(!c.signal.aborted){setHistory(p);setAccounts(a.filter((x:Account)=>x.active&&['Office Cash','Bank'].includes(x.kind)));}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[url,revision]);

@@ -45,7 +45,9 @@ export function useWorkCopy<T extends Record<string,unknown>>(title:string,activ
    }else if(!active)return; // The screen's existing validated resume handler opens it.
    ctx.claim(incoming.slot);
    state.slot=incoming.slot;
-   state.base=active?value:'';state.last=workSnapshot(incoming.fields);
+   // Primary forms already display the restored values at claim time.
+   // Reverting a subsequent keystroke must not discard that unsaved work.
+   state.base=restore&&active?value:'';state.last=workSnapshot(incoming.fields);
    state.edited=true;state.reset=false;
    ctx.focus(state.slot);
    return;
@@ -63,7 +65,7 @@ export function useWorkCopy<T extends Record<string,unknown>>(title:string,activ
   if(!state.last||state.reset){
    state.base=state.last=value;state.reset=false;return;
   }
-  if(state.last===value||hold)return;
+  if(hold||state.last===value)return;
   state.last=value;
   if(value===state.base){
    if(state.slot)ctx.retire(state.slot);
@@ -127,7 +129,7 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
   retired.current.add(slot);
   if(deferredFocus.current?.slot===slot)deferredFocus.current=null;
   pending.current.delete(slot);
-  if(original.current?.slot===slot)original.current=null;
+  if(original.current?.slot===slot){original.current=null;initial.current=null;}
   journal.current?.retire(slot);
   try{vault.current?.remove(slot);}catch{fail();return;}
   slots.current.delete(slot);

@@ -169,7 +169,7 @@ export default function InventoryView({
     const p=products.find(item=>item.id===saved.selectedProductId);
     if(saved.selectedProductId&&(!p||saved.originalStock?.shopId!==taxConfig.activeShopId||
       saved.originalStock?.quantity!==p.quantity||saved.originalStock?.packaging!==packagingSignature(p))){
-      notify.warning('Stock changed. Review recent entries and current quantities before adjusting.');return;
+      notify.warning('Stock changed. Review unfinished entries and current quantities before adjusting.');return;
     }
     setOriginalStock(saved.originalStock);setSelectedProductId(saved.selectedProductId);
     setQtyDifference(saved.qtyDifference);setAdjustUnitId(saved.adjustUnitId);setAdjustType(saved.adjustType);

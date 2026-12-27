@@ -36,7 +36,7 @@ export default function ImportChargeRecovery({returnId,authToken,shopId,owner,ca
  try{localStorage.setItem(key,JSON.stringify(request));}catch{setError('Cannot safely save recovery request. Nothing posted.');return;}setSaved(request);await post(request);}
  const field='block w-full rounded border p-2 text-sm';
  return <section className="rounded-xl border bg-white p-4 space-y-3" aria-label="Import charge recovery">
- <div className="flex justify-between"><div><h3 className="font-semibold">Import charge recovery</h3><p className="text-xs text-slate-600">Purchase return {activeId}</p></div><button type="button" disabled={busy} onClick={onClose} className="text-sm underline">Close</button></div>
+ <div className="flex justify-between"><div><h3 className="font-semibold">Import charge recovery</h3><p className="text-xs text-slate-600">Purchase return {activeId}</p></div><button type="button" disabled={busy} onClick={()=>{if(!saved)finishImportChargeRecoveryDraft();onClose();}} className="text-sm underline">Close</button></div>
  {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
  {saved&&canPost&&<div className="rounded border p-3"><p className="text-sm">Saved recovery: {saved.chargeKind} · Rs. {saved.amount} · {saved.requestId}. Retry this exact request only.</p><button type="button" disabled={busy||!ready} onClick={()=>void post(saved)} className="rounded bg-slate-900 text-white px-3 py-2 disabled:opacity-50">Retry saved recovery</button></div>}
  {loading?<p role="status">Loading recovery information…</p>:<>

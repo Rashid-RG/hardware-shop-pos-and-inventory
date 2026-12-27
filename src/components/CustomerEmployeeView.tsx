@@ -193,17 +193,22 @@ export default function CustomerEmployeeView({
     if(selectedCustomerId!==invoice.customerId){setSelectedCustomerId(invoice.customerId);return false;}
     setCustomerFileTab('activity');setSelectedInvoiceId(invoice.id);return true;
   });
-  const finishCustomerDraft=useWorkCopy('Customer',isCustOpen,{custName,custPhone,custEmail,custAddress,custBalance});
-  const finishCustomerProfileDraft=useWorkCopy('Customer profile',!!editingCustomer,{editDetails,id:editingCustomer?.id},d=>{
+  const addCustomerDirty=!!(custName||custPhone||custEmail||custAddress||custBalance!==0);
+  const employeeDirty=!!(empName||empPhone||empEmail||empRole!=='Cashier'||empSalary!==3000||empAttendance!=='Present');
+  const finishCustomerDraft=useWorkCopy('Customer',isCustOpen,{custName,custPhone,custEmail,custAddress,custBalance},undefined,false,addCustomerDirty);
+  const finishCustomerProfileDraft=useWorkCopy('Customer profile',!!editingCustomer,{editDetails,id:editingCustomer?.id,original:editingCustomer&&{name:editingCustomer.name,phone:editingCustomer.phone,email:editingCustomer.email,address:editingCustomer.address}},d=>{
     if(!canOnboard||pendingCollection||viewMode!=='customers')return false;
-    const person=customers.find(c=>c.id===d.id&&c.id!=='cust-walkin');if(!person)return false;setEditingCustomer(person);
+    const person=customers.find(c=>c.id===d.id&&c.id!=='cust-walkin'&&(!collectionShopId||c.shopId===collectionShopId));
+    if(!person||!d.original||(['name','phone','email','address'] as const).some(k=>person[k]!==d.original?.[k]))return false;
+    setEditingCustomer(person);
     setEditDetails(d.editDetails);
   },!!pendingCollection);
   useWorkCopy('Credit limits',true,{creditEdit},d=>{
-    if(!canOnboard||viewMode!=='customers'||!Object.keys(d.creditEdit).every(id=>customers.some(c=>c.id===id)))return false;
-    setCreditEdit(d.creditEdit);
+    if(!canOnboard||viewMode!=='customers'||!Object.keys(d.creditEdit).every(id=>customers.some(c=>c.id===id&&id!=='cust-walkin'&&(!collectionShopId||c.shopId===collectionShopId))))return false;
+    // Keep each row independent. Only reveal rows belonging to this shop.
+    setVisibleCount(Math.max(12,customers.length));setCreditEdit(d.creditEdit);
   });
-  const finishStaffDraft=useWorkCopy('Staff',isEmpOpen,{empName,empPhone,empEmail,empSalary,empAttendance,empRole});
+  const finishStaffDraft=useWorkCopy('Staff',isEmpOpen,{empName,empPhone,empEmail,empSalary,empAttendance,empRole},undefined,false,employeeDirty);
   const finishCustomerPaymentDraft=useWorkCopy('Customer payment',!!paymentDraft,{paymentInvoiceId,paymentAmount,paymentMethod,paymentDate,paymentNote,destinationAccountId,customerId:paymentDraft?.id},d=>{
     if(pendingCollection||initialCollection||viewMode!=='customers')return false;
     const person=customers.find(c=>c.id===d.customerId&&c.id!=='cust-walkin');if(!person||d.paymentInvoiceId&&!transactions.some(t=>t.id===d.paymentInvoiceId&&t.customerId===person.id))return false;openCustomerPayment(person,d.paymentInvoiceId);
@@ -252,8 +257,8 @@ export default function CustomerEmployeeView({
     {custName,custPhone,custEmail,custAddress},v=>{setCustName(v.custName);setCustPhone(v.custPhone);setCustEmail(v.custEmail);setCustAddress(v.custAddress);});
   const staffCopy=useEntryDraft('staff',paymentDraftOwner,collectionShopId,currentRole,isEmpOpen&&canOnboard,
     {empName,empPhone,empEmail},v=>{setEmpName(v.empName);setEmpPhone(v.empPhone);setEmpEmail(v.empEmail);});
-  useResumeForm(isCustOpen?{customer:{custName,custPhone,custEmail,custAddress,custBalance}}:
-    isEmpOpen?{staff:{empName,empPhone,empEmail,empSalary,empAttendance,empRole}}:null,saved=>{
+  useResumeForm(isCustOpen&&addCustomerDirty?{customer:{custName,custPhone,custEmail,custAddress,custBalance}}:
+    isEmpOpen&&employeeDirty?{staff:{empName,empPhone,empEmail,empSalary,empAttendance,empRole}}:null,saved=>{
     if(pendingCollection||initialCollection)return;
     if(saved.customer&&viewMode==='customers'){
       const c=saved.customer;
@@ -300,7 +305,6 @@ export default function CustomerEmployeeView({
 
   // Only the contact editor and registration draft are compared here.
   // Credit changes and collection settlement retain their separate handlers.
-  const addCustomerDirty=!!(custName||custPhone||custEmail||custAddress||custBalance!==0);
   const editCustomerDirty=!!editingCustomer&&(['name','phone','email','address'] as const).some(key=>editDetails[key]!==editingCustomer[key]);
   const customerEditorBusy=isCustSubmitting||isEditingCustomer||customerSaveLock.current;
   const discardCustomerEditor=(kind:'add'|'edit')=>{
@@ -334,7 +338,6 @@ export default function CustomerEmployeeView({
     document.addEventListener('keydown',keydown);
     return ()=>document.removeEventListener('keydown',keydown);
   });
-  const employeeDirty=!!(empName||empPhone||empEmail||empRole!=='Cashier'||empSalary!==3000||empAttendance!=='Present');
   const employeeBusy=isEmpSubmitting||employeeSaveLock.current;
   const staffRoleLabel=(role:Role)=>role==='Cashier'?'Sales Representative':role;
   const discardEmployeeEditor=()=>{
@@ -509,7 +512,10 @@ export default function CustomerEmployeeView({
       notify.warning('Enter a valid credit limit amount.');
       return;
     }
-    if(value===Number(customer.creditLimit||0))return;
+    if(value===Number(customer.creditLimit||0)){
+      setCreditEdit(previous=>{const next={...previous};delete next[customerId];return next;});
+      return;
+    }
     try {
       await onSetCreditLimit(customerId, value);
       setCreditEdit(previous=>{

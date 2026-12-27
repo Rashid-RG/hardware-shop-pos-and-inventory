@@ -49,7 +49,7 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
   const closeReceiving=()=>{
     if(posting.current||saving||pendingReceipt)return;
     if(draftDirty&&!window.confirm('Discard these unrecorded receiving quantities and note? Stock will not change.'))return;
-finishStockReceiptDraft();    onClose();
+    finishStockReceiptDraft();onClose();
   };
   useEffect(()=>{
     const keydown=(event:KeyboardEvent)=>{if(event.key!=='Escape'||event.defaultPrevented||event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;event.preventDefault();closeReceiving();};
