@@ -48,6 +48,43 @@ async function fixture(){
  await delay(500);
  if(writes||invalid||reads!==2||refreshed!==1)throw Error('Unexpected request or repeated checkout');
  root.unmount();
+ // Cold restart has no sessionStorage. Reopen only the exact prepared
+ // invoice after a successful retirement. Then simulate losing the reply
+ // in an already-open tab with exactly the same editor fields.
+ const product={id:'p',name:'Bolt',sku:'B',category:'Hardware',shopId:'shop',sellingPrice:120,costPrice:80,quantity:12};
+ const customer={id:'c',name:'Fixture buyer',shopId:'shop',creditLimit:5000,creditBalance:0,phone:'',address:''};
+ const rep={id:'r',name:'Fixture agent',shopId:'shop'};
+ const emptyCheque={chequeNumber:'',issuingBank:'',drawerName:'',dueDate:'',note:'',amount:''};
+ const draft={schema:1,lines:[{productId:'p',quantity:2,discount:0,catalogUnitPrice:120}],customerId:'c',salesRepId:'r',
+   customerName:customer.name,customerPhone:'',customerAddress:'',discountMode:'amount',discountInput:'0',paymentMethod:'Credit Account',
+   invoiceAccountId:'',creditDueDate:'',creditEvidence:'',wholesaleMeta:{transportCharges:'',deliveryCharges:'',warrantyInformation:'',
+     dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''},
+   chequeSelected:false,chequeRows:[emptyCheque],multipleChequeAmounts:false,mixedSelected:false,mixedCash:'',mixedBank:'',mixedCashAccount:'',mixedBankAccount:''};
+ for(const warm of [false,true]){
+  const ref=crypto.randomUUID(),rotated=crypto.randomUUID(),stored={draft,checkoutRevision:ref,revision:ref,updatedAt:new Date().toISOString()};
+  const pending=JSON.stringify({requestId:ref,draftRevision:ref,recoveryVersion:1});
+  if(warm)sessionStorage.setItem(key,JSON.stringify({...JSON.parse(sessionStorage.getItem(key)),pending:true,requestBody:pending}));
+  let resolutions=0,unexpected=0;
+  window.fetch=async (url,options={})=>{
+   if(url==='/api/invoice-draft'&&(options.method||'GET')==='GET')return Response.json(stored);
+   if(url==='/api/transactions/checkout-outcome'&&options.method==='GET'&&warm)return Response.json({state:'unconfirmed'});
+   if(url==='/api/invoice-draft/resolve'&&options.method==='POST'&&JSON.parse(options.body).requestId===ref){
+    resolutions++;
+    return Response.json({...stored,state:'not-saved',revision:rotated});
+   }
+   unexpected++;throw Error('Unexpected request');
+  };
+  const page=createRoot(document.querySelector('main'));
+  page.render(React.createElement(POS,{billingPaused:false,products:[product],customers:[customer],employees:[rep],currentRole:'Cashier',cashierName:'TEST',
+   authToken:'test',draftOwner:'cashier',onRefreshDb:()=>{},taxConfig:{activeShopId:'shop',taxRate:0,currency:'LKR',storeName:'Demo',invoicePrefix:'TEST'}}));
+  await wait(warm?'Pending invoice did not resume':'Cold draft did not reopen',()=>{
+   const current=JSON.parse(sessionStorage.getItem(key));
+   return current?.pending===false&&current?.cart?.[0]?.quantity===2&&current.customer?.id==='c'&&current.repId==='r';
+  });
+  await delay(600);
+  if(resolutions!==1||unexpected||button('Retry exact invoice')||button('Continue saved draft'))throw Error('Unexpected invoice activity '+warm+' '+resolutions+' '+unexpected);
+  page.unmount();
+ }
  document.body.dataset.result='passed';
 }
 const dir=fs.mkdtempSync(path.resolve('.ars-checkout-wake-'));

@@ -24,6 +24,7 @@ const keys=[7180353,53152];
 function desktop(client,retryWait,checkpoint){
  let clock=Date.now(),tick,refreshes=0,losses=0,reads=0;
  const context={
+  Error,backgroundCompletion:undefined,settledBackgroundEpoch:undefined,
   client,singleWriterLease:client,SINGLE_WRITER_LOCK_CLASS:keys[0],SINGLE_WRITER_LOCK_ID:keys[1],
   singleFlightWriterRead:createWriterReadSingleFlight(),desktopWriterCheckDue:last=>desktopWriterCheckDue(last,clock),
   confirmIdleWriterHeartbeat,

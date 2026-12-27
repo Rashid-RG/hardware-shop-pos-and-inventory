@@ -59,9 +59,24 @@ export async function lookupCheckoutReceipt(body,request,signal){
 // request has not reached the server yet. No invoice or payment is submitted.
 export async function resolveInvoiceDraft(id,request,signal){
  if(signal.aborted||typeof id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id))return null;
- const response=await request('/api/invoice-draft/resolve',{method:'POST',signal,cache:'no-store',body:JSON.stringify({requestId:id})});
- if(!response.ok||signal.aborted)return null;
- const result=await response.json();
+ const result=await readDraftMutation(request('/api/invoice-draft/resolve',{method:'POST',cache:'no-store',body:JSON.stringify({requestId:id})}),signal);
  if(signal.aborted||result?.state!=='not-saved'||result.checkoutRevision!==id||result.revision===id||!result.draft)return null;
  return result;
+}
+
+// Stop waiting in the editor without cancelling an admitted database write.
+// The transport still owns its pending-write guard until it actually ends.
+export async function readDraftMutation(response,signal){
+ let cancel;
+ const closed=new Promise((_,reject)=>{
+  cancel=()=>reject(Error('Draft reply no longer current.'));
+  if(signal.aborted)cancel();
+  else signal.addEventListener('abort',cancel,{once:true});
+ });
+ try{
+  return await Promise.race([closed,Promise.resolve(response).then(async reply=>{
+   if(!reply.ok)throw Error('Draft reply unavailable.');
+   return reply.json();
+  })]);
+ }finally{signal.removeEventListener('abort',cancel);}
 }

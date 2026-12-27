@@ -442,7 +442,7 @@ jobs:
         run: node --import tsx --test tests/quotation-branding.integration.mjs
       - name: Frontend and server production build
         run: npm run build
-      - name: Verify pending checkout after wake in an isolated Chrome profile
+      - name: Verify pending checkout and automatic draft restoration after wake and restart in isolated Chrome
         if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || github.ref == 'refs/heads/codex/ars-117-recovery-test')
         run: node tests/ui/check-checkout-wake.cjs
       - name: Check ERP layouts, email, customer registration, offline practice and cleanup

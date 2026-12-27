@@ -38,7 +38,13 @@ export function watchApiWrites(target) {
   // A lost response must never turn a submitted form back into fresh input.
   if(write&&(path!=='/api/invoice-draft'||method!=='PUT'))target.dispatchEvent?.(new Event('ars:before-write'));
   pending++;
-  try{return original.call(target,input,init).finally(()=>{pending--;});}
+  // An interrupted POST can finish on the server even after fetch rejects.
+  // Wake the readiness monitor immediately. Never resend the operation.
+  const recheck=()=>{if(write)target.dispatchEvent?.(new Event('ars-write-interrupted'));};
+  try{return original.call(target,input,init).then(response=>{
+    if(response.status===503)recheck();
+    return response;
+  },error=>{recheck();throw error;}).finally(()=>{pending--;});}
   catch(error){pending--;throw error;}
  }
  target.fetch=watched;

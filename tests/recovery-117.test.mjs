@@ -91,3 +91,17 @@ test('stopped checkout requires exactly one complete, scoped result and refuses 
  assert.deepEqual(await inspect([],[],[draft]),{state:'draft'});
  for(const args of [[[],[],[]],[[receipt],[],[]],[[],[sale],[]],[[receipt],[sale],[draft]],[[{...receipt,fingerprint:'x'}],[sale],[]],[[receipt],[{...sale,shop_id:'b'}],[]],[[],[],[{...draft,email:'x'}]],[[],[],[{...draft,owner_created_at:'old'}]]])await assert.rejects(inspect(...args));
 });
+import {readDraftMutation} from '../src/utils/checkoutOutcome.mjs';
+test('closing the invoice UI never aborts a dispatched draft operation or creates a second request',async()=>{
+ const controller=new AbortController();
+ let finish,calls=0;
+ const target=Object.assign(new EventTarget(),{location:new URL('http://127.0.0.1:3000/'),fetch:()=>{calls++;return new Promise(resolve=>{finish=resolve;});}});
+ const watcher=watchApiWrites(target);
+ const posted=target.fetch('/api/invoice-draft',{method:'PUT'});
+ const read=readDraftMutation(posted,controller.signal);
+ controller.abort();
+ await assert.rejects(read,/no longer current/);
+ assert.equal(watcher.busy(),true);
+ finish(Response.json({state:'saved'}));await posted;
+ assert.equal(watcher.busy(),false);assert.equal(calls,1);watcher.dispose();
+});

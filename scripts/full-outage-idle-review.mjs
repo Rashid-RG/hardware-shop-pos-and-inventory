@@ -59,9 +59,12 @@ async function inspectOutageUnderFence({client,binding,evidence,local,reconstruc
  const financial=await inspectProtectedOutageFinancialControls(client,verify);
  await verify();
  const projection=compareIdleProjection(baseline,a.observationDigest);
- const returnedTables=baseline?.tableEvidence?await captureIdleTableEvidence(client,verify):undefined;
+ // Protected review scans all public tables and rechecks exclusion around
+ // every cursor read. Allow for Windows filesystem latency on the live path.
+ const budget={budgetMs:30000};
+ const returnedTables=baseline?.tableEvidence?await captureIdleTableEvidence(client,verify,budget):undefined;
  const publicTableBaselineStatus=compareIdleTableEvidence(baseline?.tableEvidence,returnedTables);
- const returnedCatalog=baseline?.catalogEvidence?await captureIdleCatalogEvidence(client,verify):undefined;
+ const returnedCatalog=baseline?.catalogEvidence?await captureIdleCatalogEvidence(client,verify,budget):undefined;
  const catalogBaselineStatus=compareIdleCatalogEvidence(baseline?.catalogEvidence,returnedCatalog);
  await verify();
  if(onReconstructed){if(!rebuilt?.state)throw Error('Reconstructed application state unavailable.');onReconstructed(rebuilt.state);await verify();}

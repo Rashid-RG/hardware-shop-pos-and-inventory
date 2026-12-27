@@ -221,10 +221,10 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
  const body=stripTypeScriptTypes(section)+'\nsubmitCheckout';
  const request=JSON.stringify({requestId:'7cdc7b81-2420-4782-83ef-ce407cb09561'});
  const invoice={id:'tx-'+JSON.parse(request).requestId,invoiceNumber:'INV-1',total:100};
- for(const scenario of ['blocked','popup-error','print-error','audit-error','epson','qr','refresh','unconfirmed','late-headers','late-json','other-sale','normal','save-only','retry-save','retry-print']){
+ for(const scenario of ['blocked','popup-error','print-error','audit-error','epson','qr','refresh','unconfirmed','buffered','late-headers','late-json','other-sale','normal','save-only','retry-save','retry-print']){
   const pendingPrint=!['save-only','retry-save'].includes(scenario);
   const delayed=scenario.startsWith('late-');
-  const needsCheck=delayed||scenario==='unconfirmed'||scenario==='other-sale';
+  const needsCheck=delayed||scenario==='buffered'||scenario==='unconfirmed'||scenario==='other-sale';
   let finish;
   const late=new Promise(resolve=>{finish=resolve;});
   let previews=0;
@@ -232,7 +232,7 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
   let submitting=false,uncertain=false,receipt,prints=0,audits=0,removed=0;
   const deps={
    readCheckoutReply:(pending,body)=>readCheckoutReply(pending,body,delayed?5:45000),
-   AbortSignal,checkoutLock,pendingPrint,billingPaused:false,epson:{target:scenario==='epson'},activeShopName:'TEST',draftKey:'draft',
+   pauseGeneration:{current:0},AbortSignal,checkoutLock,pendingPrint,billingPaused:false,epson:{target:scenario==='epson'},activeShopName:'TEST',draftKey:'draft',
    setCheckoutUncertain:v=>{uncertain=v;},setIsSubmitting:v=>{submitting=v;},setReceiptModel:v=>{receipt=v;},
    createPrintWindow:()=>{
     previews++;
@@ -248,6 +248,7 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
      assert.equal(options.signal,undefined);
      if(scenario==='late-headers')await late;
      return {ok:true,json:async()=>{
+      if(scenario==='buffered')deps.pauseGeneration.current++;
       if(scenario==='late-json')await late;
       return scenario==='other-sale'?{...invoice,id:'tx-other'}:invoice;
      }};

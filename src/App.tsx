@@ -102,6 +102,7 @@ export default function App() {
   const [desktopUpdate, setDesktopUpdate] = useState<string | null>(null);
   const [desktopConnection,setDesktopConnection]=useState('unknown');
   const pauseGeneration=React.useRef(0);
+  const [resumeGeneration,setResumeGeneration]=useState(0);
   const billingPaused=['checking','recovery-required','recovery-checking','protected','unavailable'].includes(desktopConnection);
   // Local diagnostic only: preserve the open invoice/workspace and never
   // retry a mutation, sign the user out, or reset database protection.
@@ -110,20 +111,26 @@ export default function App() {
     if(!sessionToken||!['localhost','127.0.0.1'].includes(window.location.hostname))return;
     const monitor=createDesktopReadinessMonitor({
       read:(signal:AbortSignal)=>fetch('/api/ready',{cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(8000)])}),
-      onPause:()=>{pauseGeneration.current++;setDesktopWritesPaused(window,true);},
-      show:(status:string)=>{setDesktopWritesPaused(window,status!=='ready');setDesktopConnection(status);}
+      onPause:()=>{pauseGeneration.current++;liveHydration.current.sequence++;setDesktopWritesPaused(window,true);},
+      show:(status:string)=>{
+        setDesktopWritesPaused(window,status!=='ready');
+        if(status==='ready')setResumeGeneration(pauseGeneration.current);
+        setDesktopConnection(status);
+      }
     });
     const check=(force=false)=>{if(document.visibilityState!=='hidden')void monitor.tick(force);};
     const wake=()=>check(true);
     const suspend=()=>monitor.suspend();
     const resume=()=>{void monitor.resume();};
+    const interrupted=()=>{if(!document.hidden)void monitor.resume();else monitor.suspend();};
+    window.addEventListener('ars-write-interrupted',interrupted);
     window.addEventListener('ars-system-suspend',suspend);
     window.addEventListener('ars-system-resume',resume);
     wake();
     const timer=window.setInterval(()=>check(),2000);
     window.addEventListener('focus',wake);
     document.addEventListener('visibilitychange',wake);
-    return ()=>{monitor.dispose();setDesktopWritesPaused(window,false);window.removeEventListener('ars-system-suspend',suspend);window.removeEventListener('ars-system-resume',resume);window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
+    return ()=>{monitor.dispose();window.removeEventListener('ars-write-interrupted',interrupted);setDesktopWritesPaused(window,false);window.removeEventListener('ars-system-suspend',suspend);window.removeEventListener('ars-system-resume',resume);window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
   },[sessionToken]);
   // Keep a manual close from racing an idle writer recheck. An operating
   // system shutdown still uses the existing native shutdown and evidence path.
@@ -481,8 +488,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // One fresh read after a confirmed reconnection. Keep the mounted
+    // editor and reject any older response from before suspension.
     if (hydrationScope) void handleRefreshDb();
-  }, [hydrationScope]);
+  }, [hydrationScope,resumeGeneration]);
 
   useEffect(() => {
     if (!authUser || !sessionToken) return;

@@ -657,7 +657,9 @@ async function adoptFullOutageReplacement(incident:ContinuityIncident,loc:Return
   replacement.on('error',lose);replacement.on('end',()=>lose(Error('Recovered writer ended.')));
   try{
     const outcome=await transferLiveFullOutageWriter({client:replacement,guardian,binding,evidence,baseline,reconstruct:reconstructProtectedState,
-      assertLocal:()=>local()&&(!incident.publication?eligible():true),
+      // Before publication, eligible already checks the incident, checkpoint,
+      // original observation and instance. Avoid duplicate file reads on every query.
+      assertLocal:()=>incident.publication?local():!failed&&desktopCheckpoint===checkpoint&&pool.totalCount===0&&eligible(),
       assertAdopted:()=>{
         if(singleWriterLease!==replacement||shutdownRequested||startupGateHeld)return false;
         if(databaseWriteHealthy&&!interruptedWriteRequiresReview)return JSON.stringify(liveSessionBinding(loc,false))===JSON.stringify(binding);

@@ -1,4 +1,4 @@
-import {checkCheckoutOutcome,resolveInvoiceDraft,readCheckoutReply} from '../utils/checkoutOutcome.mjs';
+import {readDraftMutation,checkCheckoutOutcome,resolveInvoiceDraft,readCheckoutReply} from '../utils/checkoutOutcome.mjs';
 import {useEpsonPaper} from './useEpsonPaper';
 import {ResumeContext} from './WorkspaceResume';
 import {canResumeInvoice} from '../utils/workspaceResume.mjs';
@@ -344,6 +344,8 @@ export default function POSView({
         }
         coldRecovery.current=verified.revision;
       }
+      if(recoverOpenEditor.current&&verified)coldRecovery.current=verified.revision;
+      recoverOpenEditor.current=false;
       setSavedInvoice(verified);setSavedAttached(false);
     }catch{if(generation===savedGeneration.current){setSavedInvoice(undefined);setSavedAttached(false);setSavedError('Saved draft status unavailable. Reload before continuing.');}}
     finally{if(generation===savedGeneration.current)setSavedBusy(false);}
@@ -756,7 +758,8 @@ export default function POSView({
     if(pending||savedError||setupDialog||isReviewOpen||confirmation.request)bookmark.current=null;
     if(!restoredDraft&&draftHasWork&&!savedAttached)userWorked.current=true;
     if(savedBusy)return;
-    if(!pending&&!billingPaused&&savedInvoice&&coldRecovery.current===savedInvoice.revision){
+    if(billingPaused)return;
+    if(!pending&&savedInvoice&&coldRecovery.current===savedInvoice.revision){
       coldRecovery.current='';bookmark.current=null;
       if(sameLocal){setSavedAttached(true);return;}
       if(!draftHasWork&&!customerSearch&&!descriptionDraft&&!setupDialog&&!confirmation.request&&!userWorked.current){
@@ -1643,10 +1646,9 @@ export default function POSView({
     const snapshot=makeEditableDraft();
     savedAction.current=true;setSavedBusy(true);
     try{
-      const reply=await authFetch('/api/invoice-draft',{method:'PUT',signal:AbortSignal.timeout(15000),
-        body:JSON.stringify({draft:snapshot,expectedRevision:savedInvoice?.revision??null,prepareCheckout:true})});
-      if(!reply.ok)throw Error('Draft confirmation unavailable.');
-      const data=await reply.json(),verified=validateSavedInvoiceDraft(data);
+      const data=await readDraftMutation(authFetch('/api/invoice-draft',{method:'PUT',
+        body:JSON.stringify({draft:snapshot,expectedRevision:savedInvoice?.revision??null,prepareCheckout:true})}),AbortSignal.timeout(15000));
+      const verified=validateSavedInvoiceDraft(data);
       if(data.state!=='saved'||verified.checkoutRevision!==verified.revision||!sameEditableDraft(verified.draft,snapshot))throw Error('Draft changed.');
       if(generation!==savedGeneration.current)return null;
       setSavedInvoice(verified);setSavedAttached(true);setSavedError('');
@@ -1742,6 +1744,7 @@ export default function POSView({
     if(checkoutLock.current)return;
     checkoutLock.current=true;
     setCheckoutUncertain(true);
+    const submittedAt=pauseGeneration?.current;
     const direct=!!epson.target&&printAfterSave;
     let printWindow:Window|null=null;
     let confirmedInvoice='';
@@ -1758,6 +1761,11 @@ export default function POSView({
         method: 'POST',
         body: requestBody,
       }),requestBody);
+      if(submittedAt!==pauseGeneration?.current){
+        closePreview();
+        notify.warning('Checking the saved invoice after reconnecting. Do not enter this sale again.');
+        return; // Never print from a buffered reply.
+      }
 
       if (response.ok) {
         // The sale is committed; never restore it as an unfinished invoice.
@@ -1800,7 +1808,7 @@ export default function POSView({
         setReceiptModel(txWithQr);
         notify.success(`Invoice ${completedTx.invoiceNumber} saved for ${completedTx.customerName}.`);
         setSelectedCopyType(printAfterSave?'Duplicate Copy':'Original Copy');
-        if(printAfterSave&&(direct||(printWindow&&!printWindow.closed))){
+        if(printAfterSave&&submittedAt===pauseGeneration?.current&&(direct||(printWindow&&!printWindow.closed))){
         try {
           const printAudit = await logInvoicePrint(txWithQr, 'Original Copy',direct);
           await loadInvoicePrintHistory(txWithQr);
@@ -1819,6 +1827,7 @@ export default function POSView({
           else notify.warning('Invoice saved. Printing could not be confirmed. Check the printer before using Print Invoice Copy. Do not repeat the sale.');
         }
         }else{
+          closePreview();
           if(printAfterSave)notify.warning('Invoice saved. The print window was unavailable. Use Print Invoice Copy. Do not repeat the sale.');
           void loadInvoicePrintHistory(txWithQr);
         }

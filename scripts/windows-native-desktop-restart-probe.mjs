@@ -461,7 +461,7 @@ try{
   pendingRequest.on('response',response=>response.resume());
   await until(async()=>{
    await draftLocker.query('SELECT pg_stat_clear_snapshot()');
-   const q=await draftLocker.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%SELECT revision,payload,updated_at FROM ars_editable_invoice_drafts WHERE%') AS waiting");
+   const q=await draftLocker.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%SELECT revision,payload,updated_at,checkout_revision FROM ars_editable_invoice_drafts WHERE owner_id=%') AS waiting");
    return q.rows[0]?.waiting===true;
   },'Invoice draft cancellation never reached the fenced database read.');
   assert.equal(parseDesktopEvidence(readDesktopEvidence(cancelFile)).phase,'busy','Draft hydration must retain busy evidence during its database transaction.');
