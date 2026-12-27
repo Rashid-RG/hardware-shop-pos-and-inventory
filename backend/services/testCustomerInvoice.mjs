@@ -5,6 +5,11 @@ import {holdCustomerInvoiceEmail} from './customerEmailDelivery.mjs';
 export async function queueTestInvoiceAtSale(client,invoice){
  const {shopId,customerId,id:invoiceId}=invoice;
  if(!shopId||!customerId||customerId==='cust-walkin')return false;
+ // The installed server owns transaction boundaries. Only the independent
+ // PostgreSQL test pool uses the ordinary SQL savepoint implementation below.
+ if(typeof client.withTestInvoiceQueue==='function'){
+  return client.withTestInvoiceQueue(scope=>holdCustomerInvoiceEmail(scope,{shopId,customerId,invoiceId}));
+ }
  await client.query('SAVEPOINT customer_invoice_mail');
  try{
   return await holdCustomerInvoiceEmail(client,{shopId,customerId,invoiceId});

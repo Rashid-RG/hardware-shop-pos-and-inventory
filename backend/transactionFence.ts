@@ -6,9 +6,51 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
     const state = { active: false, uncertain: false, boundary: false, pending: 0, readOnly: false };
     states.set(client, state);
     const original = client.query.bind(client);
+    // Only the TEST customer email queue gets this fixed, local savepoint.
+    // Keep client.query and pool.query closed to transaction-control SQL.
+    let plainWrite = false;
+    let invoiceFailed = false;
+    type QueueClient = {query: (text: string, values: unknown[]) => Promise<import('pg').QueryResult>};
+    Object.defineProperty(client, 'withTestInvoiceQueue', {
+      value: async (enqueue: (scope: QueueClient) => Promise<boolean>) => {
+        if (!plainWrite || !state.active || state.readOnly || state.uncertain || state.boundary ||
+            state.pending || invoiceFailed) throw Error('TEST invoice queue requires an idle, admitted checkout.');
+        // Exclude the outer client (including COMMIT) while the queue owns the savepoint.
+        state.boundary = true;
+        let live = false, busy = false;
+        const scope: QueueClient = {query: async (text, values) => {
+          if (!live || busy || typeof text !== 'string' || !/^(SELECT |INSERT INTO ars_customer_email_outbox\()/.test(text) ||
+              text.includes(';') || !Array.isArray(values)) throw Error('Invalid TEST invoice queue query.');
+          busy = true;
+          try { return await original(text, values); }
+          finally { busy = false; }
+        }};
+        try {
+          await original('SAVEPOINT customer_invoice_mail');
+          live = true;
+          let queued: boolean;
+          try { queued = await enqueue(scope); }
+          catch {
+            live = false;
+            if (busy) throw Error('Unsettled invoice queue query.');
+            await original('ROLLBACK TO SAVEPOINT customer_invoice_mail');
+            console.warn('Customer invoice queue unavailable. Review customer delivery history.');
+            queued = false;
+          } finally { live = false; }
+          if (busy) throw Error('Unsettled invoice queue query.');
+          await original('RELEASE SAVEPOINT customer_invoice_mail');
+          return queued;
+        } catch (error) {
+          // A failed savepoint boundary or unfinished statement requires a full rollback.
+          invoiceFailed = true;
+          throw error;
+        } finally { state.boundary = false; }
+      }
+    });
     client.query = ((...args: any[]) => {
       const raw = typeof args[0] === 'string' ? args[0] : args[0]?.text;
       const sql = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+      if (invoiceFailed && sql !== 'ROLLBACK') return Promise.reject(Error('Invoice savepoint failed. Roll back checkout.'));
       const readOnlyBegin = sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY';
       // Scheduled snapshots and reminders use repeatable-read transactions.
       // Admit exactly that BEGIN through the same fence as a normal write.
@@ -33,6 +75,8 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
         if (sql === 'ROLLBACK') {
           try {
             const result = await original('ROLLBACK');
+            invoiceFailed = false;
+            plainWrite = false;
             state.active = false;
             return result;
           } catch (error) {
@@ -50,6 +94,7 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
           await beforeWrite();
           try {
             const result = await original('COMMIT');
+            plainWrite = false;
             state.active = false;
             if (result.command !== 'COMMIT') throw new Error('PostgreSQL did not confirm COMMIT.');
             acknowledge?.();
@@ -72,6 +117,7 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
             return (original as any)(...queryArgs);
           }) as typeof client.query;
           try { await acquireFence(admissionClient); } finally { admitting = false; }
+          plainWrite = sql === 'BEGIN' && !state.readOnly;
           return result;
         } catch (error) {
           try {

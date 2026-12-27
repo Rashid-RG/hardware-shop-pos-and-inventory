@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import {installTransactionFence} from '../backend/transactionFence.ts';
 import {randomUUID} from 'node:crypto';
 import {queueTestInvoiceAtSale,requestTestInvoice} from '../backend/services/testCustomerInvoice.mjs';
 
@@ -9,9 +10,13 @@ test('TEST customer invoice queue shares a single PostgreSQL record across check
  assert.equal(url.hostname,'127.0.0.1');
  assert.equal(url.pathname,'/hardware_pos_ci');
  const pool=new pg.Pool({connectionString:url.href,max:1});
+ // Exercise the installed pool wrapper, including a real aborted subtransaction.
+ installTransactionFence(pool,async()=>{},async()=>{},async()=>{});
  try{
   // Restrict all unqualified table names to this connection's temporary schema.
   await pool.query(`SET search_path=pg_temp;
+   CREATE TEMP TABLE checkout_stock(pieces integer);
+   INSERT INTO checkout_stock VALUES (1089);
    CREATE TEMP TABLE customers(id text,shop_id text,email text,created_at timestamptz);
    CREATE TEMP TABLE sales_transactions(id text,shop_id text,customer_id text,status text,date timestamptz);
    CREATE TEMP TABLE ars_gl_sales_returns(shop_id text,invoice_id text);
@@ -30,9 +35,21 @@ test('TEST customer invoice queue shares a single PostgreSQL record across check
    await c.query('BEGIN');
    assert.equal(await queueTestInvoiceAtSale(c,{...req,id:'i'}),true);
    await c.query('ROLLBACK');
-   assert.equal((await c.query('SELECT * FROM ars_customer_email_outbox')).rowCount,0);
    await c.query('BEGIN');
+   assert.equal((await c.query('SELECT * FROM ars_customer_email_outbox')).rowCount,0);
+   await c.query("ALTER TABLE ars_customer_email_outbox ADD CONSTRAINT test_reject CHECK (kind <> 'invoice')");
+   await c.query("INSERT INTO sales_transactions VALUES ('mail-failure','s','c','Completed',now())");
+   await c.query('UPDATE checkout_stock SET pieces=pieces-12');
+   assert.equal(await queueTestInvoiceAtSale(c,{...req,id:'mail-failure'}),false);
+   // A rejected outbox insert must only undo the optional email work.
+   await c.query('COMMIT');
+   await c.query('BEGIN');
+   assert.equal((await c.query('SELECT pieces FROM checkout_stock')).rows[0].pieces,1077);
+   assert.equal((await c.query("SELECT id FROM sales_transactions WHERE id='mail-failure'")).rowCount,1);
+   assert.equal((await c.query('SELECT * FROM ars_customer_email_outbox')).rowCount,0);
+   await c.query('ALTER TABLE ars_customer_email_outbox DROP CONSTRAINT test_reject');
    assert.equal(await queueTestInvoiceAtSale(c,{...req,id:'i'}),true);
+   assert.equal(await queueTestInvoiceAtSale(c,{...req,id:'i'}),false);
    await c.query('COMMIT');
   }finally{c.release();}
   assert.equal(await requestTestInvoice(pool,req),'pending');
