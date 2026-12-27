@@ -16,3 +16,26 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -u tests/dell-archive/verify_dell.py
+  windows-fixture:
+    runs-on: windows-latest
+    timeout-minutes: 9
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ars-distributor-windows-native-pilot
+          run-id: 52035242137
+          github-token: ${{ github.token }}
+          path: setup-test
+      - run: python -u tests/dell-archive/check_windows.py setup-test/ARS-Distributor-Setup.exe
