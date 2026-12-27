@@ -379,6 +379,7 @@ jobs:
           node -e "const p=require('./package.json'), l=require('./package-lock.json'); if (!p.version || p.version!==l.version || p.version!==l.packages[''].version) throw Error('Application version mismatch')"
       - name: Install locked dependencies
         run: npm ci
+      # The workspace suite holds a checkout across suspend and resume until encrypted draft cleanup finishes.
       - name: Check unfinished drafts, resume after restart and confirmed saves
         if: (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test')
         run: |
