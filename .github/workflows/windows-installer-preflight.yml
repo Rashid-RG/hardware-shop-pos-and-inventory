@@ -1,0 +1,24 @@
+name: Windows installer preflight 1.1.8 R2
+on:
+  push:
+    branches: [codex/ars-118-installer-preflight-test]
+    paths:
+      - .github/workflows/windows-installer-preflight.yml
+      - tests/windows-installer-r2.acceptance.mjs
+permissions:
+  contents: read
+jobs:
+  windows-preflight:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        node: ['22','24']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node tests/windows-installer-r2.acceptance.mjs
