@@ -512,16 +512,14 @@ export default function CustomerEmployeeView({
       notify.warning('Enter a valid credit limit amount.');
       return;
     }
-    if(value===Number(customer.creditLimit||0)){
-      setCreditEdit(previous=>{const next={...previous};delete next[customerId];return next;});
-      return;
-    }
+    const clearSubmittedEdit=()=>setCreditEdit(previous=>{
+      if(previous[customerId]!==raw)return previous;
+      const next={...previous};delete next[customerId];return next;
+    });
+    if(value===Number(customer.creditLimit||0))return clearSubmittedEdit();
     try {
       await onSetCreditLimit(customerId, value);
-      setCreditEdit(previous=>{
-        if(previous[customerId]!==raw)return previous;
-        const next={...previous};delete next[customerId];return next;
-      });
+      clearSubmittedEdit();
       notify.success('Customer credit limit updated.');
     } catch (err) {
       notify.error('Failed to update credit limit: ' + err);
