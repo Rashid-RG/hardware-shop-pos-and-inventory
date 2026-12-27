@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 const base = 'postgresql://postgres:ci-test-only-password@127.0.0.1:5432/';
 const container = process.env.ARS_UPGRADE_CONTAINER;
-const draftRecoveryTest = process.env.GITHUB_REF === 'refs/heads/codex/ars-119-draft-recovery-test';
+const draftRecoveryTest = ['refs/heads/codex/ars-119-draft-recovery-test','refs/heads/codex/ars-119-durable-recovery-test'].includes(process.env.GITHUB_REF);
 const availabilityTest = draftRecoveryTest || process.env.GITHUB_REF === 'refs/heads/codex/ars-118-recovery-test';
 const recoveryTest = availabilityTest || process.env.GITHUB_REF === 'refs/heads/codex/ars-117-recovery-test';
 const wakeTest = recoveryTest || process.env.GITHUB_REF === 'refs/heads/codex/ars-116-sleep-resume-test';
