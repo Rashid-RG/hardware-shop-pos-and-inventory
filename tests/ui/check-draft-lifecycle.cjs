@@ -1,6 +1,6 @@
 // Real local encryption and React lifecycle with synthetic, independent editors.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const {execFileSync}=require('node:child_process');
+const {runRecoveryBrowser}=require('./run-recovery-browser.cjs');
 const dir=fs.mkdtempSync(path.resolve('.ars-life-'));
 async function fixture(){
  const React=require('react'),{createRoot}=require('react-dom/client');
@@ -82,12 +82,9 @@ async function fixture(){
  root.unmount();
  document.body.dataset.result='passed';
 }
-try{
+async function run(){
  const code=require('esbuild').buildSync({stdin:{contents:'('+fixture.toString()+')().catch(e=>document.body.dataset.error=e.message)',resolveDir:process.cwd()},loader:{'.svg':'dataurl'},jsx:'automatic',bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text;
- const file=path.join(dir,'index.html');
- fs.writeFileSync(path.join(dir,'app.js'),code);
- fs.writeFileSync(file,'<meta charset="utf-8"><main></main><script src="app.js"></script>');
- const html=execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=22000','--dump-dom',require('node:url').pathToFileURL(file).href],{timeout:60000,encoding:'utf8',stdio:['ignore','pipe','pipe']});
- assert.match(html,/data-result="passed"/,html.match(/data-error="[^"]+"/)?.[0]||'Workspace test did not finish');
+ await runRecoveryBrowser(code,dir);
  console.log('Draft isolation, interrupted saves and nested restart passed.');
-}finally{fs.rmSync(dir,{recursive:true,force:true});}
+}
+run().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fs.rmSync(dir,{recursive:true,force:true}));

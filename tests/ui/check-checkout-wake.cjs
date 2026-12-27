@@ -1,6 +1,6 @@
 // Real billing component with a synthetic tab-local checkout and no real API.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const {execFileSync}=require('node:child_process');
+const {runRecoveryBrowser}=require('./run-recovery-browser.cjs');
 async function fixture(){
  const React=require('react'),{createRoot}=require('react-dom/client');
  const POS=require('./src/components/POSView.tsx').default;
@@ -118,12 +118,9 @@ async function fixture(){
  document.body.dataset.result='passed';
 }
 const dir=fs.mkdtempSync(path.resolve('.ars-checkout-wake-'));
-try{
+async function run(){
  const code=require('esbuild').buildSync({stdin:{contents:'('+fixture.toString()+')().catch(e=>document.body.dataset.error=e.message)',resolveDir:process.cwd()},loader:{'.svg':'dataurl'},jsx:'automatic',bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text;
- const file=path.join(dir,'index.html');
- fs.writeFileSync(path.join(dir,'fixture.js'),code);
- fs.writeFileSync(file,'<meta charset="utf-8"><main></main><script src="fixture.js"></script>');
- const html=execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--disable-background-networking','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=30000','--dump-dom',require('node:url').pathToFileURL(file).href],{timeout:60000,encoding:'utf8',stdio:['ignore','pipe','pipe']});
- assert.match(html,/data-result="passed"/,html.match(/data-error="[^"]+"/)?.[0]||'Checkout fixture did not finish');
+ await runRecoveryBrowser(code,dir);
  console.log('Pending checkout paused, rejected a different receipt and confirmed the exact sale without posting or printing.');
-}finally{fs.rmSync(dir,{recursive:true,force:true});}
+}
+run().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fs.rmSync(dir,{recursive:true,force:true}));

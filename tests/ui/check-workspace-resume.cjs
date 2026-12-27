@@ -1,7 +1,7 @@
 // Fresh React roots, the real encrypted browser vault and synthetic shop data.
 // No ERP server, sign-in credentials, real customer records or external traffic.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const {execFileSync}=require('node:child_process');
+const {runRecoveryBrowser}=require('./run-recovery-browser.cjs');
 const dir=fs.mkdtempSync(path.resolve('.ars-resume-'));
 async function fixture(){
  const React=require('react'),{createRoot}=require('react-dom/client');
@@ -127,12 +127,9 @@ async function fixture(){
  await wait('product saved once',async()=>productsSaved===1&&!product()&&!(await active()).length);
  close(productRestart);document.body.dataset.result='passed';
 }
-try{
+async function run(){
  const code=require('esbuild').buildSync({stdin:{contents:'('+fixture.toString()+')().catch(e=>document.body.dataset.error=e.message)',resolveDir:process.cwd()},loader:{'.svg':'dataurl'},jsx:'automatic',bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text;
- const file=path.join(dir,'index.html');
- fs.writeFileSync(path.join(dir,'app.js'),code);
- fs.writeFileSync(file,'<meta charset="utf-8"><main></main><script src="app.js"></script>');
- const html=execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=22000','--dump-dom',require('node:url').pathToFileURL(file).href],{timeout:60000,encoding:'utf8',stdio:['ignore','pipe','pipe']});
- assert.match(html,/data-result="passed"/,html.match(/data-error="[^"]+"/)?.[0]||'Workspace test did not finish');
+ await runRecoveryBrowser(code,dir);
  console.log('Customer, credit limit, staff and product edits survived restart and cleared after confirmation.');
-}finally{fs.rmSync(dir,{recursive:true,force:true});}
+}
+run().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fs.rmSync(dir,{recursive:true,force:true}));

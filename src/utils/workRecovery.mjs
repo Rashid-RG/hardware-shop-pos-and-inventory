@@ -22,7 +22,7 @@ export async function openVault(secret,storage,resume=false){
  const params=(name,iv)=>({name:'AES-GCM',iv,additionalData:bytes.encode(name)});
  // Real browser profiles need a durable commit, not a synchronous readback.
  // In-memory Storage adapters remain synchronous for isolated unit tests.
- const durable=typeof window!=='undefined'&&storage===window.localStorage
+ const durable=typeof window!=='undefined'&&typeof Storage!=='undefined'&&storage instanceof Storage&&storage===window.localStorage
   ?await openDurableWorkRecords(storage,id):null;
  const versions=new Map();
  return {

@@ -387,6 +387,7 @@ jobs:
           node tests/ui/check-first-login-resume.cjs
           node tests/ui/check-draft-lifecycle.cjs
           node tests/ui/check-draft-crash-recovery.cjs
+          # Recovery fixtures use real time for strict IndexedDB disk commits.
       - name: Check cross-module desktop refusals, interrupted writes and restart evidence
         run: node --test tests/installed-cloud-quota.test.mjs tests/windows-desktop-restart-checkpoint.test.mjs tests/backup-health-ui.test.mjs tests/mutation-admission-evidence.test.mjs tests/workspace-resume.test.mjs tests/operational-background-guard.test.mjs tests/windows-desktop-commit-evidence.test.mjs
       - name: Check owner signup, proof renewal, reviewed moves, invoice OTP consent and all 25 staging migrations

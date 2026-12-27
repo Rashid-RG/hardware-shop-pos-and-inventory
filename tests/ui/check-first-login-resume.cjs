@@ -1,7 +1,7 @@
 // Separate Chrome processes share a temporary profile, never a React root or a session.
 // The first sign-in displays a setup guide while the recovery key is obtained.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const {execFileSync}=require('node:child_process');
+const {runRecoveryBrowser}=require('./run-recovery-browser.cjs');
 const dir=fs.mkdtempSync(path.resolve('.ars-first-login-'));
 async function fixture(){
  const React=require('react'),{createRoot}=require('react-dom/client');
@@ -84,14 +84,8 @@ async function fixture(){
  if(writes||saves!==(phase==='submit'?1:0))throw Error('Unexpected submission');
  document.body.dataset.result='passed';
 }
-try{
+async function run(){
  const code=require('esbuild').buildSync({stdin:{contents:'('+fixture.toString()+')().catch(e=>document.body.dataset.error=e.message)',resolveDir:process.cwd()},loader:{'.svg':'dataurl'},jsx:'automatic',bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text;
- const file=path.join(dir,'index.html');
- fs.writeFileSync(path.join(dir,'app.js'),code);
- fs.writeFileSync(file,'<!doctype html><meta charset="utf-8"><main></main><script src="app.js"></script>');
- for(const phase of ['first','recovery','resume','submit','completed','slow','resume']){
-  const html=execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=20000','--dump-dom',require('node:url').pathToFileURL(file).href+'#'+phase],{timeout:60000,encoding:'utf8',stdio:['ignore','pipe','pipe']});
-  assert.ok(html.includes('data-result="passed"'),phase+' '+(html.match(/data-error="[^"]+"/)?.[0]||'did not finish'));
-  console.log('First-login resume check passed: '+phase);
- }
-}finally{fs.rmSync(dir,{recursive:true,force:true});}
+ await runRecoveryBrowser(code,dir,['first','recovery','resume','submit','completed','slow','resume']);
+}
+run().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fs.rmSync(dir,{recursive:true,force:true}));
