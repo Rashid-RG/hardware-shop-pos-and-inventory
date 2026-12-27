@@ -86,15 +86,32 @@ def protect(folder,sid,system):
     res=subprocess.run([str(acl),str(folder),'/inheritance:r','/grant:r','*'+sid+':(OI)(CI)F'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
     must(res.returncode==0,'Could not restrict access to the backup folder.')
     plain(folder,True)
+
+def program_layout(local,project):
+    """Observe the registered tree and the default slot independently. Neither is a move target."""
+    default=local/'ARS Distributor'
+    must(project==default or (project.parent==local and re.fullmatch('ARS-Retry-[0-9a-f]{8}',project.name)),
+         'Expected a registered default or retry installation in the Dell TEST profile.')
+    def identity(p):
+        st=plain(p,True).stat()
+        must(st.st_ino,'Cannot identify an installation directory.')
+        return st.st_dev,st.st_ino
+    registered=identity(project)
+    if project==default:return registered,registered
+    try:default.lstat()
+    except FileNotFoundError:return registered,None
+    other=identity(default)
+    must(other!=registered,'The registered and default directories must be separate.')
+    return registered,other
+
 def snapshot(local,observe):
     state=plain(local/'RS Nextward'/'ARS Distributor',True)
     rt=plain(state/'runtime',True)
     ctl=plain(state/'desktop-control',True)
     rpath=state/'runtime-registration.json'
     r=data(rpath)
-    project=plain(Path(r['project']),True)
-    must(project==local/'ARS Distributor' or (project.parent==local and re.fullmatch('ARS-Retry-[0-9a-f]{8}',project.name)),'Expected the registered default Dell TEST installation. No other folder may be moved.')
-    if project!=local/'ARS Distributor':must(not os.path.lexists(local/'ARS Distributor'),'The default directory is already occupied.')
+    project=Path(r['project'])
+    layout=program_layout(local,project)
     must(r['schema']==1 and r['kind']=='windows-fresh-runtime-registration' and r['originalConfigurationRetained'] is True and r['activationAllowed'] is False and Path(r['runtime'])==rt,'Expected the original permanent Dell runtime.')
     bind=ctl/'database-binding.json'
     ident=state/'installation-identity.json'
@@ -139,7 +156,8 @@ def snapshot(local,observe):
         launcher='Maintenance-ARS-Distributor.vbs' if n==2 else 'Launch-Hardware-POS.vbs'
         hashes[p]=digest(raw(p,65536,cloud=n==0))
         must(Path(e['workingDirectory'])==project and Path(e['launcher'])==project/launcher and hashes[p]==e['sha256'].lower(),'A shortcut changed since installation. No shortcuts replaced.')
-    return dict(state=state,project=project,links=links,binding=b,sid=user['sid'],hashes=hashes)
+    must(program_layout(local,project)==layout,'Installation paths changed during registration checks.')
+    return dict(state=state,project=project,layout=layout,links=links,binding=b,sid=user['sid'],hashes=hashes)
 
 def verify_update(local,state,node):
     signed=local/('ARS-1.1.8-Signed-TEST-'+COMMIT[:12])
@@ -180,7 +198,7 @@ def plan(old,folder):
         if p.stat().st_dev!=folder.stat().st_dev:
             dest=p.with_name(p.name+'.'+folder.name+'.disabled')
         pairs.append((p,dest))
-    pairs.extend([(old['project'],folder/'old-program'),(old['state'],folder/'old-registration')])
+    pairs.append((old['state'],folder/'old-registration'))
     return pairs
 def relocate(pairs,moved):
     for p,q in pairs:
@@ -192,9 +210,14 @@ def reverse(moved):
         must(not os.path.lexists(p),'Cannot restore over another file. Keep the private archive.')
         q.rename(p)
 def verify_moved(old,pairs):
+    project=old['project']
+    must(program_layout(project.parent,project)==old['layout'],'A retained program folder changed during archiving.')
     for p,q in pairs:
         must(not os.path.lexists(p),'An original path was recreated during the move.')
     for p,h in old['hashes'].items():
+        if p.parent==project:
+            must(checksum(plain(p))==h,'Retained program identity changed.')
+            continue
         a,b=next((x,y) for x,y in pairs if p==x or x in p.parents)
         target=b if a==p else b/p.relative_to(a)
         must(checksum(plain(target,cloud=a==old['links'][0]))==h,'Archived registration or recovery evidence changed.')
@@ -210,7 +233,8 @@ def transition(pilot,old,folder,exe,review,reply,plan_space):
         record(folder/'archive-plan.json',{'pairs':[[str(a),str(b)] for a,b in pairs],'ci':3700,'release':COMMIT,'setupSha256':MEDIA,'incidentSha256':old['hashes'][old['state']/'runtime'/'.ars-writer-loss.json']})
         print('BACKUP VERIFIED - restored cluster identity and row counts match for',pilot.inventory['tables'],'public tables.')
         print('Private archive (unencrypted). Keep it safe and do not share it.\n'+str(folder))
-        print('DELL TEST ONLY. This will archive the old program, registration, recovery evidence and shortcuts.')
+        print('DELL TEST ONLY. This will archive the registration, recovery evidence and shortcuts.')
+        print('Both existing program locations are left alone. Do not launch any previous program.')
         print('It will REMOVE the old Dell TEST PostgreSQL container and its original data volume.')
         print('Two backup copies remain. Fresh Setup starts empty. Old invoices, accounts and settings will not appear.')
         print('If this is a business PC, press Enter to cancel. Keep this window open until finished.')
@@ -230,7 +254,12 @@ def transition(pilot,old,folder,exe,review,reply,plan_space):
         verify_moved(old,pairs)
         record(folder/'files-archived.json',{'archived':True})
         step('Final database check and retirement of the old Dell TEST volume')
-        pilot.retire(answer,plan_space.check)
+        def final_check():
+            # Called after the last cold-copy comparison, before the first removal.
+            verify_moved(old,pairs)
+            check_media(exe)
+            plan_space.check()
+        pilot.retire(answer,final_check)
         record(folder/'reset-completed.json',{'reset':True,'setupStarted':False})
         return True
     finally:
@@ -242,9 +271,9 @@ def transition(pilot,old,folder,exe,review,reply,plan_space):
                     pilot.resume_original()
                     print('Original database restart requested. The recovery record is retained.')
 def main():
-    print('ARS 1.1.8 | Dell TEST | Drive check and optional clean install R2 | CI 3700')
+    print('ARS 1.1.8 | Dell TEST | New D: folder and optional clean install R3 | CI 3700')
     print('Only for the disposable Dell TEST installation. Never use on a business PC.')
-    must(sys.platform=='win32' and sys.version_info>=(3,11) and len(sys.argv)==1 and sys.stdin.isatty(),'Use Check-Space.cmd in an interactive Windows session.')
+    must(sys.platform=='win32' and sys.version_info>=(3,11) and len(sys.argv)==1 and sys.stdin.isatty(),'Use Start-Dell-R3.cmd in an interactive Windows session with Python 3.11 or newer.')
     profile=plain(Path(os.environ['USERPROFILE']),True)
     local=plain(Path(os.environ['LOCALAPPDATA']),True)
     must(profile.name.upper()=='DELL' and local==profile/'AppData'/'Local','Only the Dell TEST Windows profile is allowed.')
@@ -253,7 +282,7 @@ def main():
     step('Check free space before touching the ERP or Docker')
     drive=space.SpacePlan(system,local,plain)
     if not drive.initial():
-        print('SPACE - No installation fits yet, even before including the database backup.')
+        print('SPACE - The D: plan does not fit yet, even before including the database backup.')
         print('Nothing changed. Move personal files if needed. Keep ERP, Docker and all backups intact.')
         return
     print('Checking the local installation and database size. No reset or backup requested yet.')
@@ -268,6 +297,7 @@ def main():
         with exclusive():
             step('Dell TEST registration, incident, shortcuts and local database binding')
             old=review()
+            print('PASS - Registered '+('retry' if old['project']!=local/'ARS Distributor' else 'default')+' installation verified. Existing program folders will stay in place.')
             step('Confirm the existing signed update and publisher with the public key')
             verify_update(local,old['state'],node)
             step('Check local PostgreSQL identity and estimate archive size')
@@ -275,10 +305,11 @@ def main():
             pilot=Pilot(docker,b['context'],b['endpoint'])
             pilot.begin(b)
             estimate=pilot.estimate()
-            if not drive.choose(estimate,input):
+            if not drive.choose(estimate):
                 print('No backup or reset requested. Keep all files and Docker volumes.')
                 return
-            print('Optional backup. This temporarily stops the old Dell database and creates two private local copies.')
+            print('PASS - Dell registration, signed update, database and drive checks. Nothing reset.')
+            print('Optional backup. This creates the private D: folder, temporarily stops the old Dell database and creates two private local copies.')
             print('A separate confirmation is required to remove the old TEST database.')
             if input('Type BACKUP to continue or press Enter to finish the check without changes > ')!='BACKUP':
                 print('Check complete. No backup or reset requested.')
@@ -291,8 +322,11 @@ def main():
             drive.check(space.EXESIZE+estimate)
             folder=old['state'].parent/('Dell-Test-Archive-'+uuid.uuid4().hex[:16])
             protect(folder,old['sid'],system)
+            step('Prepare a new private D: parent before stopping the database')
+            drive.prepare(lambda parent:protect(parent,old['sid'],system))
             print('Keep this private folder on the Dell. Do not share it.')
             print(str(folder))
+            step('Verify the CI 3700 Setup payload')
             with bundle:exe=media(folder,bundle)
             print('PASS - Signed update and original CI Setup verified.')
             drive.check(estimate)
@@ -301,6 +335,7 @@ def main():
             if not transition(pilot,old,folder,exe,review,input,drive):return
         step('Open fresh 1.1.8 Windows TEST Setup')
         check_media(exe)
+        drive.check()
         subprocess.Popen([str(exe)],cwd=folder,close_fds=True)
         print('SETUP OPEN REQUESTED - finish the 1.1.8 wizard. Installation is not confirmed yet.')
         drive.instructions()
@@ -319,7 +354,7 @@ if __name__=='__main__':
     except (Exception,KeyboardInterrupt) as e:
         import traceback
         ref=traceback.extract_tb(e.__traceback__)
-        code='/'.join(str(t.lineno) for t in ref if t.filename.endswith(('__main__.py','database.py','clean.py')))
+        code='/'.join(str(t.lineno) for t in ref if t.filename.endswith(('__main__.py','database.py','space.py','source.py','clean.py')))
         print('\nSTOP - '+stage)
         print('STOP - '+type(e).__name__+' at '+code+' (Windows code '+str(getattr(e,'winerror',None) or 0)+')')
         if type(e) is ValueError:print('STOP - '+str(e))

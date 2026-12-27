@@ -62,3 +62,62 @@ class Room:
         if self.scenario=='low-space' and self.calls==3:raise ValueError('Low space')
         if self.scenario=='last-check' and self.calls==5:raise ValueError('Last check')
     def instructions(self):pass
+
+def destination(tmp,plain):
+    def refused(fn):
+        try:fn()
+        except (ValueError,FileNotFoundError):return
+        raise AssertionError('Unsafe destination accepted')
+    root=tmp/'disk'
+    root.mkdir()
+    with patch.object(s,'can_create_subfolder',return_value=True) as writable:
+        parent=s.FreshParent(root,plain)
+        parent.check()
+        assert not parent.path.exists() and parent.path.parent==root
+        writable.return_value=False
+        refused(parent.check)
+        writable.return_value=True
+        parent.path.mkdir()
+        refused(parent.check)
+        refused(lambda:parent.prepare(lambda p:p.mkdir()))
+        parent.path.rmdir()
+        if os.name=='nt':
+            import subprocess
+            junction=tmp/'other'
+            junction.mkdir()
+            subprocess.run(['cmd.exe','/d','/c','mklink','/J',str(parent.path),str(junction)],check=True)
+            refused(parent.check)
+            refused(lambda:s.FreshParent(parent.path,plain))
+            parent.path.rmdir()
+        else:
+            parent.path.symlink_to(tmp,target_is_directory=True)
+            refused(parent.check)
+            refused(lambda:s.FreshParent(parent.path,plain))
+            parent.path.unlink()
+        parent.prepare(lambda p:p.mkdir())
+        parent.check()
+        child=parent.path/'ARS Distributor'
+        child.mkdir()
+        refused(parent.check)
+        child.rmdir()
+        parent.path.rename(root/'kept')
+        parent.path.mkdir()
+        refused(parent.check)
+        plan=s.SpacePlan(tmp,tmp,plain)
+        plan.win=plan.local='C:'
+        plan.destination=s.FreshParent(root,plain)
+        with patch.object(s,'space_info',return_value=disks(14,6)) as info:
+            assert plan.choose(32*MiB)
+            assert plan.destination.path.parent==root and not plan.destination.path.exists()
+            plan.prepare(lambda p:p.mkdir())
+            plan.check()
+            info.return_value=disks(18,3)
+            refused(plan.check)
+            info.return_value=disks(18)
+            refused(plan.check)
+            info.return_value=disks(7,10)
+            refused(plan.check)
+        root.rename(tmp/'swapped')
+        root.mkdir()
+        refused(plan.destination.check)
+    print('PASS - Separate D: plan, read-only preview, permissions, collisions, links, replacements and final free-space checks.')

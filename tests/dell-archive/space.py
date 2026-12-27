@@ -1,5 +1,5 @@
 """Space planning for the unmodified 1.1.8 Windows CI 3700 Setup."""
-import ctypes,os,string
+import ctypes,os,string,uuid
 from pathlib import Path
 from database import must
 GiB=1024**3
@@ -75,51 +75,76 @@ def can_create_subfolder(path):
     k.CloseHandle(ctypes.c_void_p(h))
     return True
 
+class FreshParent:
+    """A new child on one fixed volume. No path is created during the preview."""
+    def __init__(self,root,plain):
+        self.root=root
+        self.plain=plain
+        self.volume=self.identity(root)
+        self.path=root/('ARS-TEST-118-'+uuid.uuid4().hex[:8])
+        self.created=None
+    def identity(self,path):
+        st=self.plain(path,True).stat()
+        must(st.st_ino,'Cannot verify the identity of the selected directory.')
+        return st.st_dev,st.st_ino
+    def check(self):
+        must(self.identity(self.root)==self.volume,'Selected drive changed. Keep all files.')
+        if self.created is None:
+            try:self.path.lstat()
+            except FileNotFoundError:pass
+            else:raise ValueError('The proposed new parent already exists. No existing folder will be reused.')
+            must(can_create_subfolder(self.root),'The Dell account cannot create a new folder on D:.')
+        else:
+            must(self.identity(self.path)==self.created,'The new installation parent was replaced.')
+            must(not any(self.path.iterdir()) and can_create_subfolder(self.path),'The new parent must remain empty and writable.')
+    def prepare(self,create_private):
+        must(self.created is None,'The destination was already prepared.')
+        self.check()
+        create_private(self.path)  # mkdir without exist_ok, then restrict permissions
+        self.created=self.identity(self.path)
+        self.check()
+
 class SpacePlan:
+    target='D:'
     def __init__(self,system,local,plain):
         self.win=system.drive.upper()
         self.local=local.drive.upper()
-        self.default=local
-        self.parent=local
+        self.profile=local
         self.plain=plain
-    def initial(self):
-        print('Read-only drive check. Setup space includes extraction and file copies.')
-        print('Windows drive '+self.win+'  |  Profile drive '+self.local)
-        print('Database backup space will be measured separately.')
-        return options(space_info(),self.win,self.local,EXESIZE)
-    def choose(self,estimate,reply):
+        self.destination=None
+    def measure(self,extra):
         disks=space_info()
-        print('Estimated database archive '+amount(estimate)+'. Docker also needs space for a restored copy.')
-        choices=options(disks,self.win,self.local,EXESIZE+estimate)
-        if not choices:return False
-        if self.local in choices:
-            self.parent=self.default
-        else:
-            print('The recommended installation folder does not fit. Available app drives: '+' '.join(choices))
-            print('Choose an existing private folder on a fixed drive that will stay connected.')
-            print('You must choose that same folder again in Windows Setup.')
-            if reply('Type SELECT to pick a folder, or Enter to finish without changes > ')!='SELECT':return False
-            from tkinter.filedialog import askdirectory
-            s=askdirectory(title='Choose an existing parent folder for ARS Distributor',initialdir=choices[0]+chr(92),mustexist=True)
-            if not s:return False
-            p=self.plain(Path(s),True)
-            must(p.drive.upper() in choices and p.parent!=p and len(str(p))<=100,'Choose a short, private folder on a listed drive.')
-            self.parent=p
-        self.check(EXESIZE+estimate)
+        must(self.target in disks and self.target not in (self.win,self.local),
+             'R3 needs a separate local fixed D: drive and the original Windows profile.')
+        req=need(disks,self.win,self.local,self.target,extra)
+        return disks,req
+    def initial(self):
+        print('Read-only drive check. The backup and extraction need profile space. The new program uses D:.')
+        disks,req=self.measure(EXESIZE)
+        report(disks,req)
+        if missing(disks,req):return False
+        root=Path(self.target+chr(92))
+        self.destination=FreshParent(root,self.plain)
+        must(self.destination.volume[0]!=self.profile.stat().st_dev,'The profile and D: must be on separate volumes.')
+        self.destination.check()
+        return True
+    def choose(self,estimate):
+        print('Estimated database archive '+amount(estimate)+'. Docker also needs room for an isolated restore.')
+        disks,req=self.measure(EXESIZE+estimate)
+        report(disks,req)
+        if missing(disks,req):return False
+        self.destination.check()
         self.instructions()
         return True
     def instructions(self):
-        if self.parent==self.default:print('In Setup use the recommended installation folder.')
-        else:
-            print('IMPORTANT - In Setup choose this parent folder, not the recommended location:')
-            print(str(self.parent))
-            print('Setup adds the ARS Distributor subfolder.')
+        print('In Setup, replace the recommended location with this exact parent folder:')
+        print(str(self.destination.path))
+        print('Setup adds ARS Distributor. Check the full path before choosing Install.')
+    def prepare(self,create_private):
+        self.destination.prepare(create_private)
     def check(self,extra=0):
-        disks=space_info()
-        req=need(disks,self.win,self.local,self.parent.drive.upper(),extra)
+        disks,req=self.measure(extra)
         if missing(disks,req):
             report(disks,req)
             raise ValueError('Insufficient space for the selected plan. Keep the original installation and any backup.')
-        if self.parent!=self.default:
-            self.plain(self.parent,True)
-            must(not os.path.lexists(self.parent/'ARS Distributor') and can_create_subfolder(self.parent),'The selected folder is occupied or not writable.')
+        self.destination.check()

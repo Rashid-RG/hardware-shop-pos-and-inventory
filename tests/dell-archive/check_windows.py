@@ -25,6 +25,13 @@ def native(tmp):
         assert info['local'] and info['desktop'] and info['programs']
         folder=tmp/'Private archive'
         c.protect(folder,info['sid'],system)
+        # Check a real drive root, but only create a new parent under the test temp directory.
+        drive=c.space.FreshParent(Path(tmp.anchor),c.plain)
+        assert drive.volume[0]==tmp.stat().st_dev
+        fresh=c.space.FreshParent(tmp,c.plain)
+        fresh.prepare(lambda p:c.protect(p,info['sid'],system))
+        fresh.check()
+        print('PASS - Native drive identity, new private installation parent and writable empty directory.')
     print('PASS - Windows shared PowerShell, user folders, launcher mutexes, process checks and private directory.')
     media=Path(sys.argv[1]).resolve()
     c.check_media(media)
@@ -57,13 +64,17 @@ console.log(c.createHash('sha256').update(publicKey.export({type:'spki',format:'
         with (d/'manifest.sig').open('ab') as f:f.write(b'x')
         reject(lambda:c.verify_update(local,state,node))
     print('PASS - Only matching publisher, manifest, signature and local package accepted with disposable keys.')
-def fixture(tmp):
+def fixture(tmp,retry=False):
     local=tmp/'DELL'/'AppData'/'Local'
     state=local/'RS Nextward'/'ARS Distributor'
     rt,ctl=state/'runtime',state/'desktop-control'
-    app=local/'ARS Distributor'
+    default=local/'ARS Distributor'
+    app=local/'ARS-Retry-a1b2c3d4' if retry else default
     desk,progs=tmp/'Desktop',tmp/'Programs'
     for x in [rt,ctl,app,desk,progs]:x.mkdir(parents=True)
+    if retry:
+        default.mkdir()
+        save(default/'keep.txt',b'other program')
     sid='S-1-5-21-1'
     obs=dict(desktop=str(desk),programs=str(progs),local=str(local),sid=sid)
     review=lambda:c.snapshot(local,lambda *args:obs)
@@ -85,6 +96,28 @@ def fixture(tmp):
     record(state/'desktop-registration.json',dict(**base,kind='windows-desktop-registration-observation',files=links))
     signed(local,state)
     old=review()
+    if retry:
+        assert old['layout'][1] and old['layout'][0]!=old['layout'][1]
+        displaced=local/'retained'
+        default.rename(displaced)
+        assert review()['layout'][1] is None
+        default.mkdir()
+        assert review()!=old
+        default.rmdir()
+        save(default,b'not a directory')
+        reject(review)
+        default.unlink()
+        if os.name!='nt':
+            default.symlink_to(displaced,target_is_directory=True)
+            reject(review)
+            default.unlink()
+        displaced.rename(default)
+        for invalid in (local/'ARS-Retry-bad',local/'ARS-Retry-abc12345.bak',tmp/'ARS-Retry-12345678'):
+            invalid.mkdir()
+            reject(lambda:c.program_layout(local,invalid))
+        assert review()==old
+        print('PASS - Registered retry, occupied plain default, absent default, file and replaced-directory checks.')
+    else:assert old['layout'][0]==old['layout'][1]
     obs['sid']='S-1-5-21-2'
     reject(review)
     obs['sid']=sid
@@ -104,7 +137,7 @@ def fixture(tmp):
     record(journal/('a'*32+'-completed.json'),{})
     assert review()==old
     print('PASS - Changed identity, settings, shortcut, binding and incomplete maintenance/Setup rejected.')
-    for scenario in ['cancel','bad answer','change','collision','tamper','low-space','last-check','success']:
+    for scenario in ['cancel','bad answer','change','collision','tamper','low-space','last-check','late-program','late-archive','success']:
         p=Model()
         folder=tmp/scenario
         folder.mkdir()
@@ -114,13 +147,25 @@ def fixture(tmp):
         if scenario=='tamper':reject(lambda:c.check_media(exe))
         if scenario=='collision':(folder/'old-registration').mkdir()
         final_review=review if scenario!='change' else lambda:{}
+        if scenario in ('late-program','late-archive'):
+            def retire(answer,room):
+                change=app/'package.json' if scenario=='late-program' else folder/'old-registration'/'runtime-registration.json'
+                saved=change.read_bytes()
+                change.write_bytes(saved+b' ')
+                try:room()
+                finally:change.write_bytes(saved)
+                raise AssertionError('Late change passed the retirement check')
+            p.retire=retire
         with patch.object(c,'MEDIA',checksum(exe) if scenario!='tamper' else c.MEDIA),patch.object(shutil,'disk_usage',lambda f:type('Disk',(),dict(free=20*1024**3))()):
             call=lambda:c.transition(p,old,folder,exe,final_review,lambda _:answer,disk.Room(scenario))
-            if scenario in ('change','collision','tamper','low-space','last-check'):reject(call)
+            if scenario in ('change','collision','tamper','low-space','last-check','late-program','late-archive'):reject(call)
             elif scenario=='success':assert call()
             else:assert not call()
+        assert app.is_dir() and checksum(app/'package.json')==old['hashes'][app/'package.json']
+        if retry:assert (default/'keep.txt').read_bytes()==b'other program'
+        assert not (folder/'old-program').exists()
         if scenario=='success':
-            assert p.retiring and not app.exists() and not state.exists() and not any(x.exists() for x in old['links'])
+            assert p.retiring and not state.exists() and not any(x.exists() for x in old['links'])
             assert (folder/'old-registration'/'runtime'/'.ars-writer-loss.json').is_file()
         else:assert not p.stopped and not p.retiring and review()==old
         print('PASS - '+scenario)
@@ -128,4 +173,6 @@ disk.checks()
 with tempfile.TemporaryDirectory() as path:
     tmp=Path(path).resolve()
     if os.name=='nt':native(tmp)
-    fixture(tmp)
+    disk.destination(tmp,c.plain)
+    fixture(tmp/'regular')
+    fixture(tmp/'retry',retry=True)
