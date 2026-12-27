@@ -97,3 +97,39 @@ test('only retiring the focused draft clears its foreground editor, even during 
  await journal.focus('customers','edit-credit');
  assert.equal(await journal.read(allowed),null);
 });
+
+
+test('delayed durable invalidation fences dispatch and refuses failed or paused work',async()=>{
+ const target=new EventTarget();
+ target.location=new URL('http://localhost:3000/');
+ let sent=0,resolve;
+ target.fetch=async()=>{sent++;return Response.json({ok:true});};
+ target.addEventListener('ars:before-write',event=>event.detail.waitUntil(new Promise(r=>{resolve=r;})));
+ const guard=watchApiWrites(target);
+ let request=target.fetch('/api/transactions',{method:'POST'});
+ assert.equal(sent,0);assert.equal(guard.busy(),true);
+ resolve(true);assert.equal((await request).status,200);assert.equal(sent,1);
+ request=target.fetch('/api/transactions',{method:'POST'});
+ resolve(false);assert.equal((await request).status,503);assert.equal(sent,1);
+ const {setDesktopWritesPaused}=await import('../src/utils/pendingWrites.mjs');
+ request=target.fetch('/api/transactions',{method:'POST'});
+ setDesktopWritesPaused(target,true);resolve(true);
+ assert.equal((await request).status,503);assert.equal(sent,1);
+ guard.dispose();
+});
+
+test('journal waits for durable retirement, supersedes in-flight encryption and keeps guard busy',async()=>{
+ const storage=disk(),real=await openVault(key,storage,true);
+ let release;
+ const vault={...real,remove(slot){
+  real.remove(slot);return new Promise(r=>{release=r;});
+ }};
+ const journal=createResumeJournal(vault,()=>assert.fail('Unexpected failure'));
+ const opened=journal.save('customers',{name:'draft'});release();await opened;
+ const pending=journal.invalidate();
+ assert.equal(journal.busy(),true);
+ assert.equal(await journal.read(['customers']),null);
+ let settled=false;const wait=journal.settled().then(()=>{settled=true;});
+ await Promise.resolve();assert.equal(settled,false);
+ release();assert.equal(await pending,true);await wait;assert.equal(journal.busy(),false);
+});

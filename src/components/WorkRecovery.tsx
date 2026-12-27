@@ -90,7 +90,9 @@ type Navigation={tab:string;allowed:string[];enabled:boolean;select:(tab:string)
 export function WorkRecovery({token,shop,children,drive,navigation,billingPaused=false}:{billingPaused?:boolean;navigation:Navigation;drive?:React.ReactNode;token:string;shop:string;children:React.ReactNode;key?:string}){
  const [items,setItems]=useState<Item[]|null>(null);
  const vault=useRef<Vault|null>(null),pending=useRef(new Map<string,{title:string;fields:Record<string,unknown>}>()),running=useRef(0),live=useRef(true);
- const [count,setCount]=useState(0);
+ const [count,setCount]=useState(0),[saving,setSaving]=useState(false);
+ const removals=useRef(new Map<string,Promise<boolean>>()),removing=useRef(new Set<string>());
+ const updateSaving=()=>{if(live.current)setSaving(pending.current.size>0||running.current>0||removals.current.size>0||removing.current.size>0);};
  const journal=useRef<ReturnType<typeof createResumeJournal>|null>(null);
  // Static rendering has no browser vault or asynchronous effects.
  const [ready,setReady]=useState(()=>!globalThis.window?.document);
@@ -124,29 +126,47 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
   for(const item of known)if(inList(item))slots.current.add(item.slot);
   setCount(slots.current.size);
  };
+ const flushRemoval=async(slot:string)=>{
+  const bound=vault.current,job=removals.current.get(slot);
+  if(!bound||!job||removing.current.has(slot)||!live.current)return;
+  removing.current.add(slot);updateSaving();
+  try{
+   // remove() invalidates any in-flight encryption before its durable delete.
+   const [,cleared]=await Promise.all([bound.remove(slot),job]);
+   if(!cleared)throw Error('Recovery bookmark not cleared');
+   if(vault.current!==bound||removals.current.get(slot)!==job)return;
+   removals.current.delete(slot);slots.current.delete(slot);
+   if(live.current){
+    setCount(slots.current.size);
+    setItems(old=>old?.filter(item=>item.slot!==slot)??null);
+   }
+  }catch{fail();}finally{removing.current.delete(slot);updateSaving();}
+ };
  const retire=(slot:string)=>{
-  if(!slot)return;
+  if(!slot||retired.current.has(slot))return;
   retired.current.add(slot);
   if(deferredFocus.current?.slot===slot)deferredFocus.current=null;
   pending.current.delete(slot);
   if(original.current?.slot===slot){original.current=null;initial.current=null;}
-  journal.current?.retire(slot);
-  try{vault.current?.remove(slot);}catch{fail();return;}
-  slots.current.delete(slot);
-  if(live.current){
-   setCount(slots.current.size);
-   setItems(old=>old?.filter(item=>item.slot!==slot)??null);
-  }
+  const cleared=journal.current?.retire(slot)??Promise.resolve(true);
+  removals.current.set(slot,cleared);updateSaving();void flushRemoval(slot);
  };
  const [failed,setFailed]=useState(false);
  const fail=()=>{if(live.current){setFailed(true);}};
  const flush=async()=>{
-  if(!vault.current||running.current||!live.current)return;
-  running.current++;
+  const bound=vault.current;
+  if(!bound||running.current||!live.current)return;
+  running.current++;updateSaving();
   try{
-   while(pending.current.size&&live.current){
+   while(pending.current.size&&live.current&&vault.current===bound){
     const [slot,job]=pending.current.entries().next().value!;
-    const stored=await vault.current.put(slot,job.title,job.fields);
+    const stored=await bound.put(slot,job.title,job.fields);
+    if(vault.current!==bound)return;
+    // Counting an entry is a user-visible durability acknowledgement. Wait
+    // for both the encrypted draft and its foreground bookmark to settle.
+    const bookmarked=await (journal.current?.settled()??Promise.resolve(true));
+    if(!bookmarked){fail();return;}
+    if(vault.current!==bound)return;
     if(!stored||retired.current.has(slot)){
      if(pending.current.get(slot)===job)pending.current.delete(slot);
      continue;
@@ -156,11 +176,11 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
     if(pending.current.get(slot)===job)pending.current.delete(slot);
    }
 
-  }catch{fail();}finally{running.current--;}
+  }catch{fail();}finally{running.current--;updateSaving();}
  };
  const save:Copies['write']=(slot,title,fields)=>{
   if(!slot){fail();return;}
-  pending.current.set(slot,{title,fields});void flush();
+  pending.current.set(slot,{title,fields});updateSaving();void flush();
  };
  const [attempt,setAttempt]=useState(0);
  const wasPaused=useRef(billingPaused);
@@ -178,10 +198,14 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
   const timer=window.setTimeout(finish,1800);
   const stopRestore=()=>{initial.current=null;original.current=null;};
   const forget=()=>{stopRestore();deferredFocus.current=null;opened.current=true;journal.current?.stop();};
-  const invalidate=()=>{
+  const invalidate=(event:Event)=>{
    stopRestore();deferredFocus.current=null;
    const active=journal.current;
-   if(active){active.invalidate();void active.save(current.current.tab);}
+   if(active){
+    const cleared=active.invalidate();
+    (event as CustomEvent<{waitUntil?:(work:Promise<boolean>)=>void}>).detail?.waitUntil?.(cleared);
+    void active.save(current.current.tab);
+   }
   };
   // A slow lookup must never overwrite a new edit.
   window.addEventListener('input',stopRestore,true);
@@ -189,7 +213,7 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
   window.addEventListener('ars:logout',forget);
   window.addEventListener('ars:before-write',invalidate);
   let off=()=>{};
-  try{off=desktopCloseBridge().registerBlocker(()=>pending.current.size>0||running.current>0||!!journal.current?.busy());}catch{fail();}
+  try{off=desktopCloseBridge().registerBlocker(()=>pending.current.size>0||running.current>0||removals.current.size>0||removing.current.size>0||!!journal.current?.busy());}catch{fail();}
   async function unlock(){
    try{
     if(!shop||!token)throw Error();
@@ -198,7 +222,7 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
     const secret=(await r.json()).key;
     const v=await openVault(secret,localStorage);
     if(controller.signal.aborted)return;
-    vault.current=v;setFailed(false);
+    setFailed(false);
     if(!journal.current){
      try{
       const next=createResumeJournal(await openVault(secret,localStorage,true),fail);
@@ -227,8 +251,14 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
      }catch{if(!controller.signal.aborted)fail();}
     }
     if(controller.signal.aborted)return;
-    window.clearTimeout(timer);finish();
-    if(pending.current.size)void flush();
+    vault.current=v;window.clearTimeout(timer);finish();
+    if(attempt>0&&journal.current&&!(await journal.current.retry()))fail();
+    // Retry incomplete retirements without rearming a completed editor.
+    for(const [slot,job] of removals.current){
+     if(!(await job))removals.current.set(slot,journal.current?.settled()??Promise.resolve(false));
+     await flushRemoval(slot);
+    }
+    if(pending.current.size)await flush();
     const list=await v.list(true);if(!controller.signal.aborted){index(list);}
    }catch{if(!controller.signal.aborted){window.clearTimeout(timer);finish();fail();}}
   }
@@ -260,13 +290,14 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
   incoming:()=>navigation.enabled&&initial.current?.tab===navigation.tab?original.current:null,
   claim:slot=>{if(original.current?.slot===slot)original.current=null;}
  }}>
-  {(drive||failed||count>0||(older&&navigation.tab==='backup-recovery'))&&<div className="ars-status-row mb-1 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs">
+  {(drive||failed||saving||count>0||(older&&navigation.tab==='backup-recovery'))&&<div className="ars-status-row mb-1 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs">
    {drive}
+   {saving&&!failed&&<span role="status">Saving recovery changes…</span>}
    {failed&&<span role="alert" className="text-red-800">Draft recovery unavailable. Keep this form open and check storage and connection.</span>}
    {failed&&<button type="button" className="underline" onClick={()=>setAttempt(n=>n+1)}>Retry</button>}
-   {failed&&pending.current.size>0&&<button type="button" className="underline" onClick={()=>{if(!running.current&&window.confirm('Abandon unsaved recovery copies? This will not submit or delete business records.')){pending.current.clear();setFailed(false);}}}>Abandon unsaved copies</button>}
-   {count>0&&<button type="button" className="font-semibold underline" onClick={()=>void review()}>Unfinished entries ({count})</button>}
-   {older&&navigation.tab==='backup-recovery'&&<button type="button" className="underline" onClick={()=>void review(true)}>Older copies with unknown status</button>}
+   {failed&&pending.current.size>0&&<button type="button" className="underline" onClick={()=>{if(!running.current&&window.confirm('Abandon unsaved recovery copies? This will not submit or delete business records.')){pending.current.clear();setFailed(false);updateSaving();}}}>Abandon unsaved copies</button>}
+   {count>0&&<button type="button" className="font-semibold underline" disabled={saving} onClick={()=>void review()}>Unfinished entries ({count})</button>}
+   {older&&navigation.tab==='backup-recovery'&&<button type="button" className="underline" disabled={saving} onClick={()=>void review(true)}>Older copies with unknown status</button>}
   </div>}
   {!ready?<p role="status" className="p-3 text-sm text-slate-600">Opening workspace…</p>:
    <ResumeContext.Provider key={navigation.tab} value={{tab:navigation.tab,journal:navigation.enabled&&journalReady?journal.current:null,initial:navigation.enabled&&initial.current?.tab===navigation.tab?initial.current.form:null}}>
@@ -279,9 +310,10 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
     {!items.length&&<p>No recovery copies for this account and shop.</p>}
     {items.map(item=><details key={item.slot} className="border-t py-3 text-sm"><summary className="cursor-pointer font-semibold">{item.title}{item.at?' · '+new Date(item.at).toLocaleString():''}</summary>
      {item.at>0&&<><ReadValues data={item.fields}/>
-     <button type="button" className="mt-3 text-red-700 underline" onClick={()=>{if(window.confirm('Remove this working copy only? Saved business records will not change.')){try{retire(item.slot);void review(showOlder);}catch{fail();}}}}>Remove recovery copy</button></>}
+     <button type="button" className="mt-3 text-red-700 underline" onClick={()=>{if(window.confirm('Remove this working copy only? Saved business records will not change.')){try{retire(item.slot);}catch{fail();}}}}>Remove recovery copy</button></>}
     </details>)}
    </section>
   </div>}
  </Context.Provider>;
 }
+

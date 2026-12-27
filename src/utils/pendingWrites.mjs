@@ -32,21 +32,33 @@ export function watchApiWrites(target) {
   catch{return original.call(target,input,init);}
   const path=url.pathname;
   if(url.origin!==target.location.origin||!path.startsWith('/api/')||(!write&&!closeSensitiveRead(path)))return original.call(target,input,init);
-  if(write&&pausedWindows.has(target)){
-   return Promise.resolve(Response.json({code:'DATABASE_CONNECTION_CHECKING',error:'Reconnecting. This request was not submitted. Please check your work when the system is ready.'},{status:503,headers:{'Cache-Control':'no-store'}}));
-  }
+  const pausedReply=()=>Response.json({code:'DATABASE_CONNECTION_CHECKING',error:'Reconnecting. This request was not submitted. Please check your work when the system is ready.'},{status:503,headers:{'Cache-Control':'no-store'}});
+  if(write&&pausedWindows.has(target))return Promise.resolve(pausedReply());
   // A lost response must never turn a submitted form back into fresh input.
-  if(write&&(path!=='/api/invoice-draft'||method!=='PUT'))target.dispatchEvent?.(new Event('ars:before-write'));
+  // Recovery can register its durable bookmark invalidation synchronously.
+  // No business request starts until that deletion is confirmed.
+  const barriers=[];
+  if(write&&(path!=='/api/invoice-draft'||method!=='PUT')){
+   const detail={waitUntil:promise=>barriers.push(Promise.resolve(promise))};
+   target.dispatchEvent?.(new CustomEvent('ars:before-write',{detail}));
+  }
   pending++;
+  const refused=()=>Response.json({code:'DRAFT_RECOVERY_NOT_CONFIRMED',error:'Recovery storage could not be confirmed. No request was submitted. Check storage and retry.'},{status:503,headers:{'Cache-Control':'no-store'}});
   // An interrupted POST can finish on the server even after fetch rejects.
   // Wake the readiness monitor immediately. Never resend the operation.
   const recheck=()=>{if(write)target.dispatchEvent?.(new Event('ars-write-interrupted'));};
-  try{return original.call(target,input,init).then(response=>{
+  const send=()=>original.call(target,input,init).then(response=>{
     if(response.status===503)recheck();
     return response;
-  },error=>{recheck();throw error;}).finally(()=>{pending--;});}
-  catch(error){pending--;throw error;}
+  },error=>{recheck();throw error;});
+  try{
+   // Preserve the immediate path for requests without a recovery barrier.
+   const result=barriers.length?Promise.all(barriers).then(values=>
+    values.some(value=>value!==true)?refused():pausedWindows.has(target)?pausedReply():send(),()=>refused()):send();
+   return result.finally(()=>{pending--;});
+  }catch(error){pending--;throw error;}
  }
  target.fetch=watched;
  return {busy:()=>pending>0,dispose(){if(target.fetch===watched)target.fetch=original;}};
 }
+
