@@ -1,0 +1,18 @@
+name: Dell TEST cold archive check
+on:
+  push:
+    branches: [codex/ars-118-dell-archive-test]
+    paths:
+      - .github/workflows/dell-archive-check.yml
+      - tests/dell-archive/**
+permissions:
+  contents: read
+jobs:
+  postgres-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -u tests/dell-archive/verify_dell.py
