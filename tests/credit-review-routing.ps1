@@ -98,3 +98,18 @@ foreach ($key in @($d.checks.PSObject.Properties.Name)) {
 $details.progress='credit-observation-only'
 if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-CHECK*') {throw 'Mixed review profiles'}
 Write-Output 'Starting stock review routed without activation.'
+
+$packed=[pscustomobject]@{
+ state='preflight-blocked';reviewIncident=('a'*64);reviewEntry='new';startupAllowed=$false;recoveryAllowed=$false
+ checks=[pscustomobject]@{incidentRetained=$true;databaseIdentityMatched=$true;noDatabaseActivityObserved=$true;evidenceIntegrityMatched=$false;restoreReceiptMatched=$false}
+ reconciliation=[pscustomobject]@{consistentAcrossSections=$true;allSectionsAvailable=$true
+ reviewHints=[pscustomobject]@{recentInvoice='packed-credit-compared';financial=@('posting-off');inventory=@('inventory-setup')}
+ sections=[pscustomobject]@{business='selected-checks-match';financial='review-required';stockPayables='estimate-review';partnerPayroll='selected-checks-match';partner='no-coverage';imports='no-coverage';payroll='no-coverage';inventory='review-required'}}
+}
+$summary=Get-ArsSupportSummary $packed
+if ($summary -notlike 'ARS-CHECKS*verified incident backup record*converting packs to pieces*stock value remain unverified*' -or
+    $summary -like '*Only completed*' -or (Test-ArsCreditReviewProfile $packed) -or (Test-ArsSetupReviewProfile $packed)) {
+ throw 'Packed credit comparison must stay a support finding'
+}
+$packed.checks.noDatabaseActivityObserved=$false
+if (Get-ArsSupportSummary $packed) {throw 'Busy database showed retained backup comparison'}

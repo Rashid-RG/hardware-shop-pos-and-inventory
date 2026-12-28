@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 const base = 'postgresql://postgres:ci-test-only-password@127.0.0.1:5432/';
 const container = process.env.ARS_UPGRADE_CONTAINER;
-const awakeTest = process.env.GITHUB_REF === 'refs/heads/codex/ars-1111-awake-timeout-test';
+const awakeTest = ['refs/heads/codex/ars-1111-awake-timeout-test','refs/heads/codex/ars-1111-packed-credit-review-test'].includes(process.env.GITHUB_REF);
 const registeredTest = awakeTest || process.env.GITHUB_REF === 'refs/heads/codex/ars-1110-registered-recovery-test';
 const draftRecoveryTest = registeredTest || ['refs/heads/codex/ars-119-draft-recovery-test','refs/heads/codex/ars-119-durable-recovery-test'].includes(process.env.GITHUB_REF);
 const availabilityTest = draftRecoveryTest || process.env.GITHUB_REF === 'refs/heads/codex/ars-118-recovery-test';

@@ -52,6 +52,19 @@ export async function offlineRecoveryDiagnostics(runtimeRoot,expected,includeRev
     exceptionHint=idleExceptionReported(root,incident.incidentDigest);
    }catch{/* Hints must never alter the protected review. */}
   }
+  // Never use presentation-only comparisons to grant review, approval or restart.
+  if(includeReviewHints===true && reviewEntry==='new' && preflight.state==='preflight-blocked' &&
+     preflight.checks.noDatabaseActivityObserved===true && preflight.checks.incidentRetained===true &&
+     preflight.checks.evidenceIntegrityMatched===false && preflight.checks.restoreReceiptMatched===false &&
+     !preflight.unresolvedFindings && reconciliation.reviewHints?.recentInvoice==='manual'){
+   try{
+    const {comparePackedCredit,packedCandidate}=await import('./writer-loss-packed-review.mjs');
+    if(packedCandidate(reconciliation) &&
+       await comparePackedCredit(client,root,incident,expected)==='packed-credit-compared'){
+     reconciliation.reviewHints.recentInvoice='packed-credit-compared';
+    }
+   }catch{/* Keep the existing manual review message. */}
+  }
   const final=await inspectWriterLoss(root);
   if(final.incidentDigest!==incident.incidentDigest)return {state:'incident-invalid',...blocked};
   return {...preflight,reconciliation,reviewEntry,reviewIncident:incident.incidentDigest,...(timedOut||{}),...(exceptionHint?{idleExceptionReported:true}:{})};

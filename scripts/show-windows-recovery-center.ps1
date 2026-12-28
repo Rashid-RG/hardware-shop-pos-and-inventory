@@ -835,7 +835,14 @@ function Get-ArsSupportSummary($Data) {
   'linked'='The latest recorded invoice has a checkout link and one matching payment entry.'
   'unavailable'='The latest invoice could not be checked.'
  }
- if ($recent -is [string] -and $invoiceLabels.Keys -ccontains $recent) {
+ if ($first -and $recent -is [string] -and $recent -ceq 'packed-credit-compared' -and
+     $Data.reconciliation.allSectionsAvailable -is [bool] -and $Data.reconciliation.allSectionsAvailable -and
+     $Data.reconciliation.sections.financial -ceq 'review-required' -and
+     $Data.reconciliation.sections.inventory -ceq 'review-required' -and -not $Data.unresolvedFindings) {
+  $report+='The current public tables match the verified incident backup record. Keep that backup.'
+  $report+='Unpaid invoices match checkout requests, due dates, customer balances and stock issues after converting packs to pieces.'
+  $report+='Confirm the sale and absence of payment against original records. Ledger posting and stock value remain unverified. Billing stays paused.'
+ } elseif ($recent -is [string] -and $invoiceLabels.Keys -ccontains $recent) {
   $report+=$invoiceLabels[$recent]
   $report+='The last attempt may be different. Check the receipt and cash or bank record before retrying.'
  }
