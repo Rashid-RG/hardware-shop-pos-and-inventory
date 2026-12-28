@@ -230,6 +230,7 @@ test('managed heartbeat diagnostic preserves adjacent idle evidence without gran
  const record=runInNewContext(stripTypeScriptTypes(code)+'\nretainManagedWriterFailure',{
   fs,path,Buffer,createHash,process:{pid,platform:'win32',env:{ARS_DESKTOP_SHUTDOWN_PIPE:pipe}},
   managedDesktopCheckpoint:true,desktopCheckpoint:{},startupGateHeld:false,
+  stageScope:{getStore:()=>undefined},backgroundMutationActive:false,manualBackupRunning:false,pendingMutationRequests:0,writerHeartbeatRetrying:false,
   installedStartupLocations:()=>({runtime,control}),checkpointName:()=>path.basename(checkpoint),
   readDesktopEvidence:file=>{const raw=readFileSync(file);return {raw,digest:hash(raw)};},
   parseDesktopEvidence:e=>JSON.parse(e.raw.toString()),classifyWriterFailure:()=>'query-read-timeout'

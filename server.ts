@@ -507,7 +507,13 @@ const retainManagedWriterFailure=(error:unknown,origin:'transport'|'heartbeat'|'
         }
       }
     }
-    const bytes=Buffer.from(JSON.stringify({schema:1,kind:'windows-writer-failure-diagnostic',pid:process.pid,pipe,checkpointDigest:checkpoint.digest,origin,classification:classifyWriterFailure(error),startupGateHeld,beforeLoss,recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false})+'\n');
+    // Managed installations use this record instead of the ordinary observation.
+    // Keep stage labels and flags separate from the evidence used for recovery.
+    const stage=stageScope.getStore();
+    const bytes=Buffer.from(JSON.stringify({schema:1,kind:'windows-writer-failure-diagnostic',pid:process.pid,pipe,checkpointDigest:checkpoint.digest,origin,classification:classifyWriterFailure(error),startupGateHeld,beforeLoss,
+      backgroundMutationActive,manualBackupRunning,pendingMutation:pendingMutationRequests>0,
+      heartbeatRetrying:writerHeartbeatRetrying,backgroundStage:stage?.open?stage.name:null,
+      recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false})+'\n');
     const fd=fs.openSync(file,'wx',0o600);
     try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
   }catch{/* Original writer marker and checkpoint remain authoritative. */}
@@ -1275,8 +1281,25 @@ const assertWriterBeforeCommit = async () => {
       if(first.rows.length!==1||first.rows[0]?.owned!==true)return first;
       if(!desktopWriterCheckDue(start,Date.now()))return first;
     }catch(error){
-      if(!(error instanceof Error)||error.message!=='Query read timeout'||'code' in error||
-         (!alreadyStale&&!desktopWriterCheckDue(start,Date.now())))throw error;
+      if(!(error instanceof Error)||error.message!=='Query read timeout'||'code' in error)throw error;
+      const at=Date.now();
+      if(!alreadyStale&&!desktopWriterCheckDue(start,at)){
+        // A local deadline can expire before the eight-second wake threshold.
+        // Only the same active scheduler stage may repeat this SELECT once.
+        // Hold admission through task settlement and a separate watchdog proof.
+        if(!scope||scope.wakeRead||at-start<ownershipProbe.query_timeout||!sameStage()||
+           !session||session.wakeEvidence?.().state!=='active'||writerHeartbeatRetrying||
+           writerRecheckPending)throw error;
+        scope.wakeRead=true;
+        const pending={client:lease,session,cycle:scope.cycle,epoch,needsCycle:true,lastCheck:at};
+        writerRecheckPending=pending;
+        writerHeartbeatRetrying=true;
+        const fresh=await lease.query<{owned:boolean}>({...ownershipProbe,values:[...ownershipProbe.values]});
+        if(!sameStage()||!writerHeartbeatRetrying||writerRecheckPending!==pending||
+           desktopWriterCheckDue(at,Date.now())||session.wakeEvidence().state!=='active')
+          throw Error('Background ownership unverified');
+        return fresh;
+      }
     }
     const wake=Date.now();
     const owner=scope??request;

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 const candidate=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
-for(const order of ['suspended-fence','scheduled-local','scheduled-cloud','late-precheck','slow-completion','timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied',...(process.env.ARS_WAKE_ISOLATED_PG==='1'?['previous-slow','baseline-stall','event-loop-stall']:[])]){
+for(const order of ['suspended-fence','awake-fence','scheduled-local','scheduled-cloud','late-precheck','slow-completion','timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied',...(process.env.ARS_WAKE_ISOLATED_PG==='1'?['previous-slow','baseline-stall','event-loop-stall']:[])]){
 test('scheduler checks durable settlement and ownership for '+order,async testContext=>{
  const baseline=order==='baseline-stall';
  const previous=order==='previous-slow';
@@ -32,7 +32,7 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
   const {default:pg}=await import('pg');
   db=new pg.Client({connectionString:url.href,query_timeout:5000,connectionTimeoutMillis:5000});
   await db.connect();
-  if(order==='suspended-fence'){
+  if(order==='suspended-fence'||order==='awake-fence'){
    ownerPid=db.processID;
    transaction=new pg.Client({connectionString:url.href,query_timeout:5000,connectionTimeoutMillis:5000});
    await transaction.connect();
@@ -61,15 +61,24 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  const ctx={requestScope:new AsyncLocalStorage(),stageScope:new AsyncLocalStorage(),...hb,confirmRegisteredIdleWriterHeartbeat:(p,o)=>hb.confirmRegisteredIdleWriterHeartbeat(p,{...o,now:()=>t}),Error,console:{...console,error(...args){if(order!=='failed-stage')throw Error(String(args[0]));}},Date:{now:()=>t},desktopWriterCheckDue:(a,b=t)=>hb.desktopWriterCheckDue(a,b),singleFlightWriterRead:hb.createWriterReadSingleFlight(),setTimeout,manualBackupRunning:false,pendingMutationRequests:0,startupGateHeld:false,shutdownRequested:false,writerHeartbeatRetrying:false,lastWriterVerificationAt:t,writerActivityEpoch:1n,backgroundMutationActive:true,databaseWriteHealthy:true,interruptedWriteRequiresReview:false,SINGLE_WRITER_LOCK_CLASS:1642958133,SINGLE_WRITER_LOCK_ID:1,
  singleWriterLease:{async query(sql,args){
    reads++;
-   if(order==='suspended-fence'){
+   if(order==='suspended-fence'||order==='awake-fence'){
     if(reads===1){
      assert.match(sql.text,/^SELECT EXISTS .*pg_locks/);
      assert.equal(sql.query_timeout,5000);
      // Advance the simulated desktop clock with the actual SELECT pending.
      // The coalesced watchdog must wait for the schedule, never deadlock it.
      const delayed=db?db.query({...sql,text:sql.text+' FROM pg_sleep(5.5)'}):Promise.reject(Error('Query read timeout'));
-     t+=60000;
-     void verify(ctx.singleWriterLease,true);
+     if(order==='awake-fence'){
+      // A watchdog read queues behind the slow SELECT on the same pg client.
+      // The desktop is awake and the elapsed time never reaches the wake threshold.
+      t+=2000;
+      void verify(ctx.singleWriterLease,false);
+      await Promise.resolve();
+      t+=3000;
+     }else{
+      t+=60000;
+      void verify(ctx.singleWriterLease,true);
+     }
      try{await delayed;assert.fail('Expected a client-side deadline');}
      catch(error){
       assert.equal(error.message,'Query read timeout');
@@ -77,8 +86,9 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
       throw error;
      }
     }
-    assert.equal(ctx.writerHeartbeatRetrying,true);
-    assert.equal(ctx.backgroundMutationActive,reads===2);
+    const awake=order==='awake-fence';
+    if(!awake||reads!==2)assert.equal(ctx.writerHeartbeatRetrying,true);
+    assert.equal(ctx.backgroundMutationActive,reads<=(awake?3:2));
     if(db){
      assert.equal(db.processID,ownerPid);
      return db.query(sql,args);
@@ -152,7 +162,7 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
   vm.runInNewContext(stripTypeScriptTypes(wrapper),ctx);
  }
  let commits=0;
- if(order==='suspended-fence'){
+ if(order==='suspended-fence'||order==='awake-fence'){
   ctx.managedDesktopCheckpoint=false;
   ctx.writerCommitReadDeadlineMs=()=>5000;
   ctx.runOutstandingSchedules=async()=>{
@@ -177,16 +187,20 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  const work=vm.runInNewContext(stripTypeScriptTypes(report)+'\nreportTick();reportWork',ctx);
  if(!work||!ctx.backgroundMutationActive)throw Error('background cycle missing');
  const verify=vm.runInNewContext(stripTypeScriptTypes(code.slice(code.indexOf('const registeredDesktopNeedsWriterCheck='),code.indexOf('const stopWriterLeaseWatchdog=')))+'\nverifyWriterRead',ctx);
- if(order==='suspended-fence'){
+ if(order==='suspended-fence'||order==='awake-fence'){
   await work;
   await ctx.singleFlightWriterRead.waitForPending(ctx.singleWriterLease);
   assert.equal(observedTimeout,true);
+  if(order==='awake-fence'){
+   assert.equal(ctx.writerHeartbeatRetrying,true);
+   assert.equal(await verify(ctx.singleWriterLease),true);
+  }
   if(transaction){
    assert.equal((await db.query('SELECT pg_backend_pid() AS pid')).rows[0].pid,ownerPid);
    assert.deepEqual((await transaction.query('SELECT id FROM stage_receipts')).rows,[{id:1}]);
   }
   assert.equal(commits,1);
-  assert.equal(reads,3);
+  assert.equal(reads,order==='awake-fence'?4:3);
   assert.equal(ctx.writerHeartbeatRetrying,false);
   assert.equal(ctx.databaseWriteHealthy,true);
   assert.equal(ctx.lastWriterVerificationAt,t);
@@ -346,5 +360,75 @@ for(const mode of ['foreground','pending','backup','normal-timeout','transport',
    await assert.rejects(run);assert.equal(losses,1);assert.equal(ctx.databaseWriteHealthy,false);
   }
   assert.equal(reads,['changed-cycle','shutdown','second-timeout','second-denial','stale-second','stale-first','already-checking'].includes(mode)?2:1);
+ });
+}
+
+// No simulated sleep or clock jump. A local pg deadline is shorter than
+// the wake threshold. Never repeat business SQL or reuse another session.
+for(const mode of ['success','denied','transport','late','malformed','timeout','epoch','session','shutdown','backup','request','busy','fault','used','changed-proof','lost','closed','early','reversed','concurrent']){
+ test('awake background lock deadline: '+mode,async t=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-awake-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const identity={pid:process.pid,pipe:'ars-pos-'+'7'.repeat(32)};
+  const file=path.join(root,checkpointName(identity.pipe));
+  const session=createDesktopSessionCheckpoint({file,identity,mayIdle:()=>ctx.databaseWriteHealthy});
+  const cycle=hb.createBackgroundCompletion(7n);
+  const stage={cycle,open:true,wakeRead:mode==='used',name:'outstanding-schedules'};
+  let now=60000,reads=0,losses=0;
+  const ctx={Error,Date:{now:()=>now},...hb,desktopWriterCheckDue:(start,end=now)=>hb.desktopWriterCheckDue(start,end),singleFlightWriterRead:hb.createWriterReadSingleFlight(),requestScope:new AsyncLocalStorage(),stageScope:new AsyncLocalStorage(),
+   desktopCheckpoint:session,writerActivityEpoch:7n,backgroundMutationActive:true,backgroundCompletion:cycle,
+   databaseWriteHealthy:true,interruptedWriteRequiresReview:false,pendingMutationRequests:0,manualBackupRunning:false,
+   managedDesktopCheckpoint:true,shutdownRequested:false,startupGateHeld:false,writerHeartbeatRetrying:false,
+   lastWriterVerificationAt:now,writerCommitReadDeadlineMs:()=>5000,SINGLE_WRITER_LOCK_CLASS:1,SINGLE_WRITER_LOCK_ID:2,
+   flagWriterLeaseLoss(_,err){ctx.lossReason=err?.message;losses++;ctx.databaseWriteHealthy=false;},invalidateDesktopCheckpoint(){},
+   recordWriterLoss(){losses++;},runtimePaths:{root},retainManagedWriterFailure(){},
+   singleWriterLease:{async query(q){
+    assert.match(typeof q==='string'?q:q.text,/^SELECT EXISTS .*pg_locks.*pg_backend_pid/);
+    if(typeof q!=='string')assert.equal(q.query_timeout,5000);
+    if(++reads===1){
+     now+=mode==='early'?10:mode==='reversed'?-100:5000;
+     if(mode==='request')ctx.pendingMutationRequests++;
+     if(mode==='busy')ctx.writerHeartbeatRetrying=true;
+     if(mode==='closed')stage.open=false;
+     if(mode==='fault')fs.appendFileSync(file,' ');
+     if(mode==='concurrent')ctx.writerActivityEpoch++;
+     throw Error('Query read timeout');
+    }
+    assert.equal(ctx.writerHeartbeatRetrying,true);
+    if(reads===2){
+     if(mode==='shutdown')ctx.shutdownRequested=true;
+     if(mode==='epoch')ctx.writerActivityEpoch++;
+     if(mode==='session')ctx.desktopCheckpoint={};
+     if(mode==='lost')ctx.singleWriterLease=null;
+     if(mode==='backup')ctx.manualBackupRunning=true;
+     if(mode==='late')now+=9000;
+     if(mode==='changed-proof')fs.appendFileSync(file,' ');
+     if(mode==='timeout')throw Error('Query read timeout');
+     if(mode==='transport')throw Object.assign(Error('lost'),{code:'ECONNRESET'});
+     if(mode==='malformed')return {rows:[]};
+     if(mode==='denied')return {rows:[{owned:false}]};
+    }
+    return {rows:[{owned:true}]};
+   }}};
+  session.startupFinished();
+  const finish=session.enter('background');
+  const fragment=(a,b)=>candidate.slice(candidate.indexOf(a),candidate.indexOf(b));
+  const body=fragment('const registeredDesktopNeedsWriterCheck=','const stopWriterLeaseWatchdog=')+
+    fragment('const assertWriterBeforeCommit =','const acquireTransactionFence =');
+  const api=vm.runInNewContext(stripTypeScriptTypes(body)+'\n({check:assertWriterBeforeCommit,verify:verifyWriterRead})',ctx);
+  const task=ctx.stageScope.run(stage,api.check);
+  if(mode!=='success'){
+   await assert.rejects(task);
+   assert.equal(losses,1);
+   assert.equal(reads,['request','busy','closed','fault','used','early','reversed','concurrent'].includes(mode)?1:2);
+   return;
+  }
+  await task;
+  assert.equal(reads,2);assert.equal(losses,0);assert.equal(ctx.writerHeartbeatRetrying,true);
+  assert.equal(await api.verify(ctx.singleWriterLease),false);
+  assert.equal(ctx.writerHeartbeatRetrying,true);
+  stage.open=false;ctx.backgroundMutationActive=false;finish(true);ctx.settledBackgroundEpoch=7n;
+  assert.equal(await api.verify(ctx.singleWriterLease),true,ctx.lossReason);
+  assert.equal(ctx.writerHeartbeatRetrying,false);assert.equal(losses,0);
  });
 }

@@ -80,3 +80,20 @@ test('wake timeout identifies only the active stage and grants no replay',async 
   assert.doesNotMatch(JSON.stringify(r),/private details/);
  }
 });
+test('managed commit deadline identifies the active background stage without task payloads',async t=>{
+ const stageScope=new AsyncLocalStorage();
+ const f=fixture(t,{stageScope,managedDesktopCheckpoint:true});
+ await stageScope.run({name:'system-notifications',open:true,cycle:'private details'},async()=>{
+  f.save(Error('Query read timeout'),undefined,'commit');
+ });
+ const r=f.read();
+ assert.equal(r.backgroundStage,'system-notifications');
+ assert.equal(r.backgroundMutationActive,true);
+ assert.equal(r.pendingMutation,false);
+ assert.equal(r.manualBackupRunning,false);
+ assert.equal(r.heartbeatRetrying,false);
+ assert.equal(r.classification,'query-read-timeout');
+ assert.equal(r.startupAllowed,false);
+ assert.equal(r.recoveryAllowed,false);
+ assert.doesNotMatch(JSON.stringify(r),/private details/);
+});

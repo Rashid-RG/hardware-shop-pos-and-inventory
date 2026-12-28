@@ -5,6 +5,7 @@ on:
       - codex/ars-119-disaster-recovery-test
       - codex/ars-119-registered-recovery-test
       - codex/ars-1110-registered-recovery-test
+      - codex/ars-1111-awake-timeout-test
   workflow_dispatch:
 permissions:
   contents: read
