@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs';
 
 const base = 'postgresql://postgres:ci-test-only-password@127.0.0.1:5432/';
 const container = process.env.ARS_UPGRADE_CONTAINER;
-const draftRecoveryTest = ['refs/heads/codex/ars-119-draft-recovery-test','refs/heads/codex/ars-119-durable-recovery-test'].includes(process.env.GITHUB_REF);
+const registeredTest = process.env.GITHUB_REF === 'refs/heads/codex/ars-1110-registered-recovery-test';
+const draftRecoveryTest = registeredTest || ['refs/heads/codex/ars-119-draft-recovery-test','refs/heads/codex/ars-119-durable-recovery-test'].includes(process.env.GITHUB_REF);
 const availabilityTest = draftRecoveryTest || process.env.GITHUB_REF === 'refs/heads/codex/ars-118-recovery-test';
 const recoveryTest = availabilityTest || process.env.GITHUB_REF === 'refs/heads/codex/ars-117-recovery-test';
 const wakeTest = recoveryTest || process.env.GITHUB_REF === 'refs/heads/codex/ars-116-sleep-resume-test';
@@ -18,12 +19,13 @@ if (process.env.GITHUB_ACTIONS !== 'true' || (!wakeTest && process.env.GITHUB_RE
 // Keep the historical rehearsal pinned. The wake branch uses the actual
 // published Windows source and the last Dell TEST source in separate processes.
 const from = wakeTest ? process.env.ARS_UPGRADE_FROM : '1.0.52';
-assert.ok(from === '1.0.52' || from === '1.1.5');
-const directory = from === '1.1.5' ? '.ars-previous-115' : '.ars-previous-052';
-const expectedCommit = from === '1.1.5' ? '04c08c3af4c0e987167922ed0fda61bea5a12ba0'
+assert.ok(from === '1.0.52' || from === '1.1.5' || (registeredTest && from === '1.1.9'));
+const directory = from === '1.1.9' ? '.ars-previous-119' : from === '1.1.5' ? '.ars-previous-115' : '.ars-previous-052';
+const expectedCommit = from === '1.1.9' ? 'baab4fbce54625004a6f28709a4974288d448578'
+  : from === '1.1.5' ? '04c08c3af4c0e987167922ed0fda61bea5a12ba0'
   : wakeTest ? 'c68597f08df6c706b57a0e057528d84f983023a6' : '0702c33ac94da2bb69dc61c53e1e221faff67dd1';
 const previous = '../' + directory + '/';
-const target = draftRecoveryTest ? '1.1.9' : availabilityTest ? '1.1.8' : recoveryTest ? '1.1.7' : wakeTest ? '1.1.6' : '1.0.53';
+const target = registeredTest ? '1.1.10' : draftRecoveryTest ? '1.1.9' : availabilityTest ? '1.1.8' : recoveryTest ? '1.1.7' : wakeTest ? '1.1.6' : '1.0.53';
 const version = root => JSON.parse(readFileSync(new URL(root + 'package.json', import.meta.url))).version;
 assert.equal(version(previous), from);
 assert.equal(version('../'), target);

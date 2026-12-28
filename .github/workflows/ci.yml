@@ -625,7 +625,14 @@ jobs:
           ref: 04c08c3af4c0e987167922ed0fda61bea5a12ba0
           path: .ars-previous-115
           persist-credentials: false
-      - name: Rehearse both database upgrades to the recovery build with rollback and encrypted restore
+      - name: Check out Dell TEST 1.1.9 source
+        if: github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test'
+        uses: actions/checkout@v4
+        with:
+          ref: baab4fbce54625004a6f28709a4974288d448578
+          path: .ars-previous-119
+          persist-credentials: false
+      - name: Rehearse database upgrades to the recovery build with rollback and encrypted restore
         if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test')))
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
@@ -633,7 +640,9 @@ jobs:
           ARS_UPGRADE_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
-          for base in 1.0.52 1.1.5; do
+          bases=(1.0.52 1.1.5)
+          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1110-registered-recovery-test" ]]; then bases+=(1.1.9); fi
+          for base in "${bases[@]}"; do
             ARS_UPGRADE_FROM="$base" node --import tsx --test tests/upgrade-052-053.integration.mjs
           done
   hosted-validation:
