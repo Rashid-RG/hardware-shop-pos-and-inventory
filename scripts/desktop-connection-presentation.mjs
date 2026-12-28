@@ -28,6 +28,7 @@ export function completeShopSnapshot(data,shopId){
 // cannot change the screen back to Ready. The server controls admission.
 export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()=>{},reloadShop=null}){
  let previous='unknown',pending=null,pendingSince=0,disposed=false,lastTick=now(),nextPoll=lastTick;
+ let lastReadyServer=null;
  let suspendedAt=null,confirmWake=false,reloading=false;
  function recover(){
   // Join any active check. A manual click never repeats a business request.
@@ -121,7 +122,14 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
    confirmWake=false;
    return poll(true,false);
   }
-  if(reloadShop&&previous!=='ready'&&previous!=='unknown'&&desktopConnectionStatus(ok,body,previous)==='ready'){
+  const ready=desktopConnectionStatus(ok,body,previous)==='ready';
+  // A restart can fit between healthy polls. Invalidate open confirmations
+  // and use the usual staged shop refresh before accepting the new server.
+  if(ready&&reloadShop&&previous==='ready'&&lastReadyServer&&
+     (body.processId!==lastReadyServer.processId||body.buildVersion!==lastReadyServer.buildVersion)){
+   publish(false,{database:'connection-checking'});
+  }
+  if(ready&&reloadShop&&previous!=='ready'&&previous!=='unknown'){
    pending=request;
    pendingSince=finished;
    reloading=true;
@@ -141,7 +149,8 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
     const after=now();
     if(desktopConnectionStatus(proof.ok,current)!=='ready'){
      pending=null;
-     publish(false,current);
+     reloading=false;
+     publish(proof.ok,current);
      nextPoll=after+2000;
      return;
     }
@@ -159,6 +168,7 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
     return;
    }
   }
+  if(ready&&reloadShop)lastReadyServer={processId:body.processId,buildVersion:body.buildVersion};
   publish(ok,body);
   nextPoll=now()+(['checking','unavailable','recovery-checking'].includes(previous)?2000:previous==='ready'?15000:5000);
  }

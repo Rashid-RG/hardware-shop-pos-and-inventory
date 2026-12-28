@@ -122,3 +122,48 @@ test('Windows allows one ordinary startup retry only after no incident, never on
  assert.match(handler,/'start-local.ps1'\) -DesktopLaunch -NormalRetry\n/);
  assert.doesNotMatch(handler,/Remove-Item|Move-Item|Start-Process/);
 });
+
+test('a new server between healthy polls pauses and refreshes once before returning to ready',async()=>{
+ for(const next of [{...ready,processId:8},{...ready,buildVersion:'new'}]){
+  const h=fixture();
+  h.responses=[ready,ready,next,next,next];
+  await h.monitor.tick();
+  const cycle=async()=>{
+   for(let i=0;i<8;i++){h.now+=2000;await h.monitor.tick();}
+  };
+  await cycle();
+  assert.equal(h.loads,0);
+  await cycle();
+  assert.deepEqual(h.states,['ready','ready','checking','restoring','ready']);
+  assert.deepEqual(h.events,['check','check','check','load','check','apply']);
+  await cycle();
+  assert.equal(h.loads,1);
+  assert.equal(h.applied,1);
+  assert.equal(h.states.at(-1),'ready');
+ }
+});
+test('a hold during a fast restart discards the staged shop and blocks manual retry',async()=>{
+ const h=fixture();
+ h.responses=[ready,{...ready,processId:8},hold];
+ await h.monitor.tick();
+ await h.monitor.tick(true);
+ assert.equal(h.states.at(-1),'recovery-required');
+ await h.monitor.recover();
+ assert.deepEqual(h.events,['check','check','load','check']);
+ assert.equal(h.applied,0);
+});
+test('HTTP 200 with closed business traffic at final verification stays protected until automatic refresh',async()=>{
+ const h=fixture();
+ await h.monitor.tick();
+ h.responses.push(ready,ready,{...ready,operationalReady:false,businessTrafficAllowed:false});
+ await h.monitor.recover();
+ assert.equal(h.states.at(-1),'protected');
+ assert.equal(h.applied,0);
+ await h.monitor.recover();
+ assert.deepEqual(h.events,['check','check','check','load','check']);
+ h.responses.push(ready,ready);
+ h.now+=2000;
+ await h.monitor.tick();
+ assert.equal(h.applied,1);
+ assert.equal(h.states.at(-1),'ready');
+});
