@@ -43,3 +43,17 @@ jobs:
           test "$(git hash-object server.ts)" = "1ee35fa5973a2588761e68470a214fc6a579c6fe"
           test "$(git hash-object .awake-dell/server.ts)" = "8144a8af55c9d2876224ac26d495855847866850"
           node --test tests/awake-cloud-schedule.integration.mjs
+  simulated-day:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Advance 24 hours with 288 isolated timeouts, including 144 overlapping watchdog checks
+        env:
+          ARS_SCHEDULE_DAY: '1'
+        run: node --test tests/awake-cloud-schedule.integration.mjs

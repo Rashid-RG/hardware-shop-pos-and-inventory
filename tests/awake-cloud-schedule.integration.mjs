@@ -17,6 +17,7 @@ import {createDesktopCommitEvidence} from '../scripts/windows-desktop-commit-evi
 import {createDesktopSessionCheckpoint,checkpointName} from '../scripts/windows-desktop-session-checkpoint.mjs';
 import {writerCommitReadDeadlineMs} from '../scripts/writer-startup-probe.mjs';
 import {installedCloudBackupDecision} from '../scripts/installed-cloud-backup-policy.mjs';
+import {frequentIntervalMs} from '../scripts/installed-frequent-backup-policy.mjs';
 import * as hb from '../scripts/writer-heartbeat-recheck.mjs';
 import * as stages from '../scripts/operational-background-guard.mjs';
 
@@ -91,13 +92,15 @@ async function fixture(t,trace){
  return state;
 }
 
-for(const scenario of [...(earlier?['Dell baseline']:[]),'entry','before commit','missing schedule','lost lock','repeated deadline','undelivered commit acknowledgement']){
- test('awake cloud schedule / '+scenario,{timeout:35000},async t=>{
+const soak=process.env.ARS_SCHEDULE_DAY==='1';
+if(soak)assert.equal(real,false,'simulated time only');
+for(const scenario of soak?['24 hours of overlapping watchdog checks']:[...(earlier?['Dell baseline']:[]),'entry','before commit','missing schedule','lost lock','repeated deadline','undelivered commit acknowledgement']){
+ test('awake cloud schedule / '+scenario,{timeout:soak?240000:35000},async t=>{
   const baseline=scenario==='Dell baseline',missing=scenario==='missing schedule';
   const lost=scenario==='lost lock',repeat=scenario==='repeated deadline';
   const uncertain=scenario==='undelivered commit acknowledgement';
   const blocked=baseline||lost||repeat||uncertain;
-  const slow=scenario==='entry'?1:2;
+  let slow=scenario==='entry'?1:2,overlap=false,overlapped=0;
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-tick-')));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const identity={pipe:'ars-pos-'+'2'.repeat(32),pid:process.pid,databaseBindingDigest:'a'.repeat(64),
@@ -105,7 +108,7 @@ for(const scenario of [...(earlier?['Dell baseline']:[]),'entry','before commit'
   const file=path.join(root,checkpointName(identity.pipe)),trace=[],failures=[],timeouts=[];
   const db=await fixture(t,trace);
   db.unavailable=missing;
-  let armed=false,reads=0,now=100000,transfers=0,following=0,afterProof=0;
+  let armed=false,reads=0,now=Date.UTC(2026,11,28,0,0,0),transfers=0,following=0,afterProof=0;
   const singleWriterLease={async query(q,args){
    const boundary=typeof q==='object';
    if(boundary){
@@ -114,6 +117,7 @@ for(const scenario of [...(earlier?['Dell baseline']:[]),'entry','before commit'
     assert.match(q.text,/pg_locks/);
     if(armed&&!missing&&!uncertain&&(reads===slow||(repeat&&reads===slow+1))){
      const start=Date.now();
+     if(overlap){now+=2000;void api.watch();overlapped++;await Promise.resolve();}
      try{
       if(db.owner)await db.owner.query({...q,text:q.text+' FROM pg_sleep(5.5)'});
       else throw Error('Query read timeout');
@@ -121,7 +125,7 @@ for(const scenario of [...(earlier?['Dell baseline']:[]),'entry','before commit'
      }catch(err){
       assert.equal(err.message,'Query read timeout');
       const elapsed=db.owner?Date.now()-start:5000;
-      now+=elapsed;
+      now+=elapsed-(overlap?2000:0);
       timeouts.push(elapsed);
       if(lost)await db.unlock();
       throw err;
@@ -131,7 +135,7 @@ for(const scenario of [...(earlier?['Dell baseline']:[]),'entry','before commit'
    return db.owner?db.owner.query(q,args):{rows:[{owned:!db.denied}]};
   }};
   const cp=createDesktopSessionCheckpoint({file,identity,mayIdle:()=>ctx.databaseWriteHealthy&&!ctx.interruptedWriteRequiresReview});
-  const ctx={...hb,...stages,writerCommitReadDeadlineMs,installTransactionFence,verifyTransactionFenceOwnership,
+  const ctx={...hb,...stages,confirmRegisteredIdleWriterHeartbeat:(p,o)=>hb.confirmRegisteredIdleWriterHeartbeat(p,{...o,now:()=>now}),writerCommitReadDeadlineMs,installTransactionFence,verifyTransactionFenceOwnership,
    desktopReadScopeActive,desktopCheckpoint:cp,desktopCommitEvidence:createDesktopCommitEvidence({control:root,identity}),
    Date:class extends Date{static now(){return now;}},Error,fs,path,setTimeout,console,
    desktopWriterCheckDue:(a,b=now)=>hb.desktopWriterCheckDue(a,b),
@@ -148,8 +152,8 @@ for(const scenario of [...(earlier?['Dell baseline']:[]),'entry','before commit'
    invalidateDesktopCheckpoint:()=>cp.invalidate(),runtimePaths:{root},recordWriterLoss(){failures.push(['denied']);},
    retainManagedWriterFailure(){},recoveryBusinessAllowed:()=>true,startOperationalDesktopServices(){},
    runOutstandingSchedules:async()=>{},dailyInstalledLocalBackup:async()=>{},
-   installedBackupMode:()=>true,backupRoot:root,frequentIntervalMs:1000,lastCloudAttempt:0,
-   installedCloudBackupDecision,inspectInstalledBackupStorage:async()=>({capacity:{allowed:true}}),
+   installedBackupMode:()=>true,backupRoot:root,frequentIntervalMs,lastCloudAttempt:0,
+   installedCloudBackupDecision:status=>installedCloudBackupDecision(status,now),recoveryColdStart:false,lastFrequentCheck:0,inspectInstalledBackupStorage:async()=>({capacity:{allowed:true}}),
    installedCloudRun:async()=>{++transfers;},runWhatsAppReminders:async()=>{++following;}};
   for(const k of ['queueOwnerDigest','queueSystemNotifications','deliverInvoiceEmail','recoverCustomerEmail',
    'syncHostedCustomerRevocations','planCustomerEmail','deliverCustomerEmail','refreshOwnerProof'])ctx[k]=async()=>{};
@@ -165,6 +169,63 @@ for(const scenario of [...(earlier?['Dell baseline']:[]),'entry','before commit'
   const api=vm.runInNewContext(scheduler(baseline?earlier:build),ctx);
   await db.start();
   assert.equal(cp.wakeEvidence().state,'settled');
+  if(soak){
+   const start=now;
+   const status={phase:'verified',verifiedAt:new Date(start).toISOString(),archive:'ars-hardware_pos_ars-20261228-000000-000-'+'1'.repeat(32)+'-v2-with-uploads.dump'};
+   assert.equal(installedCloudBackupDecision(status,start).reason,'current');
+   fs.writeFileSync(path.join(root,'drive-status.json'),JSON.stringify(status));
+   let stopped=0,commits=0,looks=0;
+   const counters=[0,0,0,0,0];
+   for(let tick=0;tick<=1440;++tick){
+    const target=start+tick*60000;
+    while(now+2000<=target){
+     now+=2000;
+     assert.equal(await api.watch(),true);
+    }
+    now=target;
+    const final=tick===1440;
+    armed=true; reads=0;
+    // Each minute polls the daily and optional frequent schedules. Rotate the
+    // delayed ownership check across both admission and precommit on each read.
+    slow=!final&&tick%5===1?1+(Math.floor(tick/5)%4):0;
+    overlap=!!slow&&(Math.floor(tick/20)%2===0);
+    counters[slow]++;
+    const before=following;
+    const task=api.tick();assert.ok(task);
+    await task;
+    await ctx.singleFlightWriterRead.waitForPending(singleWriterLease);
+    assert.equal(failures.length,0,JSON.stringify({tick,failures}));
+    assert.equal(ctx.databaseWriteHealthy,true);
+    assert.equal(ctx.writerHeartbeatRetrying,!!slow);
+    assert.equal(ctx.backgroundMutationActive,false);
+    assert.equal(cp.wakeEvidence().state,'settled');
+    if(slow){
+     assert.equal(before,following);
+     assert.equal(api.tick(),null);
+     stopped++;
+     now+=2000;
+     assert.equal(await api.watch(),true);
+     assert.equal(ctx.writerHeartbeatRetrying,false);
+    }else assert.equal(following,before+1);
+    assert.equal(transfers,final?1:0);
+    const polls=trace.filter(s=>s.includes('ars_installed_cloud_schedule')).length;
+    const done=trace.filter(s=>s==='COMMIT').length;
+    assert.equal(done,polls);assert.equal(trace.includes('ROLLBACK'),false);
+    assert.equal(polls,final?1:2);
+    commits+=done;looks+=polls;trace.length=0;
+   }
+   assert.deepEqual(counters,[1153,72,72,72,72]);
+   assert.equal(timeouts.length,288);
+   assert.equal(overlapped,144);
+   assert.equal(stopped,288);
+   assert.equal(looks,2881);
+   assert.equal(looks,commits);
+   assert.equal(following,1153);
+   assert.equal(transfers,1);
+   assert.deepEqual(failures,[]);
+   console.log({stopped,overlapped,looks,commits,afterProof,following,transfers});
+   return;
+  }
   trace.length=0;reads=0;armed=true;
   const work=api.tick();
   assert.ok(work);
