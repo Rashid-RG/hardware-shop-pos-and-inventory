@@ -2,7 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import {createHash} from 'node:crypto';
+import {realpathSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {join,dirname} from 'node:path';
+import {createHash,randomUUID} from 'node:crypto';
 import {heldMailProblem} from '../scripts/held-mail-review.mjs';
 import {systemEventSource} from '../backend/services/systemNotificationEvents.mjs';
 import {compareUnderMaintenance} from '../scripts/windows-held-timeout-review.mjs';
@@ -75,6 +78,15 @@ test('read-only box sale review matches a retained backup across multiple unpaid
     ('three','shop','p',-2,'Stock Out','Invoice Sale Checkout');
   UPDATE products SET quantity=15;
   ALTER TABLE stock_logs ADD COLUMN created_at timestamptz DEFAULT now();
+  CREATE TABLE users(email text,role text);
+  INSERT INTO users VALUES('operator@example.invalid','Super Admin');
+  CREATE TABLE suppliers(id text,shop_id text);
+  CREATE TABLE supplier_payments(amount numeric,shop_id text,supplier_id text,purchase_order_id text);
+  CREATE TABLE purchase_orders(id text,shop_id text,supplier_id text);
+  ALTER TABLE customer_credit_payments ADD COLUMN amount numeric,ADD COLUMN customer_id text,ADD COLUMN shop_id text,ADD COLUMN invoice_id text;
+  ALTER TABLE ars_gl_journals ADD COLUMN shop_id text;
+  ALTER TABLE ars_gl_lines ADD COLUMN shop_id text,ADD COLUMN journal_id int,ADD COLUMN line_no int,ADD COLUMN debit numeric,ADD COLUMN credit numeric,ADD COLUMN account_code text;
+  CREATE TABLE ars_gl_accounts(shop_id text,code text);
   CREATE TABLE ars_business_email_outbox(shop_id text,invoice_id text,state text,id text,owner_revision uuid,snapshot jsonb);
   CREATE TABLE ars_customer_email_outbox(id text,shop_id text,customer_id text,kind text,source_id text);
   CREATE TABLE ars_customer_email_attempts(job_id text,shop_id text,state text);
@@ -167,6 +179,49 @@ test('read-only box sale review matches a retained backup across multiple unpaid
  });
  await assert.rejects(check(),/Other database clients/);
  await db.end();
+ await t.test('prepared reference, disposable restore, reconnect and unchanged original',async()=>{
+  const {prepareHeldReference}=await import('../scripts/windows-held-review-request.mjs');
+  const initial={receipt:multi.report};
+  const read=()=>prepareHeldReference({client:new pg.Client({connectionString:url}),expected:identity,
+   incident:held,snapshot:async()=>initial,assertStopped:async()=>true,config:{}});
+  const baseline=await read();
+  assert.equal(baseline.route,'SUPPORT-REVIEW');
+  assert.match(baseline.reference,/^[a-f0-9]{64}$/);
+  assert.equal(baseline.startupAllowed,false);
+  assert.equal(baseline.approvalGranted,false);
+  assert.equal(process.platform,'win32');
+  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
+  const bin=process.env.ARS_CI_PG_BIN;
+  const copy='ars_copy_'+randomUUID().replaceAll('-','');
+  const maintenance=new pg.Client({connectionString:url});
+  await maintenance.connect();
+  try{
+   const data=(await maintenance.query('SHOW data_directory')).rows[0].data_directory;
+   assert.equal(realpathSync(data).toLowerCase(),realpathSync(process.env.ARS_CI_PG_DATA).toLowerCase());
+   assert.equal(dirname(realpathSync(data)).toLowerCase(),realpathSync(process.env.RUNNER_TEMP).toLowerCase());
+   await maintenance.query('CREATE DATABASE '+copy);
+  }finally{await maintenance.end();}
+  const dump=join(multi.root,'isolated-ci.dump');
+  const run=(name,args)=>execFileSync(join(bin,name+'.exe'),['-w','-h','127.0.0.1','-p','55438','-U','postgres',...args],{timeout:60000});
+  run('pg_dump',['-Fc','-f',dump,'hardware_pos_ci']);
+  run('pg_restore',['-d',copy,'--no-owner','--no-privileges','--exit-on-error',dump]);
+  for(let pass=0;pass<2;pass++){
+   const clone=new pg.Client({connectionString:url.replace('hardware_pos_ci',copy)});
+   await clone.connect();
+   try{
+    assert.equal((await clone.query('SELECT current_database() AS n')).rows[0].n,copy);
+    await clone.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const tables=Object.entries(await fingerprintPublicTables(clone)).sort(([a],[b])=>a<b?-1:a>b?1:0);
+    assert.equal(tables.length,multi.report.tableCount);
+    assert.equal(createHash('sha256').update(JSON.stringify(tables)).digest('hex'),multi.report.tableSetDigest);
+    const {linked,quantities}=(await clone.query(packedCreditSql)).rows[0];
+    assert.equal(linked,true);assert.equal(quantities,true);
+    assert.equal(await heldMailProblem(clone),null);
+    await clone.query('ROLLBACK');
+   }finally{await clone.end();}
+  }
+  assert.deepEqual(await read(),baseline);
+ });
  const verified=await check();
  assert.equal(verified.delivery,'no-uncertain-send-observed');
  assert.equal(verified.independentReviewRequired,true);

@@ -81,7 +81,53 @@ test('one Windows operator, independent approval and retained evidence',async t=
  assert.equal((await verify(context,account,{...response,reviewReference:'changed'})).state,'support-review-unavailable');
  for(let i=0;i<2;i++)assert.equal((await review.retainSupportApproval(root,context.incident,response,good)).startupAllowed,false);
  await assert.rejects(review.retainSupportClosureReview(root,context,account,response,async()=>true));
- await db.query('UPDATE users SET updated_at=updated_at+interval \'1 second\'');
+ await t.test('held request protects the prepared reference without changing the original incident',async()=>{
+  const held=await mod('windows-held-support');
+  const local=await import('../scripts/windows-held-support.mjs');
+  const authResult=await auth.verifySupportOperator(root,expected,account);
+  const reference=hash('simulated packed snapshot');
+  const prepared={schema:1,kind:'held-timeout-review-reference',reference,route:'SUPPORT-REVIEW',
+    startupAllowed:false,recoveryAllowed:false,approvalGranted:false,automaticReplayAllowed:false};
+  const receipt={incidentDigest,archiveSha256,archive:'ars-x-with-uploads.dump',
+    state:'fresh-incident-backup-verified',observationOnly:true,liveRestorePerformed:false,
+    startupAllowed:false,recoveryAllowed:false,tableSetDigest:hash('tables'),recordedAt:'2025-01-01T00:00:00.000Z'};
+  const members=Object.fromEntries(Object.entries(inventory).map(([n,v])=>[n.replace('ars-x','ars-x-with-uploads'),v]));
+  const snapshot={prepared,reference,receipt,auth:authResult,incident:context.incident,inventory:members,
+   database:expected,release:{version:'1.1.10',provenance:'signed-source-and-local-build',
+     activationAllowed:false,digest:releaseDigest,serverDigest:hash('server')}};
+  const r=held.prepareHeldSupport(snapshot);
+  const serialized=JSON.stringify(r.request);
+  assert.ok(!serialized.includes(account.email)&&!serialized.includes(account.password));
+  const input=at('held.json'),bytes=at('held.bin'),signature=at('held.sig'),answer=at('held-response.json');
+  fs.writeFileSync(input,serialized,{flag:'wx'});
+  tool.prepare(input,r.requestDigest,r.reviewReference,bytes);
+  fs.writeFileSync(signature,detached(fs.readFileSync(bytes)),{flag:'wx'});
+  tool.assemble(input,r.requestDigest,bytes,signature,answer);
+  const reply=JSON.parse(fs.readFileSync(answer,'utf8'));
+  const match=held.checkHeldSupport(snapshot,r.request,reply);
+  assert.equal(match.state,'held-independent-review-matched');
+  for(const result of [r,match])for(const field of ['approvalGranted','startupAllowed','recoveryAllowed','automaticReplayAllowed','operationalReady','accountingVerified'])assert.equal(result[field],false);
+  const denied='held-independent-review-unavailable';
+  assert.equal(local.checkHeldSupport(snapshot,r.request,reply).state,denied,'fixture key has no installed authority');
+  assert.equal(held.checkHeldSupport(snapshot,r.request,{...reply,signature:''}).state,denied);
+  assert.equal(held.checkHeldSupport(snapshot,r.request,reference).state,denied);
+  assert.equal(held.checkHeldSupport(snapshot,held.prepareHeldSupport(snapshot).request,reply).state,denied);
+  const changed=hash('changed');
+  for(const delta of [{reference:changed,prepared:{...prepared,reference:changed}},
+   {prepared:{...prepared,route:'TWO-ADMIN-OPTION'}},{prepared:{...prepared,startupAllowed:true}},
+   {auth:{...authResult,credentialsVerified:false}},
+   {inventory:{...members,'ars-x-with-uploads-uploads.zip':changed}},
+   {release:{...snapshot.release,digest:changed}},{database:{...expected,databaseOid:'0'}},
+   {receipt:{...receipt,tableSetDigest:changed}},{incident:{...context.incident,incidentDigest:changed}}]){
+    assert.equal(held.checkHeldSupport({...snapshot,...delta},r.request,reply).state,denied);
+  }
+  await assert.rejects(auth.verifySupportOperator(root,expected,{...account,password:'wrong'}));
+  await db.query("UPDATE users SET updated_at=updated_at+interval '1 second'");
+  const newAuth=await auth.verifySupportOperator(root,expected,account);
+  assert.equal(held.checkHeldSupport({...snapshot,auth:newAuth},r.request,reply).state,denied);
+  assert.equal(fs.existsSync(at('.ars-writer-loss-review.json')),false);
+ });
+
  assert.equal((await verify()).state,'support-review-unavailable');
  assert.equal((await db.query('SELECT count(*) AS n FROM users')).rows[0].n,'1');
  assert.equal(fs.existsSync(at('.ars-support-review.json')),false);

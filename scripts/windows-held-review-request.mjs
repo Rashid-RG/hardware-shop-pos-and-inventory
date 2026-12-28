@@ -1,0 +1,197 @@
+// TEST 1.1.10 held timeout. Match the Dell preparation v2 reference without
+// starting a legacy review. This entry has no mutation or restart operation.
+import {createHash,createPublicKey} from 'node:crypto';
+import {createReadStream} from 'node:fs';
+import {lstat,realpath} from 'node:fs/promises';
+import {join} from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
+import pg from 'pg';
+import dotenv from 'dotenv';
+import {readDesktopEvidence,parseDesktopEvidence,verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
+import {compareHeldDesktopBinding} from './windows-managed-desktop-session-binding.mjs';
+import {installedStartupLocations} from './installed-startup-evidence.mjs';
+import {readWindowsInstalledSelection} from './installed-release-selection.mjs';
+import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
+import {createInstalledDatabaseHost} from './installed-database-host.mjs';
+import {inspectWriterLoss} from './writer-loss-inspection.mjs';
+import {retainedPackedReceipt} from './writer-loss-packed-review.mjs';
+import {withMaintenanceSession} from './database-maintenance-session.mjs';
+import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
+import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
+import {fingerprintRecoveryCatalog,fingerprintRecoveryUploads} from './uninstall-table-fingerprints.mjs';
+import {inspectProtectedStructuralCounts} from './writer-loss-business-reconciliation.mjs';
+import {supportRecoveryKeyFingerprint,supportRecoveryPublicKey} from './writer-loss-support-trust.mjs';
+import {globalRecoveryPolicy,verifyOfflineRecoveryOperator} from './writer-loss-offline-auth.mjs';
+import {backupInventory} from './writer-loss-authenticated-handoff.mjs';
+import {readTimeoutEvidence,checkHeldRecords} from './windows-held-timeout-review.mjs';
+import {prepareHeldSupport,checkHeldSupport} from './windows-held-support.mjs';
+
+const sha256 = (b) => createHash("sha256").update(b).digest("hex");
+const digest = (value) => sha256(JSON.stringify(value));
+const ensure = (v, code) => {
+  if (v !== true) throw Object.assign(Error("Review unavailable"), { reviewCode: code });
+};
+const blocked = Object.freeze({ startupAllowed: false, recoveryAllowed: false, approvalGranted: false, automaticReplayAllowed: false });
+const keyDigest = (key) => sha256(createPublicKey(key).export({ type: "spki", format: "der" }));
+const publisherPin = "5585a52128cf936b283116885a9c6f47555827ea1f092e9e82651ef77a0a9fb6";
+const verifiers = {
+  "windows-installed-update-native.ps1": "8c6f02f2dde6886bb994ebebca0e8f96e67736bfd09360179e6fea686331fddb",
+  "windows-installed-lifecycle.ps1": "bfa71a509739c9e3ad651f8294fca47d46b93435daf9f0639863510e4354d035",
+  "windows-runtime-paths.ps1": "39f3f010c4f6143253811ccd5d7e4068571e2b521fe68e02a3015b20e83c4ff1",
+  "windows-fresh-permanent-runtime.ps1": "e2deb4f7a5cf9dab4797fc2e7d28d69136f4f9350df5fac3b718a7660c539c6f",
+  "windows-setup-destination.ps1": "7650ec9a310a2acc4c4a115a003fa51f98714c89af8f8c2b538c30a90e2d8228",
+  "review-windows-installed-release.ps1": "82af37c2a8b0ee0217de98fcd4bf4286c50a60f989f93985830efbf03ea87408",
+  "windows-installed-release-review.ps1": "f8d016882d4c872864ecf3f157bb48f060c17e42e465f35b86232f251bb21ae7",
+  "windows-publisher-source.ps1": "f4e69d581487fbc76f6e4f6fd501ac47af22fbca4260c4e669ceb92094ba9499",
+  "windows-prepared-fingerprint.ps1": "d8d8a9ce9b9e2546f07b98f6c58eb3d10483158ead902e681564ccf4bb20e99e",
+  "windows-installation-identity.ps1": "a057c70faa957117c745eedc70f65649e436fa0c406ef4d29653397432bbef90",
+  "windows-detached-signature.ps1": "8bb1500783064e7146b91d8be3fa49121fd6a09342bc7aad484fe035b8315cfa",
+  "verify-windows-signature.mjs": "1faea64bde81e2c1342c0aeda908613406bce01644109c4e67797e626c74b7f2",
+  "expand-windows-release.ps1": "f4811d9cf83f55c2b3b6a59e40db2f534bd719753ef6d3ad81de14cad37ee58f",
+  "preview-windows-docker-binding.ps1": "a8a2cb0c58d1bd483547d2361907cc87da88467ceec7df92b04211dc26ebfa3f"
+};
+function verifyReviewTools(project) {
+  for (const [name, pin] of Object.entries(verifiers)) {
+    const bytes = readDesktopEvidence(join(project, "scripts", name), 1024 * 1024).raw;
+    ensure(sha256(Buffer.from(bytes.toString("binary").replace(/\r\n/g, "\n"), "binary")) === pin, "TOOLKIT");
+  }
+}
+const readRecord = (p) => parseDesktopEvidence(readDesktopEvidence(p));
+function reviewRoute(rows, config) {
+  const eligible = new Set();
+  for (const { email } of rows) {
+    if (typeof email !== "string" || !email.trim() || !globalRecoveryPolicy(email, config) || !globalRecoveryPolicy(email, process.env)) continue;
+    eligible.add(email.trim().toLowerCase());
+  }
+  ensure(eligible.size > 0, "ACCOUNT-SCOPE");
+  return eligible.size > 1 ? "TWO-ADMIN-OPTION" : "SUPPORT-REVIEW";
+}
+async function fileDigest(p) {
+  const s = await lstat(p);
+  ensure(s.isFile() && s.nlink === 1 && s.size > 0 && p.toLowerCase() === (await realpath(p)).toLowerCase(), "ARCHIVE-PATH");
+  const h = createHash("sha256");
+  for await (const chunk of createReadStream(p)) h.update(chunk);
+  const after = await lstat(p);
+  ensure(["ino", "dev", "mtimeMs", "ctimeMs", "size"].every((k) => s[k] === after[k]), "ARCHIVE-CHANGED");
+  return h.digest("hex");
+}
+async function readHeldRequestSnapshot(loc, incident, selected, db, native) {
+  const evidence = readTimeoutEvidence(loc, incident, selected.project);
+  const b = evidence.binding;
+  ensure(b.releaseDigest === selected.digest && b.serverDigest === selected.serverDigest && isDeepStrictEqual(b.database, db.expected), "BINDING");
+  await compareHeldDesktopBinding(loc, b, () => native.assertMutex());
+  const receipt = await retainedPackedReceipt(loc.runtime, incident);
+  ensure(Date.parse(receipt.recordedAt) >= Date.parse(evidence.drainedAt), "BACKUP-TIME");
+  const uploads = await fingerprintRecoveryUploads(join(loc.runtime, "uploads"));
+  const zipDigest = await fileDigest(join(loc.runtime, "backups", receipt.archive.slice(0, -5) + "-uploads.zip"));
+  const publisher = keyDigest(readDesktopEvidence(join(loc.state, "release-signing-public.pem")).raw);
+  ensure(publisher === publisherPin && publisher !== supportRecoveryKeyFingerprint && keyDigest(supportRecoveryPublicKey) === supportRecoveryKeyFingerprint, "RECOVERY-TRUST");
+  ensure(isDeepStrictEqual(evidence, readTimeoutEvidence(loc, incident, selected.project)) && await db.assertConfiguration() === true, "CHANGED");
+  return { evidence, receipt, uploads, zipDigest, publisher };
+}
+export async function prepareHeldReference({ client, expected, incident, snapshot, assertStopped, config, stage = () => {
+} }) {
+  const initial = await snapshot();
+  const verify = async (scope) => {
+    await scope.assertActive();
+    ensure(await assertStopped(), "SESSION");
+    await verifyDesktopSessionDatabase(client, { database: expected });
+    await scope.assertActive();
+  };
+  stage("EXCLUSIVE");
+  const result = await withMaintenanceSession(client, expected.database, (session) => withMaintenanceTableFence(client, session, (fence) => withExclusiveDesktopReview(client, fence, async (scope) => {
+    await client.query("SET LOCAL statement_timeout='15s'");
+    await verify(scope);
+    stage("BUSINESS");
+    await client.query("SET LOCAL search_path=pg_catalog,public");
+    const checks = await inspectProtectedStructuralCounts(client, scope.assertActive);
+    ensure(checks.state === "structural-checks-matched", "BUSINESS-EXCEPTION");
+    const { rows } = await client.query("SELECT email FROM public.users WHERE role='Super Admin' LIMIT 1001");
+    ensure(rows.length <= 1e3, "ACCOUNT-SCOPE");
+    const route = reviewRoute(rows, config);
+    await client.query("SET LOCAL search_path=pg_catalog");
+    stage("INVOICE-BACKUP");
+    let mailIssue = "EMAIL-REVIEW";
+    const delivery = await checkHeldRecords(client, incident, initial.receipt, code => { mailIssue = code; });
+    ensure(delivery === "no-uncertain-send-observed", mailIssue);
+    stage("CATALOG");
+    const catalog = await fingerprintRecoveryCatalog(client);
+    await verify(scope);
+    stage("RECHECK");
+    ensure(isDeepStrictEqual(initial, await snapshot()), "CHANGED");
+    await verify(scope);
+    const reference = digest(["ARS Dell TEST held review v1", incident.incidentDigest, initial, checks.checks, catalog, route, delivery, supportRecoveryKeyFingerprint]);
+    return Object.freeze({ schema: 1, kind: "held-timeout-review-reference", reference, route, ...blocked });
+  })));
+  ensure(await assertStopped(), "SESSION");
+  return result;
+}
+// The caller supplies credentials in memory. No command-line credentials,
+// file exports, network requests to support, or changes to the incident.
+export async function inspectInstalledHeldReview(input,stage=()=>{}) {
+  const action=input?.action;
+  ensure(['prepare-reference','request-review','check-response'].includes(action),'ACTION');
+  const reference=input.reference;
+  const reviewing=action!=='prepare-reference';
+  if(reviewing)ensure(typeof reference==='string'&&/^[a-f0-9]{64}$/.test(reference),'REFERENCE');
+  ensure(process.platform === "win32" && process.arch === "x64" && !process.env.ARS_RUNTIME_ROOT, "WINDOWS");
+  const loc = installedStartupLocations(), project = join(loc.state, "prepared-releases", "1.1.10");
+  const selected = await readWindowsInstalledSelection(loc);
+  ensure(selected.version === "1.1.10" && selected.project === project, "VERSION");
+  const incident = await inspectWriterLoss(loc.runtime);
+  ensure(incident.state === "reconciliation-required", "INCIDENT");
+  const saved = readTimeoutEvidence(loc, incident, project);
+  const reg = readRecord(join(loc.state, "runtime-registration.json"));
+  ensure(reg.runtime === loc.runtime && reg.desktopSid === process.env.ARS_REVIEW_SID, "ACCOUNT");
+  ensure(keyDigest(readDesktopEvidence(join(loc.state, "release-signing-public.pem")).raw) === publisherPin, "PUBLISHER");
+  verifyReviewTools(project);
+  const native = createWindowsNativeHost({ loc, toolProject: project });
+  stage("WINDOWS-LOCK");
+  return native.withMutex(async () => {
+    const stopped = async () => await native.assertMutex() === true && await native.assertIncidentStopped(incident) === true;
+    stage("SESSION");
+    ensure(await stopped(), "SESSION");
+    stage("SIGNED-BUILD");
+    const signed = await native.reviewNativeRelease(project, "1.1.10", "candidate");
+    ensure(signed.schema === 1 && signed.provenance === "signed-source-and-local-build" && signed.activationAllowed === false && Object.keys(selected).every((k) => signed[k] === selected[k]), "SIGNED-BUILD");
+    verifyReviewTools(project);
+    stage("DOCKER");
+    const db = await createInstalledDatabaseHost({ loc, native, Client: pg.Client, parseEnv: dotenv.parse });
+    ensure(await db.verifyDatabase() === true, "DOCKER");
+    const cfg = readDesktopEvidence(join(loc.runtime, ".env.local"));
+    ensure(cfg.digest === saved.binding.configurationDigest, "CONFIG");
+    const snapshot = async () => {
+      const view = await readHeldRequestSnapshot(loc, incident, selected, db, native);
+      ensure(isDeepStrictEqual(view.evidence, saved), "CHANGED");
+      return view;
+    };
+    const config=dotenv.parse(cfg.raw);
+    const authenticate=async()=>{
+      ensure(await stopped() && await db.assertConfiguration()===true,'SESSION');
+      const client=db.createClient();
+      client.on('error',()=>{});
+      try {
+        await client.connect();
+        const auth=await verifyOfflineRecoveryOperator(client,db.expected,config,input.credential);
+        ensure(auth.state==='single-admin-credential-verified'&&auth.credentialsVerified===true,'OPERATOR');
+        return auth;
+      } finally {await client.end();}
+    };
+    const auth=reviewing?await authenticate():null;
+    const before=reviewing?await snapshot():null;
+    const inventory=reviewing?await backupInventory(loc.runtime,before.receipt):null;
+    stage("CHECKPOINT-BACKUP");
+    const result = await prepareHeldReference({ client: db.createClient(), expected: db.expected, incident, snapshot, assertStopped: stopped, config, stage });
+    ensure(await db.verifyDatabase() === true && await stopped(), "FINAL-CHECK");
+    if(!reviewing)return result;
+    ensure(result.reference===reference&&result.route==='SUPPORT-REVIEW','REFERENCE');
+    ensure(isDeepStrictEqual(auth,await authenticate()),'OPERATOR');
+    ensure(isDeepStrictEqual(before,await snapshot())&&
+      isDeepStrictEqual(inventory,await backupInventory(loc.runtime,before.receipt)),'CHANGED');
+    ensure(await stopped() && await db.assertConfiguration()===true,'FINAL-CHECK');
+    const context={prepared:result,reference,incident,receipt:before.receipt,release:signed,
+                   inventory,database:db.expected,auth};
+    return action==='request-review'?prepareHeldSupport(context):checkHeldSupport(context,input.request,input.approval);
+  });
+}
+
