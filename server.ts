@@ -5471,7 +5471,7 @@ async function verifiedCloudOwner(req:express.Request){
 const recoveryProfile=desktopRecoveryProfile(buildPackage,process.env);
 const accountBrokerOrigin=recoveryProfile?.origin||'';
 const accountBrokerEnabled=()=>process.platform==='win32'&&recoveryProfile?.allowed()===true;
-const registeredRecoveryTest=()=>testServiceBuild&&accountBrokerEnabled()&&process.env.ARS_REGISTERED_RECOVERY_TEST==='true';
+const registeredRecoveryTest=()=>testServiceBuild&&accountBrokerEnabled()&&recoveryProfile?.registeredTestAllowed()===true;
 const accountBrokerLimiter=rateLimit({windowMs:15*60*1000,max:60,standardHeaders:true,legacyHeaders:false});
 let accountOperation=false;
 const accountPending=new Map<string,{email:string;revision:string;authRevision:string;expiresAt:number}>();

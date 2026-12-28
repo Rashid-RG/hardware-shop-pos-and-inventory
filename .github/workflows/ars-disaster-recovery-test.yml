@@ -4,6 +4,7 @@ on:
     branches:
       - codex/ars-119-disaster-recovery-test
       - codex/ars-119-registered-recovery-test
+      - codex/ars-1110-registered-recovery-test
   workflow_dispatch:
 permissions:
   contents: read

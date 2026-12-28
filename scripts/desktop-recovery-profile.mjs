@@ -23,5 +23,10 @@ export function desktopRecoveryProfile(build,env){
  const allowed=()=>env.ARS_ACCOUNT_BROKER_ENABLED==='true'&&env.ARS_LISTEN_HOST==='127.0.0.1'&&
   (env.ARS_ACCOUNT_BROKER_ORIGIN||'')===configured&&env.ARS_MANAGED_MAIL_ORIGIN!==origin&&
   (!production||env.ARS_MANAGED_MAIL_STAGING!=='true');
- return allowed()?Object.freeze({origin,allowed}):null;
+ // The managed TEST copy may only be entrusted to this dedicated staging service.
+ // Recheck both switches and the configured origin before every sensitive step.
+ const registeredTestAllowed=()=>!production&&build.arsWindowsTestMailProtocol==='staging-owner-v1'&&
+  origin==='https://ars-account-broker-staging.e2145286.workers.dev'&&
+  env.ARS_REGISTERED_RECOVERY_TEST==='true'&&allowed();
+ return allowed()?Object.freeze({origin,allowed,registeredTestAllowed}):null;
 }

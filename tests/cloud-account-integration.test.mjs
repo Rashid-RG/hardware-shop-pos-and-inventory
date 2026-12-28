@@ -156,3 +156,27 @@ test('signing out during Google recovery invalidates the active operation',async
  signedIn=false;
  assert.equal(await active(),false);
 });
+
+test('phone recovery needs an explicit TEST opt-in and the dedicated staging service throughout',()=>{
+ const origin='https://ars-account-broker-staging.e2145286.workers.dev';
+ const build={arsWindowsTestMailProtocol:'staging-owner-v1'};
+ const env={ARS_LISTEN_HOST:'127.0.0.1',ARS_ACCOUNT_BROKER_ORIGIN:origin,ARS_ACCOUNT_BROKER_ENABLED:'true'};
+ const profile=desktopRecoveryProfile(build,env);
+ assert.equal(profile.registeredTestAllowed(),false);
+ env.ARS_REGISTERED_RECOVERY_TEST='true';
+ assert.equal(profile.registeredTestAllowed(),true);
+ for(const [key,value] of Object.entries({ARS_REGISTERED_RECOVERY_TEST:'false',ARS_ACCOUNT_BROKER_ENABLED:'false',
+  ARS_LISTEN_HOST:'0.0.0.0',ARS_MANAGED_MAIL_ORIGIN:origin,ARS_ACCOUNT_BROKER_ORIGIN:'https://other.example.org'})){
+  const changed={...env,[key]:value};
+  assert.ok(!desktopRecoveryProfile(build,changed)?.registeredTestAllowed());
+  const active=desktopRecoveryProfile(build,env);
+  const previous=env[key];
+  env[key]=value;
+  assert.equal(active.registeredTestAllowed(),false);
+  if(previous===undefined)delete env[key];else env[key]=previous;
+ }
+ const prod=desktopRecoveryProfile({arsWindowsRecoveryProtocol:'production-recovery-v1',arsProductionWorkersSubdomain:'fixture'},
+  {...env,ARS_ACCOUNT_BROKER_ORIGIN:''});
+ assert.equal(prod.registeredTestAllowed(),false);
+ assert.equal(desktopRecoveryProfile({...build,arsWindowsServiceReview:true},env),null);
+});
