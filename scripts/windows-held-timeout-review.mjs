@@ -1,3 +1,4 @@
+import {heldMailProblem} from './held-mail-review.mjs';
 // A managed 1.1.10 commit probe timed out. The old client cannot prove
 // which task was running. Keep the busy checkpoint and every startup hold.
 import {join} from 'node:path';
@@ -65,24 +66,19 @@ export function readTimeoutEvidence(loc,incident,project){
 
 // Do not confuse an uncertain email submission with a missing invoice.
 // No queue is consumed here. An ambiguous send must be reviewed separately.
-export async function checkHeldRecords(client,incident,receipt){
+export async function checkHeldRecords(client,incident,receipt,reportMailIssue=()=>{}){
  const result=await client.query(packedCreditSql);
  requireMatch(result.rows.length===1&&result.rows[0].linked===true&&result.rows[0].quantities===true);
  const {rows}=await client.query(`SELECT
    NOT EXISTS(SELECT 1 FROM public.sales_transactions WHERE created_at >= $1::timestamptz-interval '10 minutes')
    AND NOT EXISTS(SELECT 1 FROM public.stock_logs WHERE created_at IS NULL OR created_at >= $1::timestamptz-interval '10 minutes')
-     AS quiet,
-   NOT EXISTS(SELECT 1 FROM public.ars_business_email_outbox o WHERE o.state NOT IN ('queued','accepted','blocked')
-      OR NOT EXISTS(SELECT 1 FROM public.sales_transactions t WHERE t.id=o.invoice_id AND t.shop_id=o.shop_id))
-   AND NOT EXISTS(SELECT 1 FROM public.ars_customer_email_outbox o WHERE o.kind='invoice'
-      AND NOT EXISTS(SELECT 1 FROM public.sales_transactions t WHERE t.id=o.source_id AND t.customer_id=o.customer_id AND t.shop_id=o.shop_id))
-   AND NOT EXISTS(SELECT 1 FROM public.ars_customer_email_attempts a WHERE a.state IS DISTINCT FROM 'accepted'
-      OR NOT EXISTS(SELECT 1 FROM public.ars_customer_email_outbox o WHERE o.id=a.job_id AND o.shop_id=a.shop_id))
-     AS delivery`,[incident.recordedAt]);
+     AS quiet`,[incident.recordedAt]);
  requireMatch(rows.length===1&&rows[0].quiet===true);
  const tables=Object.entries(await fingerprintPublicTables(client)).sort(([a],[b])=>a<b?-1:a>b?1:0);
  requireMatch(tables.length===receipt.tableCount&&hash(JSON.stringify(tables))===receipt.tableSetDigest);
- return rows[0].delivery===true?'no-uncertain-send-observed':'review-delivery';
+ const issue=await heldMailProblem(client);
+ if(issue)reportMailIssue(issue);
+ return issue===null?'no-uncertain-send-observed':'review-delivery';
 }
 
 // SHARE locks need a normal transaction in PostgreSQL. Only SELECTs and

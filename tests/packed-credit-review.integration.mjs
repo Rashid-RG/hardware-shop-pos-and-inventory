@@ -2,6 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import {createHash} from 'node:crypto';
+import {heldMailProblem} from '../scripts/held-mail-review.mjs';
+import {systemEventSource} from '../backend/services/systemNotificationEvents.mjs';
 import {compareUnderMaintenance} from '../scripts/windows-held-timeout-review.mjs';
 import {fixture} from './packed-credit-fixture.mjs';
 import {comparePackedCredit,packedCreditSql} from '../scripts/writer-loss-packed-review.mjs';
@@ -72,12 +75,42 @@ test('read-only box sale review matches a retained backup across multiple unpaid
     ('three','shop','p',-2,'Stock Out','Invoice Sale Checkout');
   UPDATE products SET quantity=15;
   ALTER TABLE stock_logs ADD COLUMN created_at timestamptz DEFAULT now();
-  CREATE TABLE ars_business_email_outbox(shop_id text,invoice_id text,state text);
+  CREATE TABLE ars_business_email_outbox(shop_id text,invoice_id text,state text,id text,owner_revision uuid,snapshot jsonb);
   CREATE TABLE ars_customer_email_outbox(id text,shop_id text,customer_id text,kind text,source_id text);
   CREATE TABLE ars_customer_email_attempts(job_id text,shop_id text,state text);
   INSERT INTO ars_customer_email_outbox VALUES('job','shop','a','invoice','three');
   INSERT INTO ars_customer_email_attempts VALUES('job','shop','accepted');
  `);
+ const revision='00000000-0000-4000-8000-000000000001';
+ const day='2026-01-01';
+ const system={kind:'local-backup-verified',day};
+ const digest='daily-summary:'+createHash('sha256').update(JSON.stringify(['shop',day])).digest('hex');
+ for(const [shop,source,state,id,snapshot] of [
+  ['owner-account','registration-welcome','accepted','welcome-owner:'+revision,{schema:4,name:'Owner'}],
+  ['shop','three','accepted','invoice-owner:three',{schema:1,shopName:'Shop',invoice:{id:'three',shopId:'shop',invoiceNumber:'three'}}],
+  ['shop',digest,'queued','digest-owner:'+digest,{schema:3,shopName:'Shop',digest:{salesDay:day}}],
+  ['owner-system',systemEventSource(system),'blocked','system-owner:'+systemEventSource(system),{schema:5,event:system}]
+ ])await db.query('INSERT INTO ars_business_email_outbox VALUES($1,$2,$3,$4,$5,$6)',[shop,source,state,id,revision,snapshot]);
+ assert.equal(await heldMailProblem(db),null,'non-invoice notices do not require a sale');
+ for(const [change,code] of [
+  ...['uncertain','preparing','sending'].map(v=>["UPDATE ars_business_email_outbox SET state='"+v+"' WHERE shop_id='owner-account'",'EMAIL-OWNER-STATE']),
+  ["UPDATE ars_business_email_outbox SET state=NULL",'EMAIL-OWNER-STATE'],
+  ["UPDATE ars_business_email_outbox SET owner_revision=NULL WHERE shop_id='owner-account'",'EMAIL-OWNER-SOURCE'],
+  ["UPDATE ars_business_email_outbox SET snapshot='{}' WHERE shop_id='owner-account'",'EMAIL-OWNER-SOURCE'],
+  ["UPDATE ars_business_email_outbox SET shop_id='other' WHERE id LIKE 'digest-owner:%'",'EMAIL-OWNER-SOURCE'],
+  ["UPDATE ars_business_email_outbox SET invoice_id='wrong' WHERE shop_id='owner-system'",'EMAIL-OWNER-SOURCE'],
+  ["UPDATE sales_transactions SET invoice_number='wrong' WHERE id='three'",'EMAIL-OWNER-INVOICE'],
+  ["UPDATE ars_business_email_outbox SET shop_id='wrong' WHERE invoice_id='three'",'EMAIL-OWNER-INVOICE'],
+  ["UPDATE ars_customer_email_attempts SET state='uncertain'",'EMAIL-CUSTOMER-STATE'],
+  ["UPDATE ars_customer_email_attempts SET shop_id='other'",'EMAIL-ATTEMPT-LINK'],
+  ["UPDATE ars_customer_email_outbox SET customer_id='b'",'EMAIL-CUSTOMER-INVOICE']
+ ])await t.test('mail check '+change,async()=>{
+  await db.query('BEGIN');
+  try{
+   await db.query(change);
+   assert.equal(await heldMailProblem(db),code);
+  }finally{await db.query('ROLLBACK');}
+ });
  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
  const multi=await fixture(t,await fingerprintPublicTables(db));
  await db.query('ROLLBACK');
