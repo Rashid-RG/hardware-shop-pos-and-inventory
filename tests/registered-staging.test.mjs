@@ -31,6 +31,17 @@ test('a separate, explicit TEST switch keeps staging private and the existing se
  for(const bad of ['workers_dev = true','route = "example.org/*"','GOOGLE_CLIENT_SECRET = "unused"'])
   assert.throws(()=>renderStagingConfig(bad.startsWith('workers_dev')?template.replace('workers_dev = false',bad):bad+'\n'+template,{...options,registeredRecovery:true}));
 });
+test('free hosting is bound to the exact staging Worker name, with preview and public routing disabled at setup',()=>{
+ const origin='https://ars-account-broker-staging.fixture.workers.dev';
+ const config=renderStagingConfig(template,{...options,origin,registeredRecovery:true});
+ assert.ok(config.includes('PUBLIC_ORIGIN = "'+origin+'"'));
+ assert.match(config,/^workers_dev = false$/m);
+ assert.match(config,/^preview_urls = false$/m);
+ assert.throws(()=>renderStagingConfig(template,{...options,origin}));
+ for(const host of ['workers.dev','ars-mail-relay-staging.fixture.workers.dev','ars-account-recovery-production.fixture.workers.dev',
+  'ars-account-broker-staging.extra.fixture.workers.dev','ars-account-broker-staging.-invalid.workers.dev','preview-ars-account-broker-staging.fixture.workers.dev'])
+  assert.throws(()=>renderStagingConfig(template,{...options,origin:'https://'+host,registeredRecovery:true}));
+});
 test('production bindings disable phone recovery and activity even on a custom hostname',async t=>{
  const f=await registeredFixture(t);
  const keys={password:'a'.repeat(64),salt:'b'.repeat(64),driveAccountId:'fixture-drive'};

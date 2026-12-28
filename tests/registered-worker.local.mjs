@@ -28,7 +28,7 @@ try{
  for(const file of ['0001_identity.sql','0002_device_approval.sql','0003_recovery_envelope.sql','0004_registered_recovery.sql'])
   await copyFile(new URL('migrations/'+file,source),join(root,'migrations',file));
  const template=await readFile(new URL('wrangler.example.toml',source),'utf8');
- const origin='https://recovery-test.example.org';
+ const origin='https://ars-account-broker-staging.fixture.workers.dev';
  const config=renderStagingConfig(template,{origin,clientId:'fixture.apps.googleusercontent.com',databaseId:randomUUID(),
   requestNamespace:'3761',sensitiveNamespace:'3762',registeredRecovery:true});
  await write('wrangler.toml',config);
