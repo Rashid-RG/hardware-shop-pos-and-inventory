@@ -1,0 +1,73 @@
+name: ARS awake background timeout TEST
+on:
+  push:
+    branches: [codex/ars-awake-timeout-test]
+permissions:
+  contents: read
+jobs:
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: hardware_pos_ci
+        ports:
+          - 55438:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hardware_pos_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Apply only the candidate and regression tests in this disposable checkout
+        shell: bash
+        run: |
+          set -eu
+          git -c core.autocrlf=false checkout-index -f -- server.ts tests/wake-scheduler.test.mjs tests/writer-observation.test.mjs tests/windows-recovery-center.test.mjs tests/fixtures/awake-timeout.patch
+          git apply --check tests/fixtures/awake-timeout.patch
+          git apply tests/fixtures/awake-timeout.patch
+          test "$(git hash-object --no-filters server.ts)" = "1ee35fa5973a2588761e68470a214fc6a579c6fe"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - name: Real five-second timeout with one temporary receipt and the same writer
+        env:
+          DATABASE_URL: postgresql://postgres:fixture-only@127.0.0.1:55438/hardware_pos_ci
+          ARS_WAKE_ISOLATED_PG: '1'
+        run: |
+          node --test --test-name-pattern='for (awake-fence|suspended-fence)$' tests/wake-scheduler.test.mjs
+          node --test tests/postgres-wake-heartbeat.integration.mjs
+      - name: Validate TypeScript
+        run: npm run lint
+      - name: Compile application
+        run: npm run build
+  protections:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Apply only the candidate and regression tests in this disposable checkout
+        shell: bash
+        run: |
+          set -eu
+          git -c core.autocrlf=false checkout-index -f -- server.ts tests/wake-scheduler.test.mjs tests/writer-observation.test.mjs tests/windows-recovery-center.test.mjs tests/fixtures/awake-timeout.patch
+          git apply --check tests/fixtures/awake-timeout.patch
+          git apply tests/fixtures/awake-timeout.patch
+          test "$(git hash-object --no-filters server.ts)" = "1ee35fa5973a2588761e68470a214fc6a579c6fe"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - name: Desktop incident controls, transaction fencing and checkout
+        run: node --test tests/desktop-wake-116.test.mjs tests/wake-scheduler.test.mjs tests/writer-observation.test.mjs tests/wake-background.test.mjs tests/windows-recovery-center.test.mjs tests/windows-managed-cold-start-writer.test.mjs tests/transaction-fence-pool.test.mjs tests/checkout-safety.test.mjs tests/transaction-fence-ownership.test.mjs tests/ars-write-and-entry-autosave.test.mjs
