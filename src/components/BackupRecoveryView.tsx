@@ -8,6 +8,7 @@ import {activateDaily,DriveCapacityRefusal} from '../utils/driveActivation.mjs';
 import {CloudRecoveryDownloadPanel} from './CloudRecoveryDownloadPanel';
 import {RecoveryKitCheck} from './RecoveryKitCheck';
 import {verifiedRecoveryReview,recoveryRows} from '../utils/replacementRecovery.mjs';
+import {RecoveryOverview} from './RecoveryOverview';
 import {CloudAccountPanel} from './CloudAccountPanel';
 import { Copy, DatabaseBackup, ShieldCheck, Cloud, HardDrive, RefreshCw, History, Settings, Search } from 'lucide-react';
 
@@ -35,6 +36,11 @@ function Command({ command }: { command: string }) {
 }
 
 export default function BackupRecoveryView({ authToken,startRecovery=false,onStarted }: { authToken: string;startRecovery?:boolean;onStarted?:()=>void }) {
+  // Never carry status, a selected copy or an authorization between local sessions.
+  const sessionKey=React.useMemo(()=>crypto.randomUUID(),[authToken]);
+  return <React.Fragment key={sessionKey}><RecoverySession authToken={authToken} startRecovery={startRecovery} onStarted={onStarted}/></React.Fragment>;
+}
+function RecoverySession({authToken,startRecovery,onStarted}:{authToken:string;startRecovery:boolean;onStarted?:()=>void}){
   const confirmation=useConfirmationDialog();
   const [dailyLocal,setDailyLocal]=useState<{enabled:boolean;phase:string;day:string;verifiedAt?:string;archive?:string;includesUploads?:boolean}|null>(null);
   React.useEffect(()=>{
@@ -61,10 +67,21 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
   const [busy, setBusy] = useState(false);
   const [cloudReady,setCloudReady] = useState<{ownerEmail?:string|null;setupAllowed?:boolean;ready:boolean;installed:boolean|null;configured:boolean;checked?:boolean;scheduleAvailable?:boolean;scheduled?:boolean|null;firstVerified?:boolean;recoveryOnly?:boolean;schedulePolicy?:'rolling-daily'|'legacy-fixed';frequentEnabled?:boolean}|null>(null);
   const [cloudMessage,setCloudMessage] = useState('');
+  const [uploadError,setUploadError]=useState('');
   const [cloudBusy,setCloudBusy] = useState(false);
   const [driveWizard,setDriveWizard]=useState<'new'|'reconnect'|'recover'|null>(null);
   const [discover,setDiscover]=useState(false);
-  const [workspace,setWorkspace]=useState<'backup'|'history'|'recovery'|'advanced'>(startRecovery?'recovery':'backup');
+  const [workspace,setWorkspace]=useState<'overview'|'backup'|'history'|'recovery'|'advanced'|'account'>(startRecovery?'recovery':'overview');
+  const [accountBusy,setAccountBusy]=useState(false);
+  const top=React.useRef<HTMLDivElement>(null);
+  const previous=React.useRef(workspace);
+  React.useLayoutEffect(()=>{
+    if(previous.current!==workspace){
+      previous.current=workspace;
+      top.current?.scrollIntoView({block:'start'});
+    }
+  },[workspace]);
+  const reviewList=React.useRef<HTMLHeadingElement>(null);
   const [showOptions,setShowOptions]=useState(startRecovery);
   const recoveryStarted=React.useRef(false);
   React.useEffect(()=>{
@@ -237,14 +254,16 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
     const refresh=()=>{if(!document.hidden)void checkCloud();};
     void checkCloud();
     window.addEventListener('online',refresh);
+    window.addEventListener('ars-recovery-connected',refresh);
+    window.addEventListener('ars-device-renewed',refresh);
     document.addEventListener('visibilitychange',refresh);
     const timer=window.setInterval(refresh,300000);
-    return ()=>{latestCheck.current++;clearInterval(timer);window.removeEventListener('online',refresh);document.removeEventListener('visibilitychange',refresh);};
+    return ()=>{latestCheck.current++;clearInterval(timer);window.removeEventListener('online',refresh);window.removeEventListener('ars-recovery-connected',refresh);window.removeEventListener('ars-device-renewed',refresh);document.removeEventListener('visibilitychange',refresh);};
   },[authToken]);
   async function cloudAction(schedule:boolean,disable=false) {
     if (cloudBusy||busy||action||inspectionBusy||!local?.enabled||local.running) return;
     if (schedule && !await confirmation.ask({title:disable?'Disable daily cloud backup':'Enable encrypted daily backup',message:disable?'Local backups remain enabled. Existing cloud copies are retained.':cloudReady?.schedulePolicy==='rolling-daily'?'Enable automatic encrypted backups when the latest data copy is 24 hours old? Missed backups run when the POS server is next available.':'Enable encrypted backup at 8 PM Sri Lanka time while the POS server is running?',confirmLabel:disable?'Disable schedule':'Enable schedule'})) return;
-    setCloudBusy(true); setCloudMessage('');
+    setCloudBusy(true); setCloudMessage('');setUploadError('');
     try {
       const response = await fetch('/api/backup/'+(schedule?'cloud-schedule':'cloud-run'),{method:'POST',headers:{Authorization:'Bearer '+authToken,'Content-Type':'application/json'},body:JSON.stringify(schedule?{confirmation:disable?'DISABLE DAILY BACKUP':'ENABLE DAILY BACKUP'}:{})});
       const data = await response.json();
@@ -252,7 +271,11 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
       setCloudMessage(schedule?(disable?'Daily cloud backup disabled. Local backups remain enabled.':'Daily schedule enabled. Verify the first successful run.'):'Encrypted upload and remote verification completed.');
       void checkCloud();
       void refreshHistory();
-    } catch(err) { setCloudMessage(err instanceof Error?err.message:'Backup operation failed.'); }
+    } catch(err) {
+      const message=err instanceof Error?err.message:'Backup operation failed.';
+      setCloudMessage(message);
+      if(!schedule)setUploadError(message);
+    }
     finally {setCloudBusy(false);}
   }
   // fetch resolves at headers. A package may still be streaming its body.
@@ -431,24 +454,73 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
   const secondary='rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold hover:bg-slate-50 disabled:opacity-40';
   const summary='cursor-pointer py-2 text-xs font-semibold text-slate-700 hover:text-blue-900';
   const panel='min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm';
-  return <div className="ars-backup space-y-2 text-sm text-slate-700">
+  const overview=workspace==='overview';
+  const windows=!!local?.enabled&&local.mode==='windows-installed';
+  const connected=cloudReady?.checked===true&&cloudReady.installed===true&&cloudReady.ready===true&&cloudReady.configured===true;
+  const readOnly=cloudReady?.recoveryOnly===true;
+  const writable=connected&&cloudReady?.recoveryOnly===false;
+  const scheduled=writable&&cloudReady?.scheduled===true&&cloudReady.scheduleAvailable===true;
+  const stamp=health?.lastVerifiedAt?Date.parse(health.lastVerifiedAt):NaN;
+  const fresh=Number.isFinite(stamp)&&stamp<=Date.now()&&Date.now()-stamp<=36*3600*1000;
+  const remoteVerified=!uploadError&&writable&&cloudVerified&&fresh&&health?.requiresReview!==true;
+  const retry=health?.health==='upload-failed';
+  const inProgress=!!operationBusy||inspectionBusy||!!driveWizard;
+  const blocked=!!health?.lockPresent||!local?.enabled||inProgress;
+  const canUpload=writable&&!!health&&health.lockPresent===false&&
+    ['verified','never-run','verification-overdue','local-failed','upload-failed'].includes(health.health);
+  const heroTitle=cloudBusy?'Backup operation in progress':local?.running?'Backup in progress':health?.lockPresent?'Backup needs review':
+    readOnly?'Recovery only':uploadError?'Backup incomplete':!connected?(canConnect?'Connect Google Drive':'Check backup settings'):
+    remoteVerified?'Backup verified':retry?'Upload failed':health?.verificationOverdue?'Verification overdue':'Backup not confirmed';
+  const heroDetail=cloudBusy?'Keep ARS open while the backup runs.':health?.lockPresent?'Check the retained lock before continuing.':
+    readOnly?'Uploads and new schedules are disabled.':uploadError||(!connected?(canConnect?'Set up encrypted backups or recover an existing business.':'Drive connection not confirmed.'):
+    remoteVerified?'Encrypted Google Drive copy · '+new Date(stamp).toLocaleString('en-LK',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Colombo'}):
+    retry?'Retry sends the previous archive first.':!fresh&&cloudVerified?'Review the last verification time.':cloudSummary);
+  const backupLabel=cloudBusy?'Working…':canConnect?'Connect Google Drive':readOnly?'View backups':
+    !canUpload&&!health?.lockPresent?'Check settings':retry?'Retry upload':'Back up now';
+  function overviewBackup(){
+    if(blocked)return;
+    if(canConnect)setDriveWizard('new');
+    else if(readOnly){setWorkspace('recovery');setDiscover(true);}
+    else if(canUpload){setResult(null);setError('');void cloudAction(false);}
+    else setWorkspace('backup');
+  }
+  function openRecovery(replace:boolean){
+    setShowOptions(replace);setWorkspace('recovery');
+    setDiscover(connected&&!health?.lockPresent);
+  }
+  return <div ref={top} className="ars-backup space-y-2 text-sm text-slate-700">
+    {overview?<RecoveryOverview token={authToken} windows={windows} title={heroTitle} detail={heroDetail} verified={remoteVerified&&!inProgress}
+      drive={{label:readOnly?'Recovery only':writable?'Connected':canConnect?'Not connected':'Unconfirmed',ok:writable}}
+      daily={{label:scheduled?'Enabled':readOnly?'Paused':cloudReady?.scheduled===false?'Off':'Unconfirmed',ok:scheduled}}
+      local={{label:dailyVerified?(dailyLocal?.includesUploads?'Verified':'Database only'):dailyLocal?.enabled?'Check today':'Unconfirmed',ok:dailyVerified&&!!dailyLocal?.includesUploads}}
+      lowSpace={!!storage?.warning} storage={storage?(storage.warning?'Low disk space or insufficient capacity · ':'')+(storage.availableBytes/1073741824).toFixed(1)+' GB free on this computer':'Storage status unavailable'}
+      notice={cloudMessage!==uploadError?cloudMessage:''} testStatus={recoveryError?'Review the last test':recoveryResult?'Review this session’s test':'No test confirmed this session'}
+      working={inProgress} backupLabel={backupLabel} backupBlocked={blocked} onBackup={overviewBackup}
+      onHistory={()=>setWorkspace('history')} onSettings={()=>setWorkspace('backup')} onAccount={()=>setWorkspace('account')}
+      onTest={()=>openRecovery(false)} onRecover={()=>openRecovery(true)}/>:
+    <div className="space-y-2">
+    <button type="button" className={secondary} disabled={accountBusy||!!driveWizard||!!action} onClick={()=>{setShowOptions(false);setDiscover(false);setWorkspace('overview');}}>← Back to overview</button>
     <nav aria-label="Backup workspaces" className="ars-backup-nav grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-white p-1">
-      {([['backup','Backup now',DatabaseBackup],['history','Backup history',History],['recovery','Recovery test',ShieldCheck],['advanced','Advanced setup',Settings]] as const).map(([id,label,Icon])=>
-        <button key={id} type="button" aria-pressed={workspace===id} onClick={()=>setWorkspace(id)}
+      {([['backup','Backup settings',DatabaseBackup],['history','Backup history',History],['recovery','Recovery test',ShieldCheck],['advanced','Advanced setup',Settings]] as const).map(([id,label,Icon])=>
+        <button key={id} type="button" disabled={accountBusy||!!driveWizard} aria-pressed={workspace===id} onClick={()=>{setShowOptions(false);setWorkspace(id);}}
           className={'flex min-h-10 min-w-0 items-center justify-center gap-2 rounded-lg px-2 py-2 font-semibold '+(workspace===id?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-100')}>
           <Icon className={'h-4 w-4 shrink-0 '+(workspace===id?'text-amber-300':'')} aria-hidden="true"/>{label}
         </button>)}
     </nav>
+    </div>}
+    {overview&&health&&['upload-failed','local-failed','recording-failed','status-unreadable','interrupted-or-unconfirmed'].includes(health.health)&&
+      <p role="alert" className="rounded-lg bg-amber-50 p-2 text-sm text-amber-950">{healthLabels[health.health]}. Open Advanced settings for details.</p>}
+    {overview&&dailyVerified&&!dailyLocal?.includesUploads&&<p role="alert" className="rounded-lg bg-amber-50 p-2">{dailyLabel}</p>}
     {operationBusy&&<p role="status" className="flex items-center gap-2 text-xs font-semibold"><RefreshCw className="h-4 w-4 motion-safe:animate-spin"/>Operation in progress</p>}
     {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
-    {workspace!=='backup'&&workspace!=='advanced'&&!local?.enabled&&<p className="rounded border bg-white p-3 text-xs">Managed local backup is not available. Check the backup setup before using history or recovery.</p>}
+    {!overview&&workspace!=='backup'&&workspace!=='advanced'&&!local?.enabled&&<p className="rounded border bg-white p-3 text-xs">Managed local backup is not available. Check the backup setup before using history or recovery.</p>}
     {workspace!=='backup'&&workspace!=='recovery'&&health?.lockPresent&&<p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">A retained lock may indicate a running or interrupted backup. Do not remove it or force a retry. Open Recovery test to inspect the evidence.</p>}
       {(workspace==='backup'||workspace==='recovery')&&health?.lockPresent&&<p role="alert" className="rounded-lg bg-amber-50 p-2 text-xs font-semibold text-amber-900">A retained lock may indicate a running or interrupted backup. Do not remove it or force a retry.</p>}
     {workspace!=='backup'&&error&&<p role="alert" className="rounded bg-rose-50 p-2 text-xs text-rose-700">{error}</p>}
-    {workspace!=='backup'&&cloudMessage&&<p role="status" className="rounded bg-slate-100 p-2 text-xs">{cloudMessage}</p>}
-    {workspace!=='backup'&&result&&<p role="status" className="break-all rounded bg-emerald-50 p-2 text-xs text-emerald-800">Backup verified: {result.archive}</p>}
+    {!overview&&workspace!=='backup'&&cloudMessage&&<p role="status" className="rounded bg-slate-100 p-2 text-xs">{cloudMessage}</p>}
+    {!overview&&workspace!=='backup'&&result&&<p role="status" className="break-all rounded bg-emerald-50 p-2 text-xs text-emerald-800">Backup verified: {result.archive}</p>}
 
-    <section aria-label="Backup protection overview" className={workspace==='backup'?'ars-backup-grid grid gap-3':'hidden'}>
+    <section aria-label="Backup protection overview" hidden={workspace!=='backup'} className={workspace==='backup'?'ars-backup-grid grid gap-3':'hidden'}>
       <section className={panel}>
         <div className="flex items-center gap-2">
           <HardDrive size={32} className="shrink-0 rounded-lg bg-amber-100 p-1.5 text-amber-800" aria-hidden="true"/>
@@ -523,7 +595,7 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
           {status&&['local','upload','local-failed','upload-failed','unavailable'].includes(status.phase)&&<p role="status">{labels[status.phase]}</p>}
           {health?.verificationOverdue&&<p className="text-amber-800">No recent verified cloud backup (36-hour threshold).</p>}
         </div>
-        {local?.mode==='windows-installed'&&cloudReady?.setupAllowed===true&&!cloudReady.ready&&<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('recover')} className={secondary+' mt-2'}>Recover existing cloud backups</button>}
+        {local?.mode==='windows-installed'&&cloudReady?.setupAllowed===true&&!cloudReady.ready&&<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>{setWorkspace('recovery');setShowOptions(true);}} className={secondary+' mt-2'}>Recover my business</button>}
       {local?.enabled&&local.mode==='windows-installed'&&cloudReady?.ready&&cloudReady.scheduleAvailable&&cloudReady.scheduled===false&&cloudReady.recoveryOnly===false&&<button type="button" className="mt-2 rounded-lg border border-blue-800 px-3 py-2 text-xs font-semibold text-blue-900 disabled:opacity-40" disabled={busy||cloudBusy||!!action||local.running||inspectionBusy} onClick={()=>void protectDrive()}>Back up now and enable daily backups</button>}
         {cloudReady?.recoveryOnly&&<p role="status" className="mt-2 text-xs font-semibold text-amber-800">Recovery-only connection. Download and verify your backup under Recovery test. Cloud uploads and new daily schedules are disabled until a separately authorized recovery cutover.</p>}{cloudReady?.ready&&!cloudReady?.recoveryOnly&&!cloudReady?.firstVerified&&!cloudReady?.scheduled&&<p className="mt-2 text-xs text-amber-800">Complete the first verified encrypted backup to unlock the daily schedule.</p>}{cloudReady?.ready&&!cloudReady?.recoveryOnly&&cloudReady.scheduleAvailable===false&&<p className="mt-2 text-xs text-amber-800">Automatic cloud scheduling requires stable runtime launcher integration. Manual encrypted backup remains available.</p>}
 
@@ -549,23 +621,31 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
     {driveWizard&&<GoogleDriveSetupWizard authToken={authToken} reconnect={driveWizard==='reconnect'} recover={driveWizard==='recover'} onClose={()=>{setDriveWizard(null);setCloudMessage("Setup closed. Refresh connection status before trying again.");void checkCloud();}} onConnected={()=>{if(driveWizard==='recover'){setDiscover(true);setWorkspace('recovery');}void checkCloud();setDriveWizard(null);setCloudMessage(driveWizard==='recover'?'Recovery-only connection prepared. Select, download and verify an existing backup under Recovery test.':'Google Drive connection confirmed. Run an encrypted backup now and verify it before enabling the daily schedule.');}}/>}
     {workspace==='backup'&&local?.mode==='windows-installed'&&cloudReady?.ready&&cloudReady.firstVerified&&!cloudReady.recoveryOnly&&
       <section className="rounded-xl border border-slate-200 bg-white p-4">
-       <h3 className="font-semibold">Before replacing this PC</h3>
+       <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Before replacing this PC</h3>
+        <button type="button" className={secondary} disabled={!!operationBusy||!!driveWizard} onClick={()=>{setWorkspace('recovery');setShowOptions(true);}}>Recover my business</button>
+       </div>
        <p className="mt-1 text-sm">Keep both original keys outside this computer. Save the Google application registration separately. For a linked recovery code, open Business account &amp; device authorization.</p>
        <RecoveryKitCheck authToken={authToken} disabled={busy||cloudBusy||!!action||local.running}/>
       </section>}
-    {showOptions&&<section className="space-y-1 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs">
+    {workspace==='recovery'&&showOptions&&<section className="space-y-1 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs">
       <h3 className="text-base font-bold">Recover an existing business</h3>
-      <ol className="list-decimal space-y-1 pl-5 text-sm">
+      {!cloudReady?.ready&&<ol className="list-decimal space-y-1 pl-5 text-sm">
        <li>Sign in to the original Google Drive and use the same Google desktop application registration.</li>
-       <li>If the old PC is unavailable, choose both saved keys. A linked recovery code also works with independent device approval.</li>
+       <li>If you enrolled a phone in TEST, use Business account &amp; device authorization below. You can also use both saved keys or a linked recovery code with separate device approval.</li>
        <li>Check the backup date and business, then run the isolated test. Compare the recovered records with this computer before requesting maintenance.</li>
-      </ol>
+      </ol>}
       <p className="font-semibold">Keep the original PC and backups. This build does not activate a recovered database for billing.</p>
-      <p>With a recovery code, verify your registered email and open Business account &amp; device authorization below. With two recovery keys, use the original Google account. Only previously uploaded data can be recovered.</p>
-      {cloudReady?.ready?<p>Open Recovery test to review dated copies. Check that uploads are included before choosing a backup.</p>:local?.mode==='windows-installed'&&local.enabled&&cloudReady?.setupAllowed===true&&cloudReady.checked?<button type="button" className="mr-4 rounded bg-blue-900 p-2 text-white" disabled={local.running||cloudBusy||busy||!!action||!!driveWizard} onClick={()=>setDriveWizard('recover')}>Use two recovery keys</button>:<p>Drive recovery needs the installed Windows database host and backup tools.</p>}
+
+      {cloudReady?.ready?<p>Review the dated copies below. Check that uploads are included before choosing a backup.</p>:local?.mode==='windows-installed'&&local.enabled&&cloudReady?.setupAllowed===true&&cloudReady.checked?<button type="button" className="mr-4 rounded bg-blue-900 p-2 text-white" disabled={local.running||cloudBusy||busy||!!action||!!driveWizard} onClick={()=>setDriveWizard('recover')}>Use two recovery keys</button>:<p>Drive recovery needs the installed Windows database host and backup tools.</p>}
       <button type="button" className="underline" onClick={()=>setShowOptions(false)}>Dismiss</button>
     </section>}
-    <CloudAccountPanel authToken={authToken} onRecoveryConnected={()=>{setWorkspace('recovery');void checkCloud();}} onPrepare={prepareAccountBackup}/>
+    {!overview&&workspace!=='history'&&<CloudAccountPanel authToken={authToken} autoOpen={workspace==='account'} onBusy={setAccountBusy} onRecoveryConnected={phone=>{
+      setWorkspace('recovery');setShowOptions(false);if(phone)setDiscover(true);void checkCloud();
+    }} onReviewBackups={local?.enabled&&local.mode==='windows-installed'&&cloudReady?.ready&&!operationBusy&&!driveWizard&&!health?.lockPresent?()=>{
+      setWorkspace('recovery');setDiscover(true);setShowOptions(false);
+      requestAnimationFrame(()=>reviewList.current?.scrollIntoView({block:'start'}));
+    }:undefined} onPrepare={prepareAccountBackup}/>}
     {(workspace==='backup'||workspace==='recovery')&&<section className="rounded-xl border border-slate-200 bg-white p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -597,8 +677,8 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3"><span className="text-xs text-slate-600">Showing {Math.min(historyLimit,filteredHistory.length)} of {filteredHistory.length} matching sets</span>{filteredHistory.length>historyLimit&&<button type="button" onClick={()=>setHistoryLimit(n=>n+12)} className="rounded-lg border px-3 py-2 text-xs font-semibold">Show 12 more backups</button>}</div>
     </section>}
     {local?.enabled && <section hidden={workspace!=='recovery'} className="rounded-xl border border-slate-200 bg-white p-3 space-y-3">
-      <h3 className="font-bold text-slate-900">Recovery test wizard</h3>
-      <CloudRecoveryDownloadPanel autoDiscover={discover} authToken={authToken} disabled={busy||cloudBusy||!!action||local.running} connected={!!cloudReady?.ready} canRestore={local.mode==='windows-installed'} onGuidedPrepare={prepareGuidedRecovery} onSelectCopy={copy=>{setDownloadedCopy(copy);setRecoveryArchive('');setTrustedBackupConfirmed(false);setRecoveryConfirmation('');setRecoveryResult(null);setRecoveryPreflight(null);setRollbackCandidate(null);}}/>
+      <h3 ref={reviewList} className="font-bold text-slate-900">Recovery test wizard</h3>
+      <CloudRecoveryDownloadPanel autoDiscover={discover&&workspace==='recovery'&&!health?.lockPresent} authToken={authToken} disabled={busy||cloudBusy||!!action||local.running||!!health?.lockPresent} connected={!!cloudReady?.ready} canRestore={local.mode==='windows-installed'} onGuidedPrepare={prepareGuidedRecovery} onSelectCopy={copy=>{setDownloadedCopy(copy);setRecoveryArchive('');setTrustedBackupConfirmed(false);setRecoveryConfirmation('');setRecoveryResult(null);setRecoveryPreflight(null);setRollbackCandidate(null);}}/>
       {action==='guided-recovery'&&<p role="status" className="rounded-lg bg-slate-100 p-3 text-xs">Preparing the selected backup: download, isolated restoration and recovery review. Keep the application open. Your working database is not being replaced.</p>}
       <p className="text-xs text-slate-600">Restore a verified backup into a new isolated database. This does not replace the working database. Local archive tests retain their test database for inspection. Downloaded cloud copies use a disposable separate PostgreSQL instance without network access or live database volumes.</p>
       <label className="block text-xs font-semibold">1. Choose a complete backup<select className="mt-1 block w-full rounded border p-2" value={recoveryArchive} disabled={!!action||busy||cloudBusy} onChange={e=>{setDownloadedCopy(null);setTrustedBackupConfirmed(false);setRecoveryPreflight(null);setRollbackCandidate(null);setRecoveryArchive(e.target.value);setRecoveryConfirmation('');setRecoveryResult(null);}}><option value="">Select a backup</option>{history.filter(row=>row.complete).map(row=><option key={row.name} value={row.name}>{new Date(row.createdAt).toLocaleString()} · {row.name}</option>)}</select></label>
@@ -635,7 +715,7 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
       <p role="status">{status ? labels[status.phase] : 'Loading status…'}{status?.verifiedAt && ' · Last verified ' + new Date(status.verifiedAt).toLocaleString()}</p>
       {overdue && <p className="font-semibold text-amber-800">No verified upload within the 36-hour threshold.</p>}
       <details><summary className="cursor-pointer font-semibold">Legacy connection setup (support only)</summary>
-        <p className="my-2">For installed Windows, use Connect Google Drive in Backup now. Managed credentials use a private application directory; these legacy commands do not select that configuration. Never create new keys for an existing encrypted backup.</p>
+        <p className="my-2">For installed Windows, use Connect Google Drive in Backup settings. Managed credentials use a private application directory; these legacy commands do not select that configuration. Never create new keys for an existing encrypted backup.</p>
         <ol className="my-3 list-decimal space-y-1 pl-5">
           <li>Install rclone and run <code>rclone config</code>. Create a Google Drive remote named <code>ars-drive</code> using the ARS business account.</li>
           <li>Create a crypt remote named <code>ars-encrypted</code> pointing to <code>ars-drive:ARS-Backups</code>. Save the encryption password and salt offline for recovery.</li>

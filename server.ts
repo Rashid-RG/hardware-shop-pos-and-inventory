@@ -49,6 +49,7 @@ import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed} from './scripts/backup-rclone.mjs';
 import {driveWizardRequest,runDriveAuthorization,savedDriveOwner,freshDriveSetupStatus,configureFreshDrive,verifyRecoveryDrive,managedReconnectStatus,reconnectManagedDrive,withVerifiedManagedRecoveryKeys,checkSavedRecoveryKit} from './scripts/drive-setup.mjs';
 import {createAccountBrokerClient} from './scripts/account-broker-client.mjs';
+import {maintainDevice,withDeviceReceipts} from './scripts/device-maintenance.mjs';
 import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/windows-account-credentials.mjs';
 import {createManagedMailClient} from './scripts/managed-mail-client.mjs';
 import {createManagedRegistration} from './scripts/managed-registration.mjs';
@@ -56,7 +57,7 @@ import {enrollManagedInstallation} from './scripts/managed-mail-enrollment.mjs';
 import {invoiceDeliveryStatus} from './backend/services/invoiceDeliveryStatus.mjs';
 import {readProductionInvoiceOwner} from './backend/services/productionInvoiceOwner.mjs';
 import {invoiceSetupStep,openProductionInvoices,retainProductionWithdrawal} from './backend/services/productionInvoiceEnrollment.mjs';
-import {desktopRecoveryProfile} from './scripts/desktop-recovery-profile.mjs';
+import {desktopRecoveryProfile,installedTestReconnect} from './scripts/desktop-recovery-profile.mjs';
 import {desktopInvoiceProfile} from './backend/services/desktopInvoiceProfile.mjs';
 import {queueProductionInvoiceAtSale,productionInvoiceCycle} from './backend/services/productionInvoice.mjs';
 import {queueTestInvoiceAtSale,requestTestInvoice} from './backend/services/testCustomerInvoice.mjs';
@@ -5468,36 +5469,58 @@ async function verifiedCloudOwner(req:express.Request){
 }
 // Cloud identity is optional and never replaces the existing local POS session.
 // The deployment origin is configuration, not caller-provided network input.
-const recoveryProfile=desktopRecoveryProfile(buildPackage,process.env);
+const recoveryProfile=desktopRecoveryProfile(buildPackage,process.env)??installedTestReconnect(buildPackage,process.env,{
+ installed:()=>testServiceBuild&&process.platform==='win32'&&runtimePaths.external&&IS_PRODUCTION&&PORT===3000&&
+   !recoveryColdStart&&localRecoverySupported()&&manualBackupMode()==='windows-installed',
+ // Existence selects the pinned profile only. Protected reads, the verified
+ // owner and the broker still have to agree before reporting a connection.
+ hasRegistration:()=>{
+  const folder=path.join(installedStartupLocations().state,'account-credentials');
+  const stat=fs.lstatSync(folder);
+  if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(folder).toLowerCase()!==folder.toLowerCase())return false;
+  return fs.readdirSync(folder).some(name=>name.startsWith('device-')&&name.endsWith('.dpapi')&&accountIdValid(name.slice(7,-6)));
+ }
+});
 const accountBrokerOrigin=recoveryProfile?.origin||'';
 const accountBrokerEnabled=()=>process.platform==='win32'&&recoveryProfile?.allowed()===true;
 const registeredRecoveryTest=()=>testServiceBuild&&accountBrokerEnabled()&&recoveryProfile?.registeredTestAllowed()===true;
 const accountBrokerLimiter=rateLimit({windowMs:15*60*1000,max:60,standardHeaders:true,legacyHeaders:false});
 let accountOperation=false;
-const accountPending=new Map<string,{email:string;revision:string;authRevision:string;expiresAt:number}>();
+const accountPending=new Map<string,{email:string;revision:string;authRevision:string;expiresAt:number;setupSession?:string}>();
 // Short-lived advisory selection. After restart the authorized owner can
 // repeat discovery using the saved code, without replacing the connection.
 let accountRecoveryCandidate:{driveProof:string;stem:string;deviceId:string;email:string;ownerRevision:string;authRevision:string;database:string;expiresAt:number}|null=null;
+app.get('/api/admin/cloud-account/maintenance-status',requireRole(['Super Admin']),async(req,res)=>{
+ res.setHeader('Cache-Control','no-store');
+ try{
+  const enabled=registeredRecoveryTest()&&cloudWizardAvailable(req)&&!recoveryColdStart&&!manualBackupRunning&&
+   backupChangeObservationAllowed()&&!!await verifiedCloudOwner(req)&&!await recoveryOnlyConnection();
+  return res.json({enabled:enabled===true,retry:!enabled&&registeredRecoveryTest()&&manualBackupRunning});
+ }catch{return res.json({enabled:false,retry:true});}
+});
 app.get('/api/admin/cloud-account',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
  res.setHeader('Cache-Control','no-store');
  if(!accountBrokerEnabled())return res.json({available:false,reason:'not-configured'});
  try{
   const owner=await verifiedCloudOwner(req);
   if(!owner||!backupChangeObservationAllowed())return res.json({available:false,reason:'verify-owner'});
-  const store=createWindowsAccountCredentialStore(process.cwd()),now=Math.floor(Date.now()/1000);
-  const records=await store.listDevices();
+  const store=createWindowsAccountCredentialStore(process.cwd(),{nativeDevice:registeredRecoveryTest()}),now=Math.floor(Date.now()/1000);
+  const records=await (registeredRecoveryTest()?withDeviceReceipts(store):store).listDevices();
   const readOnlyDrive=await recoveryOnlyConnection();
   const current=await verifiedCloudOwner(req);
   if(!accountBrokerEnabled()||!backupChangeObservationAllowed()||!current||current.email!==owner.email||current.revision!==owner.revision)
    return res.json({available:false,reason:'verify-owner'});
-  return res.json({available:true,registeredRecoveryTest:registeredRecoveryTest(),readOnlyDrive,email:owner.email,devices:records.filter(d=>d.origin===accountBrokerOrigin&&d.email===owner.email.toLowerCase()&&d.expiresAt>now).map(d=>({deviceId:d.id,expiresAt:d.expiresAt})),pending:[...accountPending].filter(([,p])=>p.email===owner.email&&p.revision===owner.revision&&p.authRevision===getAuthRevision(ownerEmailAccount(req)!)&&p.expiresAt>now).map(([requestId,p])=>({requestId,expiresAt:p.expiresAt}))});
+  return res.json({available:true,registeredRecoveryTest:registeredRecoveryTest(),deviceSetup:registeredRecoveryTest()&&!readOnlyDrive&&!records.some(d=>d.origin===accountBrokerOrigin&&d.email===owner.email.toLowerCase()),readOnlyDrive,email:owner.email,devices:records.filter(d=>d.origin===accountBrokerOrigin&&d.email===owner.email.toLowerCase()&&d.expiresAt>now).map(d=>({deviceId:d.id,expiresAt:d.expiresAt})),pending:[...accountPending].filter(([,p])=>(!p.setupSession||p.setupSession===(req as AppRequest).authSessionId)&&p.email===owner.email&&p.revision===owner.revision&&p.authRevision===getAuthRevision(ownerEmailAccount(req)!)&&p.expiresAt>now).map(([requestId,p])=>({requestId,expiresAt:p.expiresAt,setup:!!p.setupSession}))});
  }catch{return res.status(503).json({error:'Protected account storage unavailable.'});}
 });
 app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),requireBusinessEmailOwner,accountBrokerLimiter,async(req,res)=>{
  res.setHeader('Cache-Control','no-store');
  if(!accountBrokerEnabled()||!backupChangeObservationAllowed()||!cloudWizardAvailable(req))return res.status(403).json({error:'Account connection is unavailable on this computer.'});
  const action=req.params.action;
- if(!['start','status','approve','inspect','issue','devices','revoke','register-phone','recover-registered','publish-recovery','retry-recovery','connect-recovery','prepare-discovered-recovery'].includes(action))return res.status(404).json({error:'Unsupported account action.'});
+ const automation=['setup','complete-setup','maintain'].includes(action);
+ if(automation&&(!registeredRecoveryTest()||recoveryColdStart||manualBackupRunning||manualBackupMode()!=='windows-installed'))
+  return res.status(403).json({error:'Device setup is unavailable on this installation.'});
+ if(!['setup','complete-setup','maintain','start','status','approve','inspect','issue','devices','revoke','register-phone','recover-registered','publish-recovery','retry-recovery','connect-recovery','prepare-discovered-recovery'].includes(action))return res.status(404).json({error:'Unsupported account action.'});
  if(accountOperation)return res.status(409).json({error:'Another account operation is running.'});
  accountOperation=true;
  let ownsBackupOperation=false;
@@ -5514,16 +5537,48 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
    if(session.rowCount!==1)return false;
    return accountBrokerEnabled()&&!!current&&!!user&&current.email===owner.email&&current.revision===owner.revision&&getAuthRevision(user)===authRevision&&backupChangeObservationAllowed()&&cloudWizardAvailable(req);
   };
-  if(action!=='status'&&action!=='inspect'){
+  if(action!=='status'&&action!=='inspect'&&action!=='maintain'&&action!=='complete-setup'){
    const password=req.body?.currentPassword;
    if(typeof password!=='string'||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))return res.status(401).json({error:'Current administrator password is incorrect.'});
   }
   if(!await stillCurrent())throw Error('Owner changed.');
-  const store=createWindowsAccountCredentialStore(process.cwd()),broker=createAccountBrokerClient({origin:accountBrokerOrigin,store,allowed:accountBrokerEnabled,stillCurrent});
+  const protectedStore=createWindowsAccountCredentialStore(process.cwd(),{
+   nativeDevice:action==='maintain'||(action==='inspect'&&typeof registeredRecoveryTest==='function'&&registeredRecoveryTest())
+  });
+  const store=registeredRecoveryTest()&&protectedStore.listLeases?withDeviceReceipts(protectedStore):protectedStore;
+  const automationAllowed=()=>registeredRecoveryTest()&&!recoveryColdStart&&!manualBackupRunning&&
+   !res.destroyed&&manualBackupMode()==='windows-installed'&&backupChangeObservationAllowed()&&cloudWizardAvailable(req);
+  const currentDeviceSession=async()=>automationAllowed()&&!await recoveryOnlyConnection()&&await stillCurrent()&&automationAllowed();
+  const broker=automation?createAccountBrokerClient({origin:accountBrokerOrigin,store,allowed:automationAllowed,stillCurrent:currentDeviceSession}):
+    createAccountBrokerClient({origin:accountBrokerOrigin,store,allowed:accountBrokerEnabled,stillCurrent});
   const now=Math.floor(Date.now()/1000);
   for(const [id,p] of accountPending)if(p.expiresAt<=now)accountPending.delete(id);
   let result:unknown;
-  if(action==='register-phone'||action==='recover-registered'){
+  if(action==='maintain'){
+   if(Object.keys(req.body||{}).length||!await currentDeviceSession())throw Error('Maintenance unavailable.');
+   result=await maintainDevice({store,broker,owner,origin:accountBrokerOrigin,stillCurrent:currentDeviceSession});
+  }else if(action==='setup'){
+   if(req.body?.confirmSetup!==true||accountPending.size>=8||!await currentDeviceSession())throw Error('Setup unavailable.');
+   const records=await store.listDevices();
+   if(records.some(d=>d.email===owner.email.toLowerCase()&&d.origin===accountBrokerOrigin))throw Error('Existing computer.');
+   const started=await broker.start({setupEmail:owner.email});
+   if(!await currentDeviceSession())throw Error('Owner changed.');
+   accountPending.set(started.requestId,{email:owner.email,revision:owner.revision,authRevision,expiresAt:started.expiresAt,setupSession:sessionId});
+   result=started;
+  }else if(action==='complete-setup'){
+   const id=req.body?.requestId,p=accountPending.get(id);
+   if(!accountIdValid(id)||!p||!p.setupSession||p.setupSession!==sessionId||p.email!==owner.email||p.revision!==owner.revision||
+     p.authRevision!==authRevision||p.expiresAt<=now||Object.keys(req.body).length!==1||!await currentDeviceSession())
+    throw Error('A fresh owner request is required.');
+   // Password and explicit consent were verified at setup. Only finish the
+   // same short-lived request and only after independent broker approval.
+   const completion=createAccountBrokerClient({origin:accountBrokerOrigin,store,allowed:automationAllowed,
+    stillCurrent:async()=>await currentDeviceSession()&&accountPending.get(id)===p&&p.expiresAt>Math.floor(Date.now()/1000)});
+   const device=await completion.approve({requestId:id,expectedEmail:owner.email});
+   if(!await currentDeviceSession())throw Error('Owner changed.');
+   accountPending.delete(id);
+   result={deviceId:device.deviceId,expiresAt:device.expiresAt,operationalRecoveryAuthorized:false};
+  }else if(action==='register-phone'||action==='recover-registered'){
    const allowed=()=>registeredRecoveryTest()&&localCloudRecoveryAllowed(req)&&cloudWizardAvailable(req)&&backupChangeObservationAllowed()&&!recoveryColdStart;
    const otp=req.body?.otp;
    if(!allowed()||manualBackupRunning||manualBackupMode()!=='windows-installed'||typeof otp!=='string'||!/^\d{6}$/.test(otp))throw Error();
@@ -5542,7 +5597,7 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
      work:(keys:{password:string;salt:string;driveAccountId:string})=>broker.enrollRegistered({...args,...keys,seed,otp})});
    }else{
     const requestId=req.body?.requestId,p=accountPending.get(requestId);
-    if(!accountIdValid(requestId)||!p||p.email!==owner.email||p.revision!==owner.revision||p.authRevision!==authRevision||await readInstalledCloudSchedule())throw Error();
+    if(!accountIdValid(requestId)||!p||p.setupSession||p.email!==owner.email||p.revision!==owner.revision||p.authRevision!==authRevision||await readInstalledCloudSchedule())throw Error();
     const rescan=await recoveryOnlyConnection();
     if(!rescan&&!(await freshDriveSetupStatus(process.cwd(),backupRoot)).available)throw Error();
     const database=JSON.stringify(await activeBackupIdentity());
@@ -5570,7 +5625,7 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
    result=started;
   }else if(action==='status'||action==='approve'){
    const id=req.body?.requestId,p=accountPending.get(id);
-   if(!accountIdValid(id)||!p||p.email!==owner.email||p.revision!==owner.revision||p.authRevision!==authRevision)return res.status(403).json({error:'Start a new sign-in request.'});
+   if(!accountIdValid(id)||!p||(p.setupSession&&(action!=='status'||p.setupSession!==sessionId||!registeredRecoveryTest()))||p.email!==owner.email||p.revision!==owner.revision||p.authRevision!==authRevision)return res.status(403).json({error:'Start a new sign-in request.'});
    if(action==='status')result=await broker.status(id);
    else{
     result=await broker.approve({requestId:id,approvalCode:req.body?.approvalCode,expectedEmail:owner.email});
@@ -5666,6 +5721,9 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
   if(!await stillCurrent())throw Error('Owner changed.');
   return res.json(result);
  }catch{
+  if(action==='setup')return res.status(409).json({error:'Setup unavailable. If this business already has an account, use the existing sign-in option.'});
+  if(action==='complete-setup')return res.status(409).json({error:'Approval could not be saved. Refresh the account before starting again.'});
+  if(action==='maintain')return res.status(409).json({error:'Renewal unconfirmed. Your current authorization has not been replaced.'});
   if(action==='recover-registered')return res.status(409).json({error:'Recovery unconfirmed. Check the registered account, phone time and Drive status. Start a fresh sign-in and use a new code. After five attempts wait 15 minutes.'});
   if(action==='register-phone')return res.status(409).json({error:'Setup unconfirmed. Check the original verified backup, authorized device and phone time. Keep the authenticator entry. Existing registrations cannot be replaced.'});
   if(action==='connect-recovery')return res.status(409).json({error:'Could not verify the device, recovery code or original Drive. Refresh account status before retrying. Keep the existing files and settings.'});
@@ -5765,7 +5823,8 @@ app.post('/api/backup/cloud-recovery-check',requireRole(['Super Admin']),require
    return session.rowCount===1&&!!current&&!!user&&user.id===account.id&&getAuthRevision(user)===revision&&current.email===owner.email&&current.revision===owner.revision&&allowed();
   };
   if(!await stillCurrent())throw Error('Owner changed.');
-  const broker=codeMode?createAccountBrokerClient({origin:accountBrokerOrigin,store:createWindowsAccountCredentialStore(process.cwd()),allowed:accountBrokerEnabled,stillCurrent}):null;
+  const codeStore=codeMode?createWindowsAccountCredentialStore(process.cwd()):null;
+  const broker=codeMode?createAccountBrokerClient({origin:accountBrokerOrigin,store:codeStore?.listLeases&&registeredRecoveryTest()?withDeviceReceipts(codeStore):codeStore!,allowed:accountBrokerEnabled,stillCurrent}):null;
   const args={deviceId,expectedEmail:owner.email};
   const assertCurrent=async()=>{
    if(!await stillCurrent()||await recoveryOnlyConnection())return false;

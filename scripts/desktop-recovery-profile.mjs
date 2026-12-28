@@ -30,3 +30,23 @@ export function desktopRecoveryProfile(build,env){
   env.ARS_REGISTERED_RECOVERY_TEST==='true'&&allowed();
  return allowed()?Object.freeze({origin,allowed,registeredTestAllowed}):null;
 }
+
+// An existing protected device is the durable opt-in. No process-wide
+// variables, URLs or credentials are written to a launch script. Keep the
+// original explicit configuration authoritative, including an explicit off.
+export function installedTestReconnect(build,env,{installed,hasRegistration}){
+ const origin='https://ars-account-broker-staging.e2145286.workers.dev';
+ const valid=()=>build?.arsWindowsTestMailProtocol==='staging-owner-v1'&&
+  build.arsWindowsPreparedRuntime==='production-v1'&&
+  !['arsWindowsInvoiceProtocol','arsWindowsRecoveryProtocol','arsWindowsServiceReview','arsProductionWorkersSubdomain'].some(k=>Object.hasOwn(build,k))&&
+  !['ARS_ACCOUNT_BROKER_ORIGIN','ARS_ACCOUNT_BROKER_ENABLED','ARS_REGISTERED_RECOVERY_TEST'].some(k=>Object.hasOwn(env,k))&&
+  env.ARS_LISTEN_HOST==='127.0.0.1'&&env.ARS_MANAGED_MAIL_ORIGIN!==origin;
+ if(!valid())return null;
+ // The server creates this profile before startup checks are finished.
+ // Evaluate the live installation and credential inventory at request time.
+ const allowed=()=>{
+  try{return valid()&&installed()===true&&hasRegistration()===true;}
+  catch{return false;}
+ };
+ return Object.freeze({origin,allowed,registeredTestAllowed:allowed});
+}

@@ -1,33 +1,64 @@
-import React,{useEffect,useLayoutEffect,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
+import QRCode from 'qrcode';
 
-type Props={scope:string;setup:boolean;busy:boolean;hasPassword:boolean;submit:(otp:string,seed?:string)=>void};
-export function RegisteredRecovery({scope,setup,busy,hasPassword,submit}:Props){
+function AuthenticatorKey({seed,scope}:{seed:string;scope:string}){
+ const canvas=useRef<HTMLCanvasElement>(null);
+ const [manual,setManual]=useState(false);
+ const [failed,setFailed]=useState(false);
+ useLayoutEffect(()=>{
+  const node=canvas.current;
+  if(!node)return;
+  // Local canvas only. Never send the enrollment URI to an image service.
+  const uri='otpauth://totp/ARS%20TEST:Recovery%20'+encodeURIComponent(scope.slice(0,8))+
+    '?secret='+seed+'&issuer=ARS%20TEST&algorithm=SHA1&digits=6&period=30';
+  try{
+   QRCode.toCanvas(node,uri,{margin:4,scale:4},(err:unknown)=>{if(err)setFailed(true);else node.style.height='auto';});
+  }catch{setFailed(true);}
+  return ()=>{node.width=0;};
+ },[seed,scope]);
+ return <div className="space-y-2 print:hidden">
+  {!failed&&<p>In Google Authenticator, tap + and scan this QR code. Keep the entry on your phone.</p>}
+  <canvas hidden={failed} ref={canvas} className="max-w-full rounded-lg" role="img" aria-label="Private authenticator setup QR code"/>
+  <p className="text-xs">Keep this private. Setup closes after three minutes.</p>
+  {failed||manual?<div>
+   <p>Choose Enter a setup key, name it ARS TEST and select Time based.</p>
+   <code className="block break-all select-all">{seed}</code>
+   {!failed&&<button type="button" className="underline" onClick={()=>setManual(false)}>Hide setup key</button>}
+  </div>:<button type="button" className="underline" onClick={()=>setManual(true)}>Enter the key manually</button>}
+ </div>;
+}
+
+type Props={scope:string;setup:boolean;busy:boolean;hasPassword:boolean;submit:(otp:string,seed?:string)=>void;cancel?:()=>void};
+export function RegisteredRecovery({scope,setup,busy,hasPassword,submit,cancel}:Props){
  const [seed,setSeed]=useState(''),[otp,setOtp]=useState(''),[consent,setConsent]=useState(false);
- const reset=()=>{setOtp('');setSeed('');setConsent(false);};
+ const [expired,setExpired]=useState(false);
+ const reset=()=>{setOtp('');setSeed('');setConsent(false);setExpired(false);};
  useLayoutEffect(()=>{reset();},[scope,setup]);
+ const timingCode=!seed&&!!otp;
  useEffect(()=>{
-  if(!seed&&!otp)return;
-  const timer=setTimeout(reset,seed?180000:60000);
+  if(!seed&&!timingCode)return;
+  const timer=setTimeout(()=>{reset();setExpired(true);if(seed)cancel?.();},seed?180000:60000);
   return ()=>clearTimeout(timer);
- },[seed,!!otp]);
+ },[seed,timingCode,cancel]);
  function generate(){
   const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
   setSeed(Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>alphabet[v&31]).join(''));
  }
- const button='rounded-lg bg-slate-800 text-white px-3 py-2 font-semibold disabled:opacity-40';
+ const button='rounded-lg bg-[#182a45] text-white px-3 py-2 font-semibold disabled:opacity-40';
  return <section className="rounded-xl border border-blue-200 bg-blue-50 p-3 space-y-2 text-sm">
   <h4 className="font-semibold">{setup?'Set up phone recovery on this PC':'Recover my existing business'} · TEST</h4>
-  {setup?<><p>Set this up once while your original backup is working. Keep your offline keys. One registration is allowed per registered owner.</p>
+  {expired&&<p role="status">The code timed out. Enter a fresh code.</p>}
+  {setup?<><p>Use this once on the original PC after a verified backup. Keep both original keys offline.</p>
    <label className="block"><input type="checkbox" disabled={busy} checked={consent} onChange={e=>{reset();setConsent(e.target.checked);}}/> I agree to store an encrypted copy of the backup keys that the recovery service can unlock.</label>
-   {!seed?<button type="button" className={button} disabled={!consent||busy} onClick={generate}>Show authenticator setup key</button>:
-    <><p>Add a time-based entry in your phone authenticator using this private setup key. Keep the entry on your phone. Never share the key.</p>
-     <code className="block break-all select-all">{seed}</code></>}
-  </>:<p>Use the phone you set up on the original PC. Enter this PC’s administrator password above and choose the original Google Drive account when prompted. ARS will only look for backups. Live data will stay unchanged.</p>}
+   {!seed?<button type="button" className={button} disabled={!consent||busy} onClick={generate}>Show QR code</button>:
+    <AuthenticatorKey seed={seed} scope={scope}/>}
+  </>:<p>Use your registered phone and this PC’s administrator password. Choose your original Google Drive account if prompted. ARS will only look for backups.</p>}
   {(!setup||seed)&&<>
-   <label className="block">Six-digit authenticator code<input type="password" autoComplete="off" inputMode="numeric" maxLength={6} disabled={busy} className="block mt-1 rounded border px-3 py-2" value={otp} onChange={e=>setOtp(e.target.value.replace(/\D/g,''))}/></label>
+   <label className="block">Six-digit authenticator code<input type="password" autoComplete="off" inputMode="numeric" maxLength={6} disabled={busy} className="block mt-1 w-full max-w-xs rounded border px-3 py-2" value={otp} onChange={e=>{setExpired(false);setOtp(e.target.value.replace(/\D/g,''));}}/></label>
+   {!hasPassword&&<p className="text-xs">Enter your administrator password above to continue.</p>}
    <button type="button" className={button} disabled={busy||!hasPassword||otp.length!==6||(setup&&!consent)}
     onClick={()=>{submit(otp,setup?seed:undefined);reset();}}>{setup?'Confirm phone recovery':'Find backups with my phone'}</button>
-   {setup&&<button type="button" className="ml-3 underline" disabled={busy} onClick={reset}>Cancel setup</button>}
   </>}
+  {setup&&<button type="button" className="ml-3 underline" disabled={busy} onClick={()=>{reset();cancel?.();}}>Cancel setup</button>}
  </section>;
 }

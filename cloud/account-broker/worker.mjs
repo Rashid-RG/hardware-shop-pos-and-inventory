@@ -1,5 +1,6 @@
 import {registeredRecovery,phoneActivity,registeredTestEnabled} from './registered-recovery.mjs';
-import {randomSecret,secretValid,sha256,verifyGoogleIdentity,googlePublicKeys} from './google-identity.mjs';
+import {deviceTestEnabled,renewTestDevice} from './device-automation.mjs';
+import {normalizedEmail,randomSecret,secretValid,sha256,verifyGoogleIdentity,googlePublicKeys} from './google-identity.mjs';
 import {validateRecoveryEnvelope} from './recovery-envelope.mjs';
 const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
 const json=(value,status=200)=>Response.json(value,{status,headers});
@@ -36,6 +37,20 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
    try{return json(await registeredRecovery(url.pathname.split('/').pop(),await body(req),{env,one,now,idOk}));}
    catch{return json({error:'Registered recovery unavailable'},403);}
   }
+  if(req.method==='POST'&&url.pathname==='/v1/device/renew'){
+   try{return json(await renewTestDevice(await body(req),{env,one,now,idOk}));}
+   catch{return json({error:'Renewal unavailable'},403);}
+  }
+  if(req.method==='POST'&&url.pathname==='/v1/device/setup'){
+   const b=await body(req);
+   if(!deviceTestEnabled(env)||Object.keys(b).sort().join(',')!=='deviceChallenge,email'||!secretValid(b.deviceChallenge))
+    return json({error:'Setup unavailable'},403);
+   const requestId=crypto.randomUUID(),state=randomSecret(),created=now();
+   const r=await one(env,`INSERT INTO device_signin_requests(request_id,device_challenge,state_hash,nonce,pkce_verifier,phase,created_at,expires_at,setup_email)
+    VALUES(?,?,?,?,?,'created',?,?,?) RETURNING request_id`,requestId,b.deviceChallenge,await sha256(state),randomSecret(),randomSecret(),created,created+600,normalizedEmail(b.email));
+   if(r?.request_id!==requestId)return json({error:'Setup unavailable'},409);
+   return json({requestId,authorizationUrl:c.origin+'/v1/google/authorize?state='+state,expiresAt:created+600,recoveryAuthorized:false},201);
+  }
   if(req.method==='POST'&&url.pathname==='/v1/device/start'){
    const b=await body(req);if(!Object.keys(b).every(k=>['deviceChallenge','enrollmentCode'].includes(k))||!secretValid(b.deviceChallenge)||(b.enrollmentCode!==undefined&&!secretValid(b.enrollmentCode)))return json({error:'Invalid request'},400);
    const enrollmentHash=b.enrollmentCode===undefined?null:await sha256(b.enrollmentCode);
@@ -59,7 +74,7 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
    if(url.searchParams.getAll('state').length!==1||url.searchParams.getAll('code').length!==1||url.searchParams.has('error')||!secretValid(state)||!secretValid(browser)||typeof code!=='string'||code.length<1||code.length>4096)return plain('Sign-in was not completed. Start a new request.',400);
    // Atomic consumption occurs BEFORE exchanging the code. A crash or a
    // replay cannot reuse the same request to create another device grant.
-   const r=await one(env,"UPDATE device_signin_requests SET phase='exchanging' WHERE state_hash=? AND browser_hash=? AND phase='browser' AND expires_at>? RETURNING request_id,nonce,pkce_verifier,enrollment_hash",await sha256(state),await sha256(browser),now());
+   const r=await one(env,"UPDATE device_signin_requests SET phase='exchanging' WHERE state_hash=? AND browser_hash=? AND phase='browser' AND expires_at>? RETURNING *",await sha256(state),await sha256(browser),now());
    if(!r)return plain('Sign-in was not completed. Start a new request.',400);
    let pending=false,diagnostic='TOKEN-EXCHANGE';
    try{
@@ -78,6 +93,15 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
     const token=JSON.parse(raw).id_token;
     diagnostic='IDENTITY-VERIFICATION';
     const identity=await verifyGoogleIdentity(token,{clientId:c.clientId,nonce:r.nonce,fetchKeys});
+    if(r.setup_email!=null){
+      if(!deviceTestEnabled(env)||r.setup_email!==identity.email||r.enrollment_hash!==null)throw Error('Owner differs');
+      const queued=await one(env,`UPDATE device_signin_requests SET phase='pending-approval',setup_subject=?,
+        nonce='',pkce_verifier='',browser_hash=NULL WHERE request_id=? AND phase='exchanging'
+        AND setup_email=? AND expires_at>? AND owner_id IS NULL RETURNING request_id`,
+        identity.subject,r.request_id,identity.email,now());
+      if(!queued)throw Error('Setup unavailable');
+      return plain('Google identity verified. Return to ARS. Your computer still needs independent approval.',200);
+    }
     // An invitation is issued out of band by a trusted enrollment authority.
     // The database trigger creates the owner and consumes it atomically.
     if(r.enrollment_hash!==null&&r.enrollment_hash!==undefined){
@@ -184,6 +208,10 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
    if(!r)return json({error:'Request unavailable'},404);
    const authorized=await one(env,"SELECT d.device_id,d.expires_at FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision WHERE d.request_id=? AND d.credential_hash=? AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1",b.requestId,await sha256(b.deviceVerifier),now());
    if(authorized)return json({status:'approved',deviceId:authorized.device_id,expiresAt:authorized.expires_at,deviceAuthorized:true,recoveryAuthorized:false});
+   if(deviceTestEnabled(env)&&r.phase==='pending-approval'&&r.current_owner!==1&&r.expires_at>now()){
+    const setup=await one(env,'SELECT request_id FROM device_signin_requests WHERE request_id=? AND setup_subject IS NOT NULL AND owner_id IS NULL AND expires_at>?',b.requestId,now());
+    if(setup)return json({status:'under-review',deviceAuthorized:false,recoveryAuthorized:false});
+   }
    const status=r.expires_at<=now()?'expired':r.phase==='pending-approval'?(r.current_owner===1?'pending-approval':'denied'):r.phase==='denied'?'denied':'waiting';
    return json({status,recoveryAuthorized:false,deviceAuthorized:false});
   }
@@ -197,6 +225,7 @@ export async function handleEdgeRequest(req,env,admit=null){
   const c=config(env),url=new URL(req.url);
   if(url.origin!==c.origin)return json({error:'Unavailable'},404);
   const routes=new Map([
+   ['POST /v1/device/setup','sensitive'],['POST /v1/device/renew','sensitive'],
    ['POST /v1/device/start','sensitive'],['GET /v1/google/authorize','sensitive'],['GET /v1/google/callback','sensitive'],
    ['POST /v1/device/issue-approval','sensitive'],['POST /v1/device/approve','sensitive'],['POST /v1/device/revoke','sensitive'],['POST /v1/device/list','sensitive'],
    ['POST /v1/registered/enroll','sensitive'],['POST /v1/registered/recover','sensitive'],['POST /v1/registered/check','sensitive'],

@@ -57,10 +57,11 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
   return Object.freeze({stored:true,envelopeDigest:digest,readBackVerified:true});
  }
  return Object.freeze({
-  /** @param {{enrollmentCode?:string}} [options] */
-  async start({enrollmentCode}={}){
+  /** @param {{enrollmentCode?:string,setupEmail?:string}} [options] */
+  async start({enrollmentCode,setupEmail}={}){
+   if(setupEmail!==undefined&&enrollmentCode!==undefined)throw Error('Conflicting setup methods.');
    if(enrollmentCode!==undefined&&!secretValid(enrollmentCode))throw Error('Invalid enrollment code.');
-   const deviceVerifier=randomSecret(),r=await post('/v1/device/start',{deviceChallenge:await sha256(deviceVerifier),...(enrollmentCode!==undefined?{enrollmentCode}:{})});
+   const deviceVerifier=randomSecret(),r=await post(setupEmail===undefined?'/v1/device/start':'/v1/device/setup',{...(setupEmail===undefined?{}:{email:normalizedEmail(setupEmail)}),deviceChallenge:await sha256(deviceVerifier),...(enrollmentCode!==undefined?{enrollmentCode}:{})});
    const url=new URL(r.authorizationUrl);
    if(!accountIdValid(r.requestId)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=now()||r.expiresAt>now()+660||url.origin!==origin||url.pathname!=='/v1/google/authorize'||url.hash||url.username||url.password||[...url.searchParams.keys()].join(',')!=='state'||!secretValid(url.searchParams.get('state')))throw Error('Invalid browser authorization.');
    await confirmOwner();
@@ -69,9 +70,10 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
   },
   async status(requestId){
    const p=await read('pending',requestId),r=await post('/v1/device/status',{requestId,deviceVerifier:p.deviceVerifier});
-   if(!['waiting','pending-approval','denied','expired','approved'].includes(r.status))throw Error('Unknown account status.');
+   if(!['waiting','pending-approval','denied','expired','approved','under-review'].includes(r.status))throw Error('Unknown account status.');
    return Object.freeze({status:r.status});
   },
+  /** @param {{requestId:string,approvalCode?:string,expectedEmail:string}} request */
   async approve({requestId,approvalCode,expectedEmail}){
    const email=normalizedEmail(expectedEmail),p=await read('pending',requestId);
    if(approvalCode!==undefined&&!secretValid(approvalCode))throw Error('Invalid approval code.');
@@ -89,6 +91,27 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
    await confirmOwner();
    await store.write('device-'+r.deviceId,{schema:1,kind:'device',id:r.deviceId,origin,deviceVerifier:p.deviceVerifier,expiresAt:r.expiresAt,ownerId:c.ownerId,email:c.email});
    return Object.freeze({deviceId:r.deviceId,ownerId:c.ownerId,email:c.email,expiresAt:r.expiresAt,envelopeExists:c.envelopeExists});
+  },
+  async renewDevice({deviceId,expectedEmail}){
+   const {d,auth}=await boundDevice(deviceId,expectedEmail);
+   const at=now();
+   if(d.expiresAt<=at||d.expiresAt>at+7*86400)throw Error('Outside renewal period.');
+   const result=await post('/v1/device/renew',{...auth,ownerId:d.ownerId,email:d.email,expiresAt:d.expiresAt});
+   if(!accountIdValid(result.receiptId)||result.deviceId!==deviceId||result.previousExpiry!==d.expiresAt||
+      !Number.isSafeInteger(result.expiresAt)||result.expiresAt<=d.expiresAt||result.expiresAt>now()+30*86400+600)
+    throw Error('Invalid renewal receipt.');
+   const current=await context(auth);
+   if(current.ownerId!==d.ownerId||current.email!==d.email)throw Error('Owner changed.');
+   await confirmOwner();
+   if(d.expiresAt<=now())throw Error('Original authorization expired.');
+   const name='lease-'+result.receiptId;
+   const receipt=validateAccountCredential(name,{schema:1,kind:'lease',id:result.receiptId,origin,deviceId,
+    ownerId:d.ownerId,email:d.email,previousExpiry:d.expiresAt,expiresAt:result.expiresAt});
+   await store.write(name,receipt);
+   const stored=validateAccountCredential(name,await store.read(name));
+   if(Object.keys(receipt).some(k=>stored[k]!==receipt[k]))throw Error('Receipt differs.');
+   await confirmOwner();
+   return {deviceId,expiresAt:receipt.expiresAt};
   },
   async inspectDevice({deviceId,expectedEmail}){
    const {d,c}=await boundDevice(deviceId,expectedEmail);

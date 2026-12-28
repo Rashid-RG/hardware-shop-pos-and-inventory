@@ -1,3 +1,4 @@
+import {nativeDeviceRecord} from './native-device-store.mjs';
 import {execFile} from 'node:child_process';
 import {join,isAbsolute} from 'node:path';
 import {lstat,realpath,readdir} from 'node:fs/promises';
@@ -5,11 +6,20 @@ import {isDeepStrictEqual} from 'node:util';
 import {secretValid} from '../cloud/account-broker/google-identity.mjs';
 import {validateRecoveryEnvelope} from '../cloud/account-broker/recovery-envelope.mjs';
 export const accountIdValid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
-const nameOk=x=>typeof x==='string'&&/^(pending|device|recovery|mailbootstrap|mailnext|mailbinding|mailstage|mailrenew)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+const nameOk=x=>typeof x==='string'&&/^(pending|device|lease|recovery|mailbootstrap|mailnext|mailbinding|mailstage|mailrenew)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 export function validateAccountCredential(name,r){
  if(!nameOk(name)||!r||typeof r!=='object'||Array.isArray(r)||r.schema!==1||r.kind!==name.split('-')[0]||r.id!==name.slice(name.indexOf('-')+1))throw Error('Invalid protected account credential.');
  const base=['schema','kind','id','origin'];
+ if(r.kind==='lease'){
+  const fields=[...base,'deviceId','ownerId','email','previousExpiry','expiresAt'];
+  const origin=new URL(r.origin);
+  if(origin.protocol!=='https:'||origin.origin!==r.origin||Object.keys(r).length!==fields.length||!fields.every(k=>Object.hasOwn(r,k))||
+     !accountIdValid(r.deviceId)||!ownerOk(r.ownerId)||typeof r.email!=='string'||r.email.length>254||!/^\S+@\S+$/.test(r.email)||
+     !Number.isSafeInteger(r.previousExpiry)||!Number.isSafeInteger(r.expiresAt)||r.previousExpiry<=0||
+     r.expiresAt<=r.previousExpiry||r.expiresAt-r.previousExpiry>30*86400)throw Error('Invalid device expiry receipt.');
+  return Object.freeze({...r});
+ }
  if(r.kind==='mailbinding'||r.kind==='mailstage'){
   const fields=[...base,'ownerId','email','installationId',...(r.kind==='mailbinding'?['credentialId']:[]),'userId','userCreatedAt','database','systemIdentifier','databaseOid'];
   let origin;try{origin=new URL(r.origin);}catch{throw Error('Invalid mail service origin.');}
@@ -30,10 +40,11 @@ export function validateAccountCredential(name,r){
  return Object.freeze({...r});
 }
 const ownerOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
-export function createWindowsAccountCredentialStore(project){
+export function createWindowsAccountCredentialStore(project,{nativeDevice=false}={}){
  if(process.platform!=='win32'||!isAbsolute(project||'')||!isAbsolute(process.env.SystemRoot||''))throw Error('Installed Windows account storage required.');
  const worker=join(project,'scripts','windows-account-credential.ps1'),exe=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
  const run=async(mode,name,input)=>{
+  if(nativeDevice)return nativeDeviceRecord(project,mode,name,input);
   if(!nameOk(name)||!same(await realpath(project),project)||!same(await realpath(worker),worker)||!(await lstat(worker)).isFile()||!same(await realpath(exe),exe)||!(await lstat(exe)).isFile())throw Error('Invalid account credential worker.');
   return new Promise((resolve,reject)=>{
    const child=execFile(exe,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',worker,'-Mode',mode,'-Record',name],{windowsHide:true,timeout:30000,maxBuffer:8192},(error,stdout,stderr)=>{
@@ -70,6 +81,20 @@ export function createWindowsAccountCredentialStore(project){
    records.push(await read(name.slice(0,-6)));
   }
   return records;
+ },async listLeases(){
+  if(!isAbsolute(process.env.LOCALAPPDATA||''))throw Error('Windows profile unavailable.');
+  const folder=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor','account-credentials');
+  let stat;
+  try{stat=await lstat(folder);}catch(e){if(e.code==='ENOENT')return [];throw e;}
+  if(!stat.isDirectory()||stat.isSymbolicLink()||!same(await realpath(folder),folder))throw Error('Invalid account credential directory.');
+  const names=await readdir(folder),leases=names.filter(n=>n.startsWith('lease-'));
+  if(names.length>2000||leases.length>64)throw Error('Device expiry inventory requires review.');
+  const results=[];
+  for(const name of leases){
+   if(!name.endsWith('.dpapi')||!nameOk(name.slice(0,-6)))throw Error('Invalid device expiry receipt.');
+   results.push(await read(name.slice(0,-6)));
+  }
+  return results;
  },async listDevices(){
   if(!isAbsolute(process.env.LOCALAPPDATA||''))throw Error('Windows profile unavailable.');
   const folder=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor','account-credentials');

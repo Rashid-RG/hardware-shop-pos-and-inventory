@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,readFile,rm,realpath} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,rm,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -64,6 +64,44 @@ test('real Windows DPAPI protects account records and rejects copied or replaced
   const deviceId=randomUUID(),device={schema:1,kind:'device',id:deviceId,origin:record.origin,deviceVerifier:record.deviceVerifier,expiresAt:record.expiresAt,ownerId:'fixture-owner',email:'owner@example.com'};
   assert.equal(await store.write('device-'+deviceId,device),true);
   assert.deepEqual(await store.listDevices(),[device]);
+  const receipt={schema:1,kind:'lease',id:randomUUID(),origin:device.origin,deviceId,ownerId:device.ownerId,
+   email:device.email,previousExpiry:device.expiresAt,expiresAt:device.expiresAt+23*86400};
+  assert.deepEqual(await store.listLeases(),[]);
+  assert.equal(await store.write('lease-'+receipt.id,receipt),true);
+  assert.deepEqual(await store.listLeases(),[receipt]);
+  assert.equal(await store.write('lease-'+receipt.id,receipt),true);
+  await assert.rejects(store.write('lease-'+receipt.id,{...receipt,expiresAt:receipt.expiresAt+1}),/unavailable/);
+  assert.deepEqual(await store.listLeases(),[receipt]);
+  assert.deepEqual(await store.read('device-'+deviceId),device);
+  // Compile the same pipe handler as a windowless application using the
+  // desktop build compiler. Legacy-created credentials must survive a new
+  // process. No PowerShell script is present in this synthetic release.
+  const source=await readFile(join(project,'scripts','windows-desktop-host.cs'),'utf8');
+  const offset=source.indexOf('internal static class ArsDevicePipe');
+  assert.ok(offset>0);
+  const fixture=join(root,'release'),relative='installer-runtime/desktop-host/ARS-Distributors.exe';
+  await mkdir(join(fixture,'installer-runtime','desktop-host'),{recursive:true});
+  const cs=join(fixture,'device.cs'),binary=join(fixture,relative);
+  await writeFile(cs,'using System;using System.IO;using System.Runtime.InteropServices;using System.Text.RegularExpressions;\n'+
+   'class Entry { public static int Main(string[] a){return a.Length==1&&a[0]=="--recovery-pipe"?ArsDevicePipe.Run():2;} }\n'+source.slice(offset));
+  await promisify(execFile)(join(process.env.SystemRoot,'Microsoft.NET','Framework64','v4.0.30319','csc.exe'),
+   ['/nologo','/target:winexe','/platform:x64','/reference:System.Security.dll','/out:'+binary,cs],{windowsHide:true,timeout:30000});
+  const sha256=createHash('sha256').update(await readFile(binary)).digest('hex');
+  await writeFile(join(fixture,'PILOT-FILES.json'),JSON.stringify({[relative]:{sha256}}));
+  const native=()=>createWindowsAccountCredentialStore(fixture,{nativeDevice:true});
+  assert.deepEqual(await native().listDevices(),[device]);
+  assert.deepEqual(await native().listLeases(),[receipt]);
+  await assert.rejects(native().read(name),/unavailable/);
+  const nextLease={...receipt,id:randomUUID(),previousExpiry:receipt.expiresAt,expiresAt:receipt.expiresAt+23*86400};
+  const leaseName='lease-'+nextLease.id;
+  assert.equal(await native().write(leaseName,nextLease),true);
+  assert.deepEqual(await store.read(leaseName),nextLease);
+  await assert.rejects(native().write(leaseName,{...nextLease,expiresAt:nextLease.expiresAt+1}),/unavailable/);
+  assert.deepEqual(await native().read(leaseName),nextLease);
+  assert.deepEqual(await native().read('device-'+deviceId),device);
+  await assert.rejects(native().write('device-'+deviceId,{...device,expiresAt:device.expiresAt+5}),/unavailable/);
+  await writeFile(join(fixture,'PILOT-FILES.json'),'{}');
+  await assert.rejects(native().listDevices());
   const mailId=randomUUID(),challengeId=randomUUID(),mail={schema:1,kind:'mailbootstrap',id:mailId,origin:'https://mail.example.com',ownerId:'fixture-owner',installationId:'fixture-installation',email:'owner@example.com',token:randomSecret()};
   const next={...mail,kind:'mailnext',id:challengeId,challengeId,token:randomSecret()};
   const bindingId=randomUUID(),binding={schema:1,kind:'mailbinding',id:bindingId,origin:mail.origin,ownerId:mail.ownerId,installationId:mail.installationId,email:mail.email,credentialId:challengeId,userId:'usr-fixture',userCreatedAt:'2026-12-01T00:00:00.000Z',database:'hardware_pos_ars',systemIdentifier:'123456789',databaseOid:'12345'};

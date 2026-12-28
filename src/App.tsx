@@ -15,6 +15,7 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import NotificationCenter from './components/NotificationCenter';
 import BusinessEmailPanel,{beginRegistrationEmailVerification,type RegistrationVerificationResult} from './components/BusinessEmailPanel';
+import {scheduleDeviceMaintenance} from './utils/deviceMaintenance.mjs';
 import {canManageInstallation} from './utils/businessScope';
 import {BusinessActivation,LicenseConfirmation,type Activation} from './components/BusinessActivation';
 import BusinessLogoEditor from './components/BusinessLogoEditor';
@@ -144,6 +145,13 @@ export default function App() {
   const [showLogin,setShowLogin]=useState(false);
   const [recoverOwner,setRecoverOwner]=useState(false);
   const [recoverySession,setRecoverySession]=useState('');
+  useEffect(()=>{
+    // A fresh readiness observation after wake starts a new check even
+    // when React batches the paused and ready states into one render.
+    if(!sessionToken||recoverySession===sessionToken||desktopConnection!=='ready'||!authUser||!canManageInstallation(authUser)||
+       !['localhost','127.0.0.1'].includes(window.location.hostname))return;
+    return scheduleDeviceMaintenance({token:sessionToken});
+  },[sessionToken,recoverySession,desktopConnection,resumeGeneration,authUser?.id,authUser?.email,canManageInstallation(authUser)]);
   const [ownerStep,setOwnerStep]=useState(false);
   const [setupLogo,setSetupLogo]=useState('');
   const [logoPending,setLogoPending]=useState(false);

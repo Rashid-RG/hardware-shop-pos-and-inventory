@@ -46,12 +46,13 @@ export async function registeredFixture(t){
   const records=new Map();
   const client=createAccountBrokerClient({origin,store:{read:async k=>records.get(k),write:async(k,v)=>records.set(k,v)},
    fetcher:(url,options)=>f.send(new URL(url).pathname,options)});
-  async function identify(extra={}){
-   const created=await client.start(),browser=await f.send(new URL(created.authorizationUrl).pathname+new URL(created.authorizationUrl).search);
+  async function identify(extra={},options={}){
+   const {denyFixture,...startOptions}=options;
+   const created=await client.start(startOptions),browser=await f.send(new URL(created.authorizationUrl).pathname+new URL(created.authorizationUrl).search);
    const google=new URL(browser.headers.get('Location'));
    const callback=await googleComplete(f,{google,cookie:browser.headers.get('Set-Cookie').split(';')[0],
     path:'/v1/google/callback?state='+google.searchParams.get('state')+'&code=fixture-code'},extra);
-   assert.equal(callback.status,extra.sub?403:200);
+   assert.equal(callback.status,(denyFixture||(extra.sub&&!options.setupEmail))?403:200);
    return created.requestId;
   }
   return {records,client,identify};

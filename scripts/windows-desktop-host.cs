@@ -42,6 +42,7 @@ internal static class ArsDesktop {
     }
     [STAThread]
     private static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "--recovery-pipe") return ArsDevicePipe.Run();
         if (args.Length == 1 && args[0] == "--check-runtime") {
             try { return String.IsNullOrWhiteSpace(CoreWebView2Environment.GetAvailableBrowserVersionString()) ? 1 : 0; }
             catch { return 1; }
@@ -551,5 +552,108 @@ internal sealed class ArsWindow : Form {
             } finally { deferral.Complete(); }
         };
         core.WindowCloseRequested += delegate { if (popup) Close(); };
+    }
+}
+// The installed server supplies a bounded request through inherited pipes.
+// No window, network access, arbitrary path, command-line secret or shell.
+// Preserve the on-disk format of existing per-user account records.
+internal static class ArsDevicePipe {
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int index);
+    [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
+    static readonly System.Text.UTF8Encoding Utf8 = new System.Text.UTF8Encoding(false,true);
+    static void Require(bool ok) { if (!ok) throw new IOException(); }
+    static void Clear(byte[] value) { if (value != null) Array.Clear(value,0,value.Length); }
+    static void VerifyItem(string name, bool root, System.Security.Principal.SecurityIdentifier user) {
+        FileAttributes attrs=File.GetAttributes(name);
+        Require((attrs & FileAttributes.ReparsePoint)==0);
+        bool dir=(attrs & FileAttributes.Directory)!=0;
+        Require(dir==root);
+        System.Security.AccessControl.FileSystemSecurity acl=dir
+            ? (System.Security.AccessControl.FileSystemSecurity)Directory.GetAccessControl(name)
+            : File.GetAccessControl(name);
+        Require(user.Equals(acl.GetOwner(typeof(System.Security.Principal.SecurityIdentifier))));
+        Require(!root || acl.AreAccessRulesProtected);
+        bool full=false;
+        var rights=System.Security.AccessControl.FileSystemRights.FullControl;
+        foreach (System.Security.AccessControl.FileSystemAccessRule rule in acl.GetAccessRules(true,true,typeof(System.Security.Principal.SecurityIdentifier))) {
+            bool own=user.Equals(rule.IdentityReference);
+            Require((own || rule.IdentityReference.Value=="S-1-5-18") &&
+                rule.AccessControlType==System.Security.AccessControl.AccessControlType.Allow);
+            if (own && (rule.FileSystemRights & rights)==rights &&
+                (rule.PropagationFlags & System.Security.AccessControl.PropagationFlags.InheritOnly)==0) full=true;
+        }
+        Require(full);
+    }
+    static void VerifyFolder(string folder,System.Security.Principal.SecurityIdentifier user) {
+        for(var current=new DirectoryInfo(folder);current!=null;current=current.Parent)
+            Require(current.Exists && (current.Attributes & FileAttributes.ReparsePoint)==0);
+        VerifyItem(folder,true,user);
+        int count=0;
+        foreach(string item in Directory.EnumerateFileSystemEntries(folder)) {
+            Require(++count<=2000);
+            VerifyItem(item,false,user);
+        }
+    }
+    static void SaveLease(string file,byte[] cipher,System.Security.Principal.SecurityIdentifier user) {
+        var acl=new System.Security.AccessControl.FileSecurity();
+        acl.SetOwner(user);
+        acl.SetAccessRuleProtection(true,false);
+        foreach(var sid in new[]{user,new System.Security.Principal.SecurityIdentifier("S-1-5-18")})
+            acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(sid,
+                System.Security.AccessControl.FileSystemRights.FullControl,System.Security.AccessControl.AccessControlType.Allow));
+        using(var stream=new FileStream(file,FileMode.CreateNew,System.Security.AccessControl.FileSystemRights.FullControl,
+            FileShare.None,4096,FileOptions.WriteThrough,acl)) {
+            stream.Write(cipher,0,cipher.Length);
+            stream.Flush(true);
+        }
+    }
+    internal static int Run() {
+        byte[] buffer=new byte[4300],plain=null;
+        try {
+            Require(GetFileType(GetStdHandle(-10))==3 && GetFileType(GetStdHandle(-11))==3);
+            int n=0,read;
+            using(var input=Console.OpenStandardInput()) {
+                while(n<buffer.Length && (read=input.Read(buffer,n,buffer.Length-n))>0)n+=read;
+            }
+            int split=Array.IndexOf(buffer,(byte)10,0,n);
+            Require(n<buffer.Length && split>0 && split<64);
+            var match=Regex.Match(Utf8.GetString(buffer,0,split),
+                @"\A(Read|Write) ((device|lease)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\z");
+            Require(match.Success);
+            string key=match.Groups[2].Value;
+            bool writing=match.Groups[1].Value=="Write";
+            int len=n-split-1;
+            Require(writing ? key.StartsWith("lease-",StringComparison.Ordinal) && len>0 && len<=4096 : len==0);
+            string local=Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            Require(!String.IsNullOrEmpty(local) && Regex.IsMatch(local,@"^[A-Za-z]:[\\/]"));
+            string folder=Path.Combine(local,"RS Nextward","ARS Distributor","account-credentials");
+            string file=Path.Combine(folder,key+".dpapi");
+            var entropy=Utf8.GetBytes("RS Nextward ARS account record v1:"+key);
+            var scope=System.Security.Cryptography.DataProtectionScope.CurrentUser;
+            using(var identity=System.Security.Principal.WindowsIdentity.GetCurrent()) {
+                var user=identity.User;
+                VerifyFolder(folder,user);
+                if(writing) {
+                    plain=new byte[len];
+                    Buffer.BlockCopy(buffer,split+1,plain,0,len);
+                    var cipher=System.Security.Cryptography.ProtectedData.Protect(plain,entropy,scope);
+                    SaveLease(file,cipher,user);
+                    VerifyItem(file,false,user);
+                } else {
+                    VerifyItem(file,false,user);
+                    long size=new FileInfo(file).Length;
+                    Require(size>0 && size<=65536);
+                    plain=System.Security.Cryptography.ProtectedData.Unprotect(File.ReadAllBytes(file),entropy,scope);
+                    Require(plain.Length>0 && plain.Length<=4096);
+                }
+            }
+            byte[] reply=writing?Utf8.GetBytes("saved"):plain;
+            using(var output=Console.OpenStandardOutput()) {
+                output.Write(reply,0,reply.Length);
+                output.Flush();
+            }
+            return 0;
+        } catch { return 1; }
+        finally { Clear(buffer); Clear(plain); }
     }
 }

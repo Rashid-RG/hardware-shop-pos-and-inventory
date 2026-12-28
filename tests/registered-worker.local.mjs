@@ -22,15 +22,15 @@ const run=(...args)=>execFileSync(bin,args,{cwd:root,env,timeout:60000,stdio:['i
 const write=(name,contents)=>writeFile(join(root,name),contents,{flag:'wx',mode:0o600});
 let dev;
 try{
- for(const name of ['worker.mjs','registered-recovery.mjs','recovery-envelope.mjs','google-identity.mjs'])
+ for(const name of ['worker.mjs','device-automation.mjs','registered-recovery.mjs','recovery-envelope.mjs','google-identity.mjs'])
   await copyFile(new URL(name,source),join(root,name));
  await mkdir(join(root,'migrations'));
- for(const file of ['0001_identity.sql','0002_device_approval.sql','0003_recovery_envelope.sql','0004_registered_recovery.sql'])
+ for(const file of ['0001_identity.sql','0002_device_approval.sql','0003_recovery_envelope.sql','0004_registered_recovery.sql','0005_device_automation_test.sql'])
   await copyFile(new URL('migrations/'+file,source),join(root,'migrations',file));
  const template=await readFile(new URL('wrangler.example.toml',source),'utf8');
  const origin='https://ars-account-broker-staging.fixture.workers.dev';
  const config=renderStagingConfig(template,{origin,clientId:'fixture.apps.googleusercontent.com',databaseId:randomUUID(),
-  requestNamespace:'3761',sensitiveNamespace:'3762',registeredRecovery:true});
+  requestNamespace:'3761',sensitiveNamespace:'3762',registeredRecovery:true,deviceAutomation:true});
  await write('wrangler.toml',config);
  run('deploy','--dry-run','--outdir','bundle');
  run('d1','migrations','apply','DB','--local');
@@ -46,6 +46,8 @@ try{
  VALUES('${approval}','original','${ownerId}',1,${now+600});
  INSERT INTO authorized_devices(device_id,request_id,owner_id,owner_revision,credential_hash,approval_hash,authorized_at,expires_at)
  VALUES('${deviceId}','original','${ownerId}',1,'${await sha256(deviceVerifier)}','${approval}',${now},${now+600});
+ INSERT INTO test_renewal_permits(device_id,owner_id,owner_revision,valid_until)
+ VALUES('${deviceId}','${ownerId}',1,${now+15552000});
  INSERT INTO device_signin_requests(request_id,device_challenge,state_hash,nonce,pkce_verifier,phase,created_at,expires_at,owner_id,owner_revision)
  VALUES('${requestId}','${await sha256(replacement)}','test-state','','','pending-approval',${now},${now+600},'${ownerId}',1);`);
  run('d1','execute','DB','--local','--file','fixture.sql');
@@ -94,7 +96,19 @@ try{
  const result=await post('check',auth);
  assert.equal(result.current,true);
  assert.deepEqual(Object.keys(result).sort(),['current','deviceAuthorized','email','ownerId','recoveryAuthorized']);
- console.log('Local Worker and D1 passed enrollment, readback, replay rejection, phone recovery and restricted claim checks.');
+ const renew=async()=>{
+  const response=await fetch(host+'/v1/device/renew',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({deviceId,deviceVerifier,email,ownerId,expiresAt:now+600}),redirect:'error',signal:AbortSignal.timeout(10000)});
+  assert.equal(response.status,200);
+  return response.json();
+ };
+ const receipt=await renew();
+ assert.equal(receipt.deviceId,deviceId);
+ assert.equal(receipt.previousExpiry,now+600);
+ assert.equal(receipt.recoveryAuthorized,false);
+ assert.ok(receipt.expiresAt>now+600&&receipt.expiresAt<=Math.floor(Date.now()/1000)+30*86400);
+ assert.deepEqual(await renew(),receipt);
+ console.log('Local Worker and D1 passed device renewal, enrollment, readback, replay rejection, phone recovery and restricted claim checks.');
 }finally{
  if(dev?.pid&&dev.exitCode===null){try{process.kill(-dev.pid,'SIGTERM');}catch{}}
  await rm(root,{recursive:true,force:true,maxRetries:3});
