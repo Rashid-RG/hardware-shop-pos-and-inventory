@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,generateKeyPairSync,sign} from 'node:crypto';
 import {execFileSync,spawn} from 'node:child_process';
+import {createServer} from 'node:net';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
@@ -36,7 +37,26 @@ async function call(b,path,method='GET',body,token=b.token,status=200){
  assert.equal(r.status,status,method+' '+path+' returned '+r.status);
  return r.ok?r.json():r.body?.cancel();
 }
+// Production rejects PORT=0 for these per-business databases. Ask the OS
+// for a loopback port in the test only, then pass the explicit port to ARS.
+async function freePort(){
+ const probe=createServer();
+ probe.listen(0,'127.0.0.1');
+ await once(probe,'listening');
+ const {port}=probe.address();
+ await new Promise((resolve,reject)=>probe.close(err=>err?reject(err):resolve()));
+ return port;
+}
 async function launch(b){
+ // Only a confirmed bind collision between close and listen permits a retry.
+ for(let attempt=1;attempt<=3;attempt++){
+  b.port=await freePort();
+  if(await startOnPort(b))return;
+  await stop(b.child);
+ }
+ throw Error('Disposable business server could not bind after three attempts (EADDRINUSE).');
+}
+async function startOnPort(b){
  const child=spawn(process.execPath,['--import','tsx','server.ts'],{env:{
    PATH:process.env.PATH,HOME:b.root,NODE_ENV:'production',ARS_LISTEN_HOST:'127.0.0.1',PORT:String(b.port),
    ARS_RUNTIME_ROOT:b.root,DATABASE_URL:b.connection,JWT_SECRET:b.secret
@@ -44,14 +64,26 @@ async function launch(b){
  b.child=child;
  let output='';
  child.stdout.on('data',data=>{output=(output+data).slice(-16000);});
- let diagnostic="";
- child.stderr.on("data",data=>{const code=String(data).match(/\b(?:42501|28P01|42P01|42703|42601|ECONNREFUSED|EACCES|ENOENT)\b/);if(code)diagnostic=code[0];});
- for(let i=0;i<180&&child.exitCode===null;i++){
+ // Keep raw diagnostics private. Report only recognized codes and exit state.
+ let stderr='',diagnostic='';
+ child.stderr.on('data',data=>{
+  stderr=(stderr+data).slice(-4096);
+  const code=stderr.match(/\b(?:42501|28P01|42P01|42703|42601|ECONNREFUSED|EADDRINUSE|EACCES|ENOENT|ETIMEDOUT|ERR_MODULE_NOT_FOUND)\b/);
+  if(code)diagnostic=code[0];
+ });
+ for(let i=0;i<180;i++){
    const bound=output.match(/Server fully functional on http:\/\/127\.0\.0\.1:(\d+)/);
-   if(bound){assert.equal(Number(bound[1]),b.port);b.origin='http://127.0.0.1:'+bound[1];return;}
+   if(child.exitCode===null&&child.signalCode===null&&bound){
+    assert.equal(Number(bound[1]),b.port);
+    b.origin='http://127.0.0.1:'+bound[1];
+    return true;
+   }
+   if(stderr.includes('listen EADDRINUSE: address already in use 127.0.0.1:'+b.port))return false;
+   if(child.exitCode!==null||child.signalCode!==null)break;
    await delay(250);
  }
- throw Error('Disposable business server did not start. '+diagnostic);
+ const reason=child.signalCode??(child.exitCode===null?'45s timeout':'exit '+child.exitCode);
+ throw Error('Disposable business server did not start ('+reason+', '+(diagnostic||'no recognized error code')+').');
 }
 test('two independent businesses: login, customer, branding, file and encrypted restore isolation',{timeout:180000},async()=>{
  const admin=sqlClient(url.href);
@@ -71,7 +103,7 @@ test('two independent businesses: login, customer, branding, file and encrypted 
    const missing=instances.length===1;
    const license=missing?undefined:{grant,signature:sign(null,licensePayload(grant),privateKey).toString('base64url')};
    const runtime=await provisionTestBusiness({admin,root,id:request.businessId,issuer:publicKey,license,requestOnly:missing,created:{databases,roles}});
-   const b={...runtime,port:36171+instances.length,key:randomBytes(32),label,logoUrl};
+   const b={...runtime,key:randomBytes(32),label,logoUrl};
    instances.push(b);
    if(missing)await assert.rejects(readFile(join(b.root,'license-test.json')),{code:'ENOENT'});
    else{
@@ -123,6 +155,7 @@ test('two independent businesses: login, customer, branding, file and encrypted 
  try{
    const a=await create('North Customer',pixel);
    const b=await create('South Customer','');
+   assert.notEqual(a.origin,b.origin);
    for(const [own,other] of [[a,b],[b,a]]){
      const link=new URL(own.connection);link.pathname='/'+other.id;
      const denied=sqlClient(link.href);
