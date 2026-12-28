@@ -931,7 +931,7 @@ jobs:
             if ($LASTEXITCODE) { throw "Recovery review regression failed" }
             if ($env:GITHUB_REF -eq 'refs/heads/codex/ars-1111-packed-credit-review-test') {
               Write-Host 'Checking held recovery, session exclusion, writer transfer and read-only protection'
-              node --test tests/database-handoff-gate.test.mjs tests/database-maintenance-session.test.mjs tests/windows-managed-desktop-session-binding.test.mjs
+              node --test tests/database-handoff-gate.test.mjs tests/database-handoff-owner.test.mjs tests/maintenance-transaction-fence.test.mjs tests/windows-managed-desktop-session-binding.test.mjs
               if ($LASTEXITCODE) { throw 'Held review ownership or session binding checks failed' }
               $env:ARS_CI_PG_BIN = $bin
               $env:ARS_CI_PG_DATA = $data
