@@ -374,10 +374,24 @@ test('desktop readiness retries native stderr in Windows PowerShell without igno
 });
 
 test('Windows desktop routes writer-loss incident to recovery window before starting a server',()=>{
+ const helper=launcher.indexOf('function Show-ArsStartupHold {');
+ const retained=launcher.indexOf('elseif ($DesktopLaunch -and $recoveryEntries.Count -gt 0) {');
  const marker=launcher.indexOf("$writerIncident=Join-Path $runtimeRoot '.ars-writer-loss.json'");
- const recovery=launcher.indexOf("'show-windows-recovery-center.ps1'",marker);
- assert.ok(marker>=0&&recovery>marker&&recovery<launcher.indexOf('function Try-StartDockerCompose'));
- assert.match(launcher.slice(marker,recovery+100),/return/);
+ const dockerStart=launcher.indexOf('Try-StartDockerCompose');
+ assert.ok(helper>=0&&helper<retained&&retained<marker&&marker<dockerStart);
+ // Check both paths through the shared dialog and both callers. A later
+ // recovery dialog after server startup cannot satisfy this safety check.
+ const dialog=launcher.slice(helper,retained).split(/\r?\n\}/,1)[0];
+ assert.match(dialog,/if \(\$NormalRetry -or [^\n]+\) \{\s*& \(Join-Path \$scriptDir 'show-windows-recovery-center\.ps1'\)\s*return\s*\}/);
+ assert.match(dialog,/\$choice=@\(& \(Join-Path \$scriptDir 'show-windows-recovery-center\.ps1'\) -OfferNormalRetry\)/);
+ const local=launcher.slice(marker,dockerStart);
+ assert.match(local,/^if \(\$DesktopLaunch -and \(\(Test-Path -LiteralPath \$writerIncident\)/m);
+ for(const section of [launcher.slice(retained,marker),local]){
+  const guard=section.split(/\r?\n\}/,1)[0];
+  assert.match(guard,/\$launchMutex\.ReleaseMutex\(\);\$ownsLaunch=\$false\}/);
+  assert.match(guard,/if \(\$coordinated\) \{throw [^\n]+\}\s+Show-ArsStartupHold\s+return\s*$/);
+  assert.doesNotMatch(guard,/Start-Process|Try-StartDockerCompose|Remove-Item/);
+ }
 });
 
 test('reopening a registered desktop instance retries only temporary readiness and never spawns a second server',()=>{

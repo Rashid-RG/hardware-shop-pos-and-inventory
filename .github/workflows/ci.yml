@@ -124,7 +124,7 @@ jobs:
         if: (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test'))
         run: node --test tests/checkout-test-invoice-fence.test.mjs
       - name: Check one-click recovery and normal startup guards
-        run: node --test tests/one-click-reconnect.test.mjs tests/ars-scoped-refresh.test.mjs tests/desktop-connection-presentation.test.mjs
+        run: node --test tests/windows-startup-safety.test.mjs tests/one-click-reconnect.test.mjs tests/ars-scoped-refresh.test.mjs tests/desktop-connection-presentation.test.mjs
       - name: Parse all Windows PowerShell scripts before dependency installation
         shell: powershell
         run: |
