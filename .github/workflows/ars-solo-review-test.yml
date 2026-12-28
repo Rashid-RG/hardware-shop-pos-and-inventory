@@ -33,5 +33,9 @@ jobs:
             Select-Object -First 1
           if (!$bin) { throw 'Hosted PostgreSQL tools required' }
           $env:PATH = "$bin;$env:PATH"
+          # Hosted images can have PGDATA and other defaults for a preinstalled service.
+          # Start with no libpq defaults in this step. Do not touch that service.
+          Get-ChildItem Env: | Where-Object { $_.Name -match '^PG[A-Z_]+$' } |
+            ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $null, 'Process') }
           python -I .github/solo-review/clusters.py
           if ($LASTEXITCODE) { throw 'Synthetic isolation rehearsal failed' }
