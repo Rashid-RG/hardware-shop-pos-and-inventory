@@ -222,6 +222,60 @@ test('read-only box sale review matches a retained backup across multiple unpaid
   }
   assert.deepEqual(await read(),baseline);
  });
+ await t.test('held writer changes sessions under the table locks and returns without enabling sales',async t=>{
+  const {withMaintenanceSession}=await import('../scripts/database-maintenance-session.mjs');
+  const {withMaintenanceTableFence}=await import('../scripts/database-maintenance-table-fence.mjs');
+  const {withExclusiveDesktopReview}=await import('../scripts/desktop-exclusive-review.mjs');
+  const {probeHeldWriter}=await import('../scripts/windows-held-writer-probe.mjs');
+  const {assertMaintenanceOwner,HANDOFF_CLASS,WRITER_ID}=await import('../scripts/database-handoff-gate.mjs');
+  const connect=()=>new pg.Client({connectionString:url});
+  const trial=async (fault='none')=>{
+   const client=connect(),peer=connect();
+   let extra,observed=false;
+   try{
+    const proof=await withMaintenanceSession(client,identity.database,session=>
+     withMaintenanceTableFence(client,session,fence=>withExclusiveDesktopReview(client,fence,async scope=>{
+      const assertCurrent=async()=>{
+       if(!peer.processID||observed)return true;
+       const q=await client.query("SELECT 1 FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND classid=$2 AND objid=$3 AND granted",[peer.processID,HANDOFF_CLASS,WRITER_ID]);
+       if(!q.rowCount)return true;
+       observed=true;
+       if(fault==='loss')return false;
+       if(fault==='other'){extra=connect();await extra.connect();}
+       if(fault==='disconnect')await peer.end();
+       if(fault==='read-only'){
+        await assert.rejects(peer.query('CREATE TABLE public.forbidden_fixture(id integer)'),{code:'25006'});
+       }
+       if(fault==='blocked-write'){
+        await peer.query("SET LOCAL lock_timeout='250ms'");
+        assert.equal((await peer.query('SHOW transaction_read_only')).rows[0].transaction_read_only,'on');
+        await assert.rejects(peer.query("UPDATE public.products SET quantity=quantity-1"),{code:'55P03'});
+       }
+       return true;
+      };
+      const result=await probeHeldWriter({client,scope,expected:identity,incident:held,receipt:multi.report,
+       createClient:()=>peer,assertCurrent});
+      assert.deepEqual(await assertMaintenanceOwner(client),session.owner);
+      return result;
+     })));
+    assert.equal(observed,true);
+    return proof;
+   }finally{
+    if(extra)await extra.end();
+    assert.equal(observed,true,'fault must be reached after writer transfer');
+   }
+  };
+  for(const fault of ['loss','other','disconnect','read-only','blocked-write']){
+   await t.test(fault,async()=>{
+    await assert.rejects(trial(fault),err=>err.code!=='ERR_ASSERTION');
+    assert.equal((await check()).delivery,'no-uncertain-send-observed');
+   });
+  }
+  const proof=await trial();
+  assert.equal(proof.writerReclaimed,true);
+  for(const field of ['approvalGranted','startupAllowed','recoveryAllowed','automaticReplayAllowed','operationalReady','businessTrafficAllowed','accountingVerified'])assert.equal(proof[field],false);
+  assert.equal((await check()).delivery,'no-uncertain-send-observed');
+ });
  const verified=await check();
  assert.equal(verified.delivery,'no-uncertain-send-observed');
  assert.equal(verified.independentReviewRequired,true);

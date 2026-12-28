@@ -24,6 +24,7 @@ import {supportRecoveryKeyFingerprint,supportRecoveryPublicKey} from './writer-l
 import {globalRecoveryPolicy,verifyOfflineRecoveryOperator} from './writer-loss-offline-auth.mjs';
 import {backupInventory} from './writer-loss-authenticated-handoff.mjs';
 import {readTimeoutEvidence,checkHeldRecords} from './windows-held-timeout-review.mjs';
+import {probeHeldWriter} from './windows-held-writer-probe.mjs';
 import {prepareHeldSupport,checkHeldSupport} from './windows-held-support.mjs';
 
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
@@ -89,8 +90,11 @@ async function readHeldRequestSnapshot(loc, incident, selected, db, native) {
   ensure(isDeepStrictEqual(evidence, readTimeoutEvidence(loc, incident, selected.project)) && await db.assertConfiguration() === true, "CHANGED");
   return { evidence, receipt, uploads, zipDigest, publisher };
 }
-export async function prepareHeldReference({ client, expected, incident, snapshot, assertStopped, config, stage = () => {
-} }) {
+export async function prepareHeldReference(options) {
+  return inspectReference(options);
+}
+async function inspectReference({ client, expected, incident, snapshot, assertStopped, config, stage = () => {
+} }, probe) {
   const initial = await snapshot();
   const verify = async (scope) => {
     await scope.assertActive();
@@ -121,7 +125,14 @@ export async function prepareHeldReference({ client, expected, incident, snapsho
     ensure(isDeepStrictEqual(initial, await snapshot()), "CHANGED");
     await verify(scope);
     const reference = digest(["ARS Dell TEST held review v1", incident.incidentDigest, initial, checks.checks, catalog, route, delivery, supportRecoveryKeyFingerprint]);
-    return Object.freeze({ schema: 1, kind: "held-timeout-review-reference", reference, route, ...blocked });
+    const prepared=Object.freeze({ schema: 1, kind: "held-timeout-review-reference", reference, route, ...blocked });
+    if(!probe)return prepared;
+    const receipt=initial.receipt;
+    const observation=await probe({client,scope,expected,incident,receipt,prepared,initial});
+    await verify(scope);
+    ensure(isDeepStrictEqual(initial,await snapshot())&&isDeepStrictEqual(catalog,await fingerprintRecoveryCatalog(client)),'CHANGED');
+    await verify(scope);
+    return observation;
   })));
   ensure(await assertStopped(), "SESSION");
   return result;
@@ -130,8 +141,10 @@ export async function prepareHeldReference({ client, expected, incident, snapsho
 // file exports, network requests to support, or changes to the incident.
 export async function inspectInstalledHeldReview(input,stage=()=>{}) {
   const action=input?.action;
-  ensure(['prepare-reference','request-review','check-response'].includes(action),'ACTION');
+  ensure(['prepare-reference','request-review','check-response','probe-writer'].includes(action),'ACTION');
   const reference=input.reference;
+  const probing=action==='probe-writer';
+  const request=structuredClone(input.request),approval=structuredClone(input.approval);
   const reviewing=action!=='prepare-reference';
   if(reviewing)ensure(typeof reference==='string'&&/^[a-f0-9]{64}$/.test(reference),'REFERENCE');
   ensure(process.platform === "win32" && process.arch === "x64" && !process.env.ARS_RUNTIME_ROOT, "WINDOWS");
@@ -181,7 +194,37 @@ export async function inspectInstalledHeldReview(input,stage=()=>{}) {
     const before=reviewing?await snapshot():null;
     const inventory=reviewing?await backupInventory(loc.runtime,before.receipt):null;
     stage("CHECKPOINT-BACKUP");
-    const result = await prepareHeldReference({ client: db.createClient(), expected: db.expected, incident, snapshot, assertStopped: stopped, config, stage });
+    const options={client:db.createClient(),expected:db.expected,incident,snapshot,assertStopped:stopped,config,stage};
+    if(probing){
+      let matched;
+      const observation=await inspectReference(options,async ({prepared,initial,...args})=>{
+        ensure(isDeepStrictEqual(initial,before),'CHANGED');
+        const context={prepared,reference,incident,receipt:before.receipt,release:signed,inventory,database:db.expected,auth};
+        const reviewed=()=>{
+          const proof=checkHeldSupport(context,request,approval);
+          ensure(proof.state==='held-independent-review-matched','INDEPENDENT-REVIEW');
+          return proof;
+        };
+        const current=async()=>await stopped()&&await db.assertConfiguration()===true&&
+          isDeepStrictEqual(reviewed(),matched);
+        matched=reviewed();
+        ensure(isDeepStrictEqual(inventory,await backupInventory(loc.runtime,before.receipt)),'CHANGED');
+        stage('WRITER-PROBE');
+        const result=await probeHeldWriter({...args,createClient:db.createClient,assertCurrent:current});
+        ensure(await current(),'FINAL-CHECK');
+        return {prepared,result};
+      });
+      ensure(await stopped()&&await db.verifyDatabase()===true&&isDeepStrictEqual(auth,await authenticate()),'OPERATOR');
+      verifyReviewTools(project);
+      const release=await native.reviewNativeRelease(project,"1.1.10","candidate");
+      ensure(isDeepStrictEqual(release,signed)&&isDeepStrictEqual(selected,await readWindowsInstalledSelection(loc)),'SIGNED-BUILD');
+      ensure(isDeepStrictEqual(before,await snapshot())&&
+        isDeepStrictEqual(inventory,await backupInventory(loc.runtime,before.receipt)),'CHANGED');
+      const final={prepared:observation.prepared,reference,incident,receipt:before.receipt,release,inventory,database:db.expected,auth};
+      ensure(await stopped()&&isDeepStrictEqual(matched,checkHeldSupport(final,request,approval)),'FINAL-CHECK');
+      return observation.result;
+    }
+    const result = await prepareHeldReference(options);
     ensure(await db.verifyDatabase() === true && await stopped(), "FINAL-CHECK");
     if(!reviewing)return result;
     ensure(result.reference===reference&&result.route==='SUPPORT-REVIEW','REFERENCE');
@@ -191,7 +234,7 @@ export async function inspectInstalledHeldReview(input,stage=()=>{}) {
     ensure(await stopped() && await db.assertConfiguration()===true,'FINAL-CHECK');
     const context={prepared:result,reference,incident,receipt:before.receipt,release:signed,
                    inventory,database:db.expected,auth};
-    return action==='request-review'?prepareHeldSupport(context):checkHeldSupport(context,input.request,input.approval);
+    return action==='request-review'?prepareHeldSupport(context):checkHeldSupport(context,request,approval);
   });
 }
 
