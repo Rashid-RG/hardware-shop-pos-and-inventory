@@ -11462,7 +11462,7 @@ async function startServer() {
      const choice=await noticeChoice(pool,setup,head.email);
      if(!choice.enabled||!choice.epoch)return;
      noticeEpoch=choice.epoch;
-     if(!(await pool.query("SELECT 1 FROM ars_business_email_outbox j JOIN ars_owner_notice_choice c ON c.owner_revision=j.owner_revision AND c.epoch=$1 AND c.enabled WHERE j.created_at>c.start_at AND j.state='queued' AND j.next_attempt_at<=NOW() AND j.invoice_id<>'registration-welcome' AND j.snapshot->>'schema' IN ('1','2','3') LIMIT 1",[noticeEpoch])).rowCount)return;
+     if(!(await pool.query("SELECT 1 FROM ars_business_email_outbox j JOIN ars_owner_notice_choice c ON c.owner_revision=j.owner_revision AND c.epoch=$1 AND c.enabled WHERE j.state IN ('preparing','sending') OR (j.created_at>c.start_at AND j.state='queued' AND j.next_attempt_at<=NOW() AND j.invoice_id<>'registration-welcome' AND j.snapshot->>'schema' IN ('1','2','3') AND NOT EXISTS(SELECT 1 FROM ars_owner_notice_held h WHERE h.id=j.id)) LIMIT 1",[noticeEpoch])).rowCount)return;
     }
     const ownerDeliveryAllowed=()=>setup?!!noticeEpoch&&managedMailStagingSelected()&&testMailSetup?.signup()===true&&
      testMailSetup.id()===setup&&!managedRegistrationBusy&&!recoveryColdStart&&backupChangeObservationAllowed():

@@ -67,7 +67,8 @@ test('real Windows DPAPI protects account records and rejects copied or replaced
   const mailId=randomUUID(),challengeId=randomUUID(),mail={schema:1,kind:'mailbootstrap',id:mailId,origin:'https://mail.example.com',ownerId:'fixture-owner',installationId:'fixture-installation',email:'owner@example.com',token:randomSecret()};
   const next={...mail,kind:'mailnext',id:challengeId,challengeId,token:randomSecret()};
   const bindingId=randomUUID(),binding={schema:1,kind:'mailbinding',id:bindingId,origin:mail.origin,ownerId:mail.ownerId,installationId:mail.installationId,email:mail.email,credentialId:challengeId,userId:'usr-fixture',userCreatedAt:'2026-12-01T00:00:00.000Z',database:'hardware_pos_ars',systemIdentifier:'123456789',databaseOid:'12345'};
-  for(const r of [mail,next]){
+  const notice={...mail,kind:'mailnotice',id:randomUUID(),token:randomSecret()};
+  for(const r of [mail,next,notice]){
    const name=r.kind+'-'+r.id;
    assert.equal(await store.write(name,r),true);
    assert.deepEqual(await store.read(name),r);

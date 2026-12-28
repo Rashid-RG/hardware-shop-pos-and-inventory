@@ -27,6 +27,7 @@ try{
  await query("INSERT INTO users VALUES('admin',clock_timestamp(),$1,'Super Admin')",[email]);
  await query("INSERT INTO ars_business_email_owner SELECT 'owner',id,created_at,email,now(),true,$1,'managed' FROM users",[revision]);
  for(let i=0;i<6;i++)assert.equal(await queue('old-'+i),true);
+ await query("UPDATE ars_business_email_outbox SET created_at=NOW()+INTERVAL '1 day' WHERE invoice_id='old-2'");
  assert.equal((await status()).enabled,false);
  await toggle(true);
  const choice=await status();

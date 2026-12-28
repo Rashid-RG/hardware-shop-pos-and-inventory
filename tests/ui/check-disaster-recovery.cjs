@@ -123,6 +123,41 @@ async function fixture(){
  await click('Find backups with my phone');
  await wait('registered backup discovery',()=>shown('Backup found from'));
  if(writes.length!==8||!connected||[...document.querySelectorAll('input[type=password]')].some(n=>n.value))throw Error('Unexpected write or credential retained');
+ // Simulated TEST owner, with six earlier notifications. No network.
+ const Panel=require('./src/components/BusinessEmailPanel.tsx').default;
+ let enabled=false,choices=0;
+ window.fetch=async(path,init={})=>{
+  if(path==='/api/admin/business-email'&&(!init.method||init.method==='GET')){
+   return Response.json({email:'owner@example.invalid',verified:true,enabled:true,managedStaging:true,
+    managedActivated:true,managedSetupId:id,managedDeliverySelected:enabled,ownerProof:{state:'pending'},
+    invoiceReview:'approved',ownerNotices:{enabled,held:6},counts:{queued:6}});
+  }
+  choices++;
+  if(path!=='/api/admin/managed-mail-staging/owner-notices'||init.method!=='POST')throw Error('Unexpected request');
+  const body=JSON.parse(init.body);
+  if(!body.consent||body.currentPassword!=='fixture'||body.enable===enabled||
+    body.confirmation!==(enabled?'PAUSE OWNER NOTICES':'ENABLE FUTURE OWNER NOTICES'))throw Error('Unexpected owner confirmation');
+  enabled=body.enable;
+  return Response.json({enabled});
+ };
+ root.render(React.createElement(Panel,{authToken:'fixture',key:'notice',initiallyOpen:true}));
+ await wait('held history',()=>shown('Held for review · 6'));
+ for(const label of ['Enable future notifications','Pause new notifications']){
+  const summary=await wait(label,()=>[...document.querySelectorAll('summary')].find(n=>n.textContent.trim()===label));
+  if(!summary.parentElement.open)summary.click();
+  const section=summary.parentElement,box=section.querySelector('input[type=checkbox]'),pwd=section.querySelector('input[type=password]');
+  const submit=section.querySelector('button');
+  if(!submit.disabled||pwd.value||box.checked)throw Error('Unexpected notice defaults');
+  box.click();
+  await delay();
+  if(!submit.disabled)throw Error('Owner password required');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(pwd,'fixture');
+  pwd.dispatchEvent(new Event('input',{bubbles:true}));
+  await click('Confirm owner preference');
+  await wait('password cleared',()=>!pwd.value&&!box.checked&&!document.querySelector('button[aria-expanded]')?.disabled);
+  if(!shown('Held for review · 6')||!shown('Computer approved'))throw Error('Owner preference changed invoice consent');
+ }
+ if(choices!==2||enabled)throw Error('Incorrect owner request count');
  document.body.dataset.result='passed';
 }
 async function run(){
