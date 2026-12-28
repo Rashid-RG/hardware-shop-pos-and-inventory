@@ -1,4 +1,5 @@
 """Synthetic rehearsal. Accepts no existing database, backup, recovery key or account."""
+from contextlib import contextmanager
 from pathlib import Path
 import hashlib, os, secrets, shutil, socket, subprocess as sp, sys, tempfile
 
@@ -31,8 +32,24 @@ def call(tool,*args,extra=None,capture=False,cwd=project):
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
-with tempfile.TemporaryDirectory(prefix='ars-fictional-only-') as tmp:
-    root=Path(tmp).resolve()
+@contextmanager
+def sandbox():
+    prefix='ars-fictional-only-'
+    if sys.platform!='win32':
+        with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
+            yield Path(tmp).resolve()
+        return
+    # Windows initdb runs with a restricted token. Inherit the hosted runner's
+    # temporary workspace permissions instead of a user-profile temp ACL.
+    parent=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+    folder=parent/(prefix+secrets.token_hex(16))
+    folder.mkdir()
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder)
+
+with sandbox() as root:
     dump=root/'synthetic.dump'
     fingerprints=root/'comparison.json'
     used=set()
