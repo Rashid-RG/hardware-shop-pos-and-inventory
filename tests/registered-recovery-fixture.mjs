@@ -48,14 +48,18 @@ export async function registeredFixture(t){
    fetcher:(url,options)=>f.send(new URL(url).pathname,options)});
   async function identify(extra={},options={}){
    const {denyFixture,...startOptions}=options;
-   const created=await client.start(startOptions),browser=await f.send(new URL(created.authorizationUrl).pathname+new URL(created.authorizationUrl).search);
+   const created=await client.start(startOptions);
+   await complete(created,extra,denyFixture||!!(extra.sub&&!options.setupEmail));
+   return created.requestId;
+  }
+  async function complete(created,extra={},denyFixture=false){
+   const browser=await f.send(new URL(created.authorizationUrl).pathname+new URL(created.authorizationUrl).search);
    const google=new URL(browser.headers.get('Location'));
    const callback=await googleComplete(f,{google,cookie:browser.headers.get('Set-Cookie').split(';')[0],
     path:'/v1/google/callback?state='+google.searchParams.get('state')+'&code=fixture-code'},extra);
-   assert.equal(callback.status,(denyFixture||(extra.sub&&!options.setupEmail))?403:200);
-   return created.requestId;
+   assert.equal(callback.status,denyFixture?403:200);
   }
-  return {records,client,identify};
+  return {records,client,identify,complete};
  }
  const first=desktop(),requestId=await first.identify();
  const approvalCode=await bootstrapApproval(f,{created:{requestId}});

@@ -1,3 +1,4 @@
+import {heldChallenge} from './held-challenge.mjs';
 import {b64url,secretValid,sha256,normalizedEmail} from './google-identity.mjs';
 import {openRecoveryKeys} from './recovery-envelope.mjs';
 
@@ -64,7 +65,10 @@ export async function phoneActivity(env,one,deviceId,credential,at){
 export async function registeredRecovery(action,b,{env,one,now,idOk}){
  const secret=env.REGISTERED_RECOVERY_KEY;
  requireValid(registeredTestEnabled(env)&&secretValid(secret)&&secret!==env.GOOGLE_CLIENT_SECRET);
- const fields=action==='enroll'?['deviceId','otp','seed','envelope','recoveryCode']:action==='recover'?['requestId','otp']:['requestId'];
+ const held=action==='held-owner';
+ if(held)requireValid(env.HELD_OWNER_TEST==='true'&&
+  ['https://ars-account-broker-staging.e2145286.workers.dev','https://ars-fixture.example'].includes(env.PUBLIC_ORIGIN));
+ const fields=held?['requestId','otp','originalId','originalVerifier','requestDigest','incidentAt']:action==='enroll'?['deviceId','otp','seed','envelope','recoveryCode']:action==='recover'?['requestId','otp']:['requestId'];
  requireValid(Object.keys(b).sort().join(',')===[...fields,'deviceVerifier','email'].sort().join(',')&&secretValid(b.deviceVerifier));
  const email=normalizedEmail(b.email),hash=await sha256(b.deviceVerifier);
  const result={email,deviceAuthorized:false,recoveryAuthorized:false};
@@ -86,7 +90,19 @@ export async function registeredRecovery(action,b,{env,one,now,idOk}){
   return {...result,ownerId:saved.owner_id,enrolled:true};
  }
  requireValid(idOk(b.requestId));
- const args=phase=>[b.requestId,hash,now(),phase,email];
+ // Require both the original device and a fresh Google sign-in. Recheck
+ // revocation inside the final atomic claim, including concurrent changes.
+ let challenge=hash, binding=signedIn, device=[];
+ if(held){
+  requireValid(idOk(b.originalId)&&secretValid(b.originalVerifier)&&b.incidentAt<now());
+  challenge=await heldChallenge(b.originalId,b.requestDigest,b.incidentAt,b.deviceVerifier);
+  binding+=` AND r.created_at>? AND EXISTS(SELECT 1 FROM authorized_devices original
+   WHERE original.device_id=? AND original.credential_hash=? AND original.revoked_at IS NULL
+   AND original.authorized_at<? AND original.expires_at>?
+   AND original.owner_id=r.owner_id AND original.owner_revision=r.owner_revision)`;
+  device=[b.incidentAt,b.originalId,await sha256(b.originalVerifier),b.incidentAt];
+ }
+ const args=phase=>[b.requestId,challenge,now(),phase,email,...(held?[...device,now()]:[])];
  if(action==='check'){
   const claim=await one(env,`SELECT owner_id FROM registered_recovery WHERE EXISTS(${signedIn})
    AND EXISTS(SELECT 1 FROM registered_recovery_claims c WHERE c.request_id=? AND c.owner_id=registered_recovery.owner_id
@@ -94,20 +110,22 @@ export async function registeredRecovery(action,b,{env,one,now,idOk}){
   requireValid(claim);
   return {...result,ownerId:claim.owner_id,current:true};
  }
- requireValid(action==='recover');
+ requireValid(held||action==='recover');
  // Reserve an attempt before checking the phone code, shared by all sign-ins for this owner.
  const at=now(),cutoff=at-900;
  const row=await one(env,`UPDATE registered_recovery SET last_attempt=?,attempts=CASE WHEN window_start<=? THEN 1 ELSE attempts+1 END,
   window_start=CASE WHEN window_start<=? THEN ? ELSE window_start END
-  WHERE (window_start<=? OR attempts<5) AND EXISTS(${signedIn}) RETURNING *`,at,cutoff,cutoff,at,cutoff,...args('pending-approval'));
+  WHERE (window_start<=? OR attempts<5) AND EXISTS(${binding}) RETURNING *`,at,cutoff,cutoff,at,cutoff,...args('pending-approval'));
  requireValid(row);
  const record=await protect(secret,row);
  const step=await match(record.seed,b.otp,now());
  requireValid(step>row.last_step);
  // Recheck all bindings and atomically burn both the sign-in and phone step.
  const claimed=await one(env,`INSERT INTO registered_recovery_claims(request_id,owner_id,owner_revision,step,claimed_at)
-  SELECT ?,owner_id,owner_revision,?,? FROM registered_recovery WHERE wrapped=? AND last_step<? AND EXISTS(${signedIn})
+  SELECT ?,owner_id,owner_revision,?,? FROM registered_recovery WHERE wrapped=? AND last_step<? AND EXISTS(${binding})
   ON CONFLICT DO NOTHING RETURNING owner_id`,b.requestId,step,now(),row.wrapped,step,...args('pending-approval'));
  requireValid(claimed);
+ if(held)return {...result,ownerId:claimed.owner_id,requestDigest:b.requestDigest,
+  ownerVerified:true,operationalRecoveryAuthorized:false};
  return {...result,ownerId:claimed.owner_id,envelope:record.envelope,recoveryCode:record.recoveryCode};
 }

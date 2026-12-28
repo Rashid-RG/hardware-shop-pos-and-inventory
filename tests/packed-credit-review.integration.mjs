@@ -16,7 +16,7 @@ import {fingerprintPublicTables} from '../scripts/uninstall-table-fingerprints.m
 test('read-only box sale review matches a retained backup across multiple unpaid invoices',async t=>{
  const url='postgresql://postgres@127.0.0.1:55438/hardware_pos_ci';
  assert.equal(process.env.GITHUB_ACTIONS,'true');
- assert.equal(process.env.GITHUB_REF,'refs/heads/codex/ars-1111-packed-credit-review-test');
+ assert.ok(['refs/heads/codex/ars-1111-packed-credit-review-test','refs/heads/codex/ars-1112-single-owner-recovery-test'].includes(process.env.GITHUB_REF));
  assert.equal(process.env.ARS_WAKE_ISOLATED_PG,'1');
  assert.equal(process.env.DATABASE_URL,url);
  const db=new pg.Client({connectionString:url});

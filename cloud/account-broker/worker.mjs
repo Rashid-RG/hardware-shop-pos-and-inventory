@@ -33,7 +33,7 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
  try{
   const c=config(env),url=new URL(req.url);
   if(url.origin!==c.origin)return json({error:'Unavailable'},404);
-  if(req.method==='POST'&&['/v1/registered/enroll','/v1/registered/recover','/v1/registered/check'].includes(url.pathname)){
+  if(req.method==='POST'&&['/v1/registered/held-owner','/v1/registered/enroll','/v1/registered/recover','/v1/registered/check'].includes(url.pathname)){
    try{return json(await registeredRecovery(url.pathname.split('/').pop(),await body(req),{env,one,now,idOk}));}
    catch{return json({error:'Registered recovery unavailable'},403);}
   }
@@ -228,7 +228,7 @@ export async function handleEdgeRequest(req,env,admit=null){
    ['POST /v1/device/setup','sensitive'],['POST /v1/device/renew','sensitive'],
    ['POST /v1/device/start','sensitive'],['GET /v1/google/authorize','sensitive'],['GET /v1/google/callback','sensitive'],
    ['POST /v1/device/issue-approval','sensitive'],['POST /v1/device/approve','sensitive'],['POST /v1/device/revoke','sensitive'],['POST /v1/device/list','sensitive'],
-   ['POST /v1/registered/enroll','sensitive'],['POST /v1/registered/recover','sensitive'],['POST /v1/registered/check','sensitive'],
+   ['POST /v1/registered/held-owner','sensitive'],['POST /v1/registered/enroll','sensitive'],['POST /v1/registered/recover','sensitive'],['POST /v1/registered/check','sensitive'],
    ['POST /v1/recovery/publish','sensitive'],['POST /v1/recovery/context','sensitive'],['POST /v1/recovery/read','sensitive'],['POST /v1/device/check','poll'],['POST /v1/device/status','poll']
   ]);
   const group=routes.get(req.method+' '+url.pathname);

@@ -56,3 +56,14 @@ export function checkHeldSupport(context,request,approval){
    expiresAt:signed.expiresAt,...blocked});
  }catch{return Object.freeze({state:'held-independent-review-unavailable',...blocked});}
 }
+
+// A matching owner is never an independent reviewer. This separate observation
+// cannot enter the support approval or writer-probe path.
+export function compareOwnerRequest(context,request){
+ const fresh=prepareHeldSupport(context);
+ check(same(request,{...fresh.request,requestId:request?.requestId,createdAt:request?.createdAt})&&
+   new Date(request.createdAt).toISOString()===request.createdAt&&
+   Date.parse(context.receipt.recordedAt)<=Date.parse(request.createdAt)&&Date.parse(request.createdAt)<=Date.now(),'REQUEST');
+ return Object.freeze({state:'held-owner-request-matched',requestDigest:supportRequestDigest(request),
+   independenceVerified:false,businessTrafficAllowed:false,...blocked});
+}

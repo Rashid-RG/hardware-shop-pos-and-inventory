@@ -1,3 +1,4 @@
+import {heldChallenge} from '../cloud/account-broker/held-challenge.mjs';
 // Internal desktop-side client. No browser-facing secrets or POS session grants.
 import {randomSecret,secretValid,sha256,normalizedEmail} from '../cloud/account-broker/google-identity.mjs';
 import {validateRecoveryEnvelope,openRecoveryKeys,sealRecoveryKeys} from '../cloud/account-broker/recovery-envelope.mjs';
@@ -180,6 +181,37 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
    if(r.enrolled!==true||r.deviceAuthorized!==false||r.ownerId!==c.ownerId||r.email!==c.email)throw Error('Enrollment unconfirmed.');
    await confirmOwner();
    return {enrolled:true,operationalRecoveryAuthorized:false};
+  },
+  // TEST observation only. No key request, no pending device persisted,
+  // no IPC transfer of credentials, and no reusable authorization receipt.
+  async beginHeldOwnerReview({deviceId,expectedEmail,requestDigest,incidentAt}){
+   if(!['https://ars-account-broker-staging.e2145286.workers.dev','https://ars-fixture.example'].includes(origin)||
+      incidentAt>=now())throw Error('Held owner TEST unavailable.');
+   const {d,c}=await boundDevice(deviceId,expectedEmail);
+   if(!c.phoneActivity)throw Error('Original phone enrollment required.');
+   const verifier=randomSecret();
+   const deviceChallenge=await heldChallenge(deviceId,requestDigest,incidentAt,verifier);
+   const r=await post('/v1/device/start',{deviceChallenge});
+   const url=new URL(r.authorizationUrl);
+   if(!accountIdValid(r.requestId)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=now()||r.expiresAt>now()+660||
+      url.origin!==origin||url.pathname!=='/v1/google/authorize'||url.hash||url.username||url.password||
+      [...url.searchParams.keys()].join(',')!=='state'||!secretValid(url.searchParams.get('state')))throw Error('Invalid sign-in.');
+   await confirmOwner();
+   let used=false;
+   return Object.freeze({authorizationUrl:url.href,expiresAt:r.expiresAt,async confirm(otp){
+    if(used||r.expiresAt<=now()||typeof otp!=='string'||!/^\d{6}$/.test(otp))throw Error('Fresh sign-in required.');
+    used=true;
+    const current=await boundDevice(deviceId,expectedEmail);
+    if(current.c.ownerId!==c.ownerId||current.d.deviceVerifier!==d.deviceVerifier)throw Error('Device changed.');
+    const reply=await post('/v1/registered/held-owner',{requestId:r.requestId,deviceVerifier:verifier,
+     email:c.email,otp,requestDigest,incidentAt,originalId:deviceId,originalVerifier:d.deviceVerifier});
+    await confirmOwner();
+    if(r.expiresAt<=now()||reply.ownerId!==c.ownerId||reply.email!==c.email||reply.ownerVerified!==true||
+     reply.requestDigest!==requestDigest||reply.deviceAuthorized!==false||reply.operationalRecoveryAuthorized!==false||
+     Object.keys(reply).sort().join(',')!=='deviceAuthorized,email,operationalRecoveryAuthorized,ownerId,ownerVerified,recoveryAuthorized,requestDigest')
+     throw Error('Held owner confirmation unavailable.');
+    return Object.freeze({ownerVerified:true,requestDigest,operationalRecoveryAuthorized:false});
+   }});
   },
   async recoverRegistered({requestId,expectedEmail,otp}){
    const p=await read('pending',requestId);

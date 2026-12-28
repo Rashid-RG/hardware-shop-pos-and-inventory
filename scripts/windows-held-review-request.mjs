@@ -25,7 +25,7 @@ import {globalRecoveryPolicy,verifyOfflineRecoveryOperator} from './writer-loss-
 import {backupInventory} from './writer-loss-authenticated-handoff.mjs';
 import {readTimeoutEvidence,checkHeldRecords} from './windows-held-timeout-review.mjs';
 import {probeHeldWriter} from './windows-held-writer-probe.mjs';
-import {prepareHeldSupport,checkHeldSupport} from './windows-held-support.mjs';
+import {prepareHeldSupport,checkHeldSupport,compareOwnerRequest} from './windows-held-support.mjs';
 
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
 const digest = (value) => sha256(JSON.stringify(value));
@@ -141,7 +141,7 @@ async function inspectReference({ client, expected, incident, snapshot, assertSt
 // file exports, network requests to support, or changes to the incident.
 export async function inspectInstalledHeldReview(input,stage=()=>{}) {
   const action=input?.action;
-  ensure(['prepare-reference','request-review','check-response','probe-writer'].includes(action),'ACTION');
+  ensure(['prepare-reference','request-review','check-response','probe-writer','compare-owner'].includes(action),'ACTION');
   const reference=input.reference;
   const probing=action==='probe-writer';
   const request=structuredClone(input.request),approval=structuredClone(input.approval);
@@ -224,7 +224,21 @@ export async function inspectInstalledHeldReview(input,stage=()=>{}) {
       ensure(await stopped()&&isDeepStrictEqual(matched,checkHeldSupport(final,request,approval)),'FINAL-CHECK');
       return observation.result;
     }
-    const result = await prepareHeldReference(options);
+    // Read the verified owner inside the same fenced snapshot. Neither an
+    // email supplied by a caller nor a newly created account is sufficient.
+    const ownerOnly=action==='compare-owner';
+    if(ownerOnly)ensure(!approval&&!!request,'ACTION');
+    const result = !ownerOnly?await prepareHeldReference(options):
+      await inspectReference(options,async({client,prepared,scope})=>{
+        await scope.assertActive();
+        const {rows}=await client.query(`SELECT o.email FROM public.ars_business_email_owner o
+          JOIN public.users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email
+          WHERE o.id='owner' AND o.enabled AND u.role='Super Admin' AND o.transport='managed'
+          AND u.id=$1 AND o.verified_at<=$2::timestamptz`,[auth.operator.id,incident.recordedAt]);
+        ensure(rows.length===1&&rows[0].email===input.credential.email.trim().toLowerCase(),'OWNER');
+        await scope.assertActive();
+        return prepared;
+      });
     ensure(await db.verifyDatabase() === true && await stopped(), "FINAL-CHECK");
     if(!reviewing)return result;
     ensure(result.reference===reference&&result.route==='SUPPORT-REVIEW','REFERENCE');
@@ -234,6 +248,8 @@ export async function inspectInstalledHeldReview(input,stage=()=>{}) {
     ensure(await stopped() && await db.assertConfiguration()===true,'FINAL-CHECK');
     const context={prepared:result,reference,incident,receipt:before.receipt,release:signed,
                    inventory,database:db.expected,auth};
+    if(ownerOnly)return Object.freeze({...compareOwnerRequest(context,request),
+      incidentAt:Math.floor(Date.parse(incident.recordedAt)/1000)});
     return action==='request-review'?prepareHeldSupport(context):checkHeldSupport(context,request,approval);
   });
 }

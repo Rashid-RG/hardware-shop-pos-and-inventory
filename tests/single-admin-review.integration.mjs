@@ -96,6 +96,12 @@ test('one Windows operator, independent approval and retained evidence',async t=
    database:expected,release:{version:'1.1.10',provenance:'signed-source-and-local-build',
      activationAllowed:false,digest:releaseDigest,serverDigest:hash('server')}};
   const r=held.prepareHeldSupport(snapshot);
+  const owner=held.compareOwnerRequest(snapshot,r.request);
+  assert.equal(owner.requestDigest,r.requestDigest);
+  for(const field of ['independenceVerified','businessTrafficAllowed','approvalGranted','startupAllowed','recoveryAllowed','automaticReplayAllowed','operationalReady','accountingVerified'])assert.equal(owner[field],false);
+  for(const altered of [{evidenceDigest:hash('stale')},{operatorRevisionDigest:hash('other')},{createdAt:'2038-01-01T00:00:00.000Z'}])
+    assert.throws(()=>held.compareOwnerRequest(snapshot,{...r.request,...altered}));
+  assert.equal(held.checkHeldSupport(snapshot,r.request,owner).state,'held-independent-review-unavailable');
   const serialized=JSON.stringify(r.request);
   assert.ok(!serialized.includes(account.email)&&!serialized.includes(account.password));
   const input=at('held.json'),bytes=at('held.bin'),signature=at('held.sig'),answer=at('held-response.json');
