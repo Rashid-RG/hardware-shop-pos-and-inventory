@@ -79,7 +79,7 @@ for run in range(2):
     finally:
         if proc.poll() is None: proc.communicate('\n',timeout=100)
         assert proc.returncode==0
-    for port in (43111,43112,55471):
+    for port in (43111,43112,45471):
         with socket.socket() as s:
             s.settimeout(2)
             assert s.connect_ex(('127.0.0.1',port))!=0

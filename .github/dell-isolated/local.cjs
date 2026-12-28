@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),net=require('node:net');
 const {spawn,spawnSync,fork}=require('node:child_process');
 const {randomBytes}=require('node:crypto'),{once}=require('node:events'),{Client}=require('pg');
-const win=process.platform==='win32', host='127.0.0.1', port=43111, dbPort=55471;
+const win=process.platform==='win32', host='127.0.0.1', port=43111, dbPort=45471;
 const url='http://'+host+':'+port, email='demo@ars.invalid';
 const base=win?process.env.LOCALAPPDATA:process.env.HOME;
 if(!base || !path.isAbsolute(base) || (win && !/^[A-Za-z]:\\/.test(base))) throw Error('Local profile required.');
@@ -23,10 +23,10 @@ function ensureDirectory(p){
 function pg(command,args){
  const exe=path.join(__dirname,'postgres','bin',command+(win?'.exe':''));
  const r=spawnSync(exe,args,{env,cwd:root,windowsHide:true,stdio:['ignore',log,log],timeout:85000});
- if(r.status!==0)throw Error(command+' failed. Check the local startup log.');
+ if(r.status!==0)throw Object.assign(Error(command+' failed.'),{code:command+' '+(r.error?.code||r.status||'failed')});
 }
 function free(n){return new Promise((ok,fail)=>{
- const t=net.createServer();t.once('error',()=>fail(Error('Port '+n+' is busy. Check the other Isolated TEST window. No existing service was stopped.')));
+ const t=net.createServer();t.once('error',err=>fail(Object.assign(Error('Port unavailable'),{code:'Port '+n+' '+err.code+'. No existing service was stopped.'})));
  t.listen(n,host,()=>t.close(ok));
 });}
 async function prepare(){
@@ -53,7 +53,7 @@ async function prepare(){
  }
  if(!fs.lstatSync(db).isDirectory()||fs.readFileSync(path.join(db,'PG_VERSION'),'utf8').trim()!=='16')throw Error('Wrong database folder.');
  phase='starting the sample database';
- pg('pg_ctl',['-D','store','-l','postgres.log','-o','-h 127.0.0.1 -p 55471'+(win?'':' -c unix_socket_directories='),'-w','-t','60','start']);started=true;
+ pg('pg_ctl',['-D','store','-l','postgres.log','-o','-h 127.0.0.1 -p 45471'+(win?'':' -c unix_socket_directories='),'-w','-t','60','start']);started=true;
  const admin=new Client({host,port:dbPort,database:'postgres',user:'ars_owner',password:s.owner,connectionTimeoutMillis:5000});
  await admin.connect();
  try{
@@ -80,7 +80,7 @@ async function boot(){
  await free(port);await free(dbPort);
  const s=await prepare();
  phase='starting ARS Isolated TEST';
- server=fork(path.join(__dirname,'server.cjs'),[],{cwd:work,env:{...env,NODE_ENV:'production',ARS_LISTEN_HOST:host,PORT:String(port),ARS_SAMPLE_KEY:key,JWT_SECRET:s.jwt,DATABASE_URL:'postgresql://ars_web:'+s.db+'@127.0.0.1:55471/ars_web_test',ENABLE_LOCAL_BACKUP_UI:'false',ARS_RELEASE_ID:'web-test-1111'},execArgv:['--require',path.join(__dirname,'local-network.cjs')],stdio:['ignore',log,log,'ipc'],windowsHide:true});
+ server=fork(path.join(__dirname,'server.cjs'),[],{cwd:work,env:{...env,NODE_ENV:'production',ARS_LISTEN_HOST:host,PORT:String(port),ARS_SAMPLE_KEY:key,JWT_SECRET:s.jwt,DATABASE_URL:'postgresql://ars_web:'+s.db+'@127.0.0.1:45471/ars_web_test',ENABLE_LOCAL_BACKUP_UI:'false',ARS_RELEASE_ID:'web-test-1111'},execArgv:['--require',path.join(__dirname,'local-network.cjs')],stdio:['ignore',log,log,'ipc'],windowsHide:true});
  closed=once(server,'exit');
  let timer;
  try{

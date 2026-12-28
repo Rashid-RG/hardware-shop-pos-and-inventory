@@ -7,7 +7,7 @@ def edit(file,*ops):
  p.write_text(s)
 edit('server.ts',("const app = express();",'''// Standalone Isolated TEST only. Never load the desktop or an operator-provided connection.
 if (process.env.ARS_LISTEN_HOST !== '127.0.0.1' || PORT !== 43111 || !IS_PRODUCTION ||
-    !/^postgresql:\\/\\/ars_web:[a-f0-9]{48}@127\\.0\\.0\\.1:55471\\/ars_web_test$/.test(process.env.DATABASE_URL || '') ||
+    !/^postgresql:\\/\\/ars_web:[a-f0-9]{48}@127\\.0\\.0\\.1:45471\\/ars_web_test$/.test(process.env.DATABASE_URL || '') ||
     !/^[a-f0-9]{64}$/.test(process.env.ARS_SAMPLE_KEY || '') || !process.send) throw Error('Use the local TEST launcher.');
 const app = express();
 app.use((req,res,next)=>{
