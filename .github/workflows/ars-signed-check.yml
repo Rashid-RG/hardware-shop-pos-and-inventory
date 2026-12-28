@@ -1,0 +1,26 @@
+name: ARS 3716 signed extraction TEST
+on:
+  push:
+    branches: [codex/ars-3716-signed-check-test]
+    paths:
+      - .github/signed-check/**
+      - .github/workflows/ars-signed-check.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52270053134
+          name: ars-distributor-windows-native-pilot
+          path: native
+      - name: Test the native CI installer with a temporary signature and no setup wizard
+        run: python -I -B .github/signed-check/run.py
