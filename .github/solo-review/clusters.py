@@ -4,8 +4,13 @@ import hashlib, os, secrets, shutil, socket, subprocess as sp, sys, tempfile
 
 here = Path(__file__).resolve().parent
 project = here.parents[1]
-if not __debug__ or len(sys.argv) != 1 or any(k in os.environ for k in ('DATABASE_URL','ARS_RUNTIME_ROOT','PGSERVICE','PGHOST','PGPASSWORD','PGDATA')):
-    raise SystemExit('Refusing external database configuration')
+if not __debug__ or len(sys.argv) != 1:
+    raise SystemExit('Assertions and a parameter-free launch required')
+for name in ('DATABASE_URL','ARS_RUNTIME_ROOT','PGSERVICE','PGHOST','PGPASSWORD','PGDATA'):
+    # PowerShell on newer hosted images can leave an empty process variable.
+    # No inherited PostgreSQL setting is forwarded to a child process.
+    if os.environ.get(name):
+        raise SystemExit('Refusing external setting '+name)
 if sys.platform == 'win32':
     if (os.getenv('GITHUB_ACTIONS'),os.getenv('RUNNER_ENVIRONMENT'),os.getenv('GITHUB_REF')) != (
             'true','github-hosted','refs/heads/codex/ars-solo-review-rehearsal-test'):
