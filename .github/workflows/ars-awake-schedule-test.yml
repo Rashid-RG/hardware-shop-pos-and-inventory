@@ -1,0 +1,45 @@
+name: ARS cloud schedule and writer TEST
+on:
+  push:
+    branches: [codex/ars-1111-schedule-regression-test]
+permissions:
+  contents: read
+jobs:
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: hardware_pos_ci
+        ports:
+          - 55438:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hardware_pos_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: dd574afeb8d9cf42e74ea6b429cf418b596615de
+          path: .awake-dell
+          sparse-checkout: server.ts
+          sparse-checkout-cone-mode: false
+      - name: Compare the two exact server revisions on an isolated schedule
+        env:
+          ARS_SCHEDULE_PG: '1'
+          ARS_SCHEDULE_BASELINE: '1'
+        run: |
+          set -eu
+          test "$(git hash-object server.ts)" = "1ee35fa5973a2588761e68470a214fc6a579c6fe"
+          test "$(git hash-object .awake-dell/server.ts)" = "8144a8af55c9d2876224ac26d495855847866850"
+          node --test tests/awake-cloud-schedule.integration.mjs
