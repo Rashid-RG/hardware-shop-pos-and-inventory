@@ -1,0 +1,37 @@
+name: ARS solo recovery rehearsal TEST
+on:
+  push:
+    branches: [codex/ars-solo-review-rehearsal-test]
+    paths:
+      - .github/solo-review/**
+      - .github/workflows/ars-solo-review-test.yml
+permissions:
+  contents: read
+jobs:
+  isolated-windows:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify disposable review and deny solo approval
+        run: node --test .github/solo-review/reviewer.test.mjs
+      - name: Install application dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Stop sample source, restore separately and check duplicate billing and payments
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'bin' } |
+            Where-Object { Test-Path (Join-Path $_ 'initdb.exe') } |
+            Select-Object -First 1
+          if (!$bin) { throw 'Hosted PostgreSQL tools required' }
+          $env:PATH = "$bin;$env:PATH"
+          python -I .github/solo-review/clusters.py
+          if ($LASTEXITCODE) { throw 'Synthetic isolation rehearsal failed' }
