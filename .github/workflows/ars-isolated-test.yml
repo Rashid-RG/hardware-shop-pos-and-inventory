@@ -1,0 +1,42 @@
+name: Isolated Dell 1.1.11 TEST
+on:
+  push:
+    branches: [codex/ars-dell-isolated-1111-test]
+    paths:
+      - .github/dell-isolated/**
+      - .github/workflows/ars-isolated-test.yml
+permissions:
+  contents: read
+jobs:
+  practice:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Prepare isolated practice variant
+        run: python -I -X utf8 .github/dell-isolated/adapt.py
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - name: Runtime dependencies
+        run: |
+          mkdir runtime
+          Copy-Item package*.json runtime/
+          npm ci --prefix runtime --omit=dev --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'Dependencies failed' }
+          npm pack --silent --ignore-scripts "@embedded-postgres/windows-x64@16.16.0-beta.19"
+      - name: Package isolated Windows runtime
+        run: python -I -X utf8 .github/dell-isolated/pack.py
+      - name: Install in temporary profile, test billing, restart and verify
+        run: python -I -X utf8 .github/dell-isolated/verify.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ARS-Dell-Isolated-1111-TEST
+          path: ARS-Dell-Isolated-1.1.11-TEST.zip
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
