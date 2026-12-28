@@ -1,5 +1,5 @@
 # Offline recovery center; isolated tests and review evidence only, no POS startup, live restore or marker clearance.
-param([switch]$FromBillingHold)
+param([switch]$FromBillingHold,[switch]$OfferNormalRetry)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -46,6 +46,18 @@ $refresh=New-Object Windows.Forms.Button
 $refresh.Text='Check again'
 $refresh.SetBounds(26,450,145,36)
 $form.Controls.Add($refresh)
+# The dialog may return a request to retry ordinary startup. It cannot grant it.
+$retryShop=New-Object Windows.Forms.Button
+$retryShop.Text='Recover my shop'
+$retryShop.SetBounds(179,450,205,36)
+$retryShop.Visible=$false
+$form.Controls.Add($retryShop)
+$retryShop.Add_Click({
+ if (-not $OfferNormalRetry -or $FromBillingHold -or $advancedRecovery.Checked -or -not $retryShop.Visible -or -not $refresh.Enabled) {return}
+ $retryShop.Enabled=$false
+ $form.Tag='retry-normal-start'
+ $form.Close()
+})
 $close=New-Object Windows.Forms.Button
 $close.Text='Close'
 $close.SetBounds(554,450,120,36)
@@ -986,6 +998,10 @@ Do not repeat an unconfirmed sale or payment. Do not reinstall or restore a back
  if ($code -ceq 'EVIDENCE' -and $Data.reviewEntry -ceq 'new' -and (Get-ArsSupportSummary $Data)) {
   $code='CHECKS'
   $help='Some records need a separate check. No form is needed now.'
+  if ($Data.reconciliation.reviewHints.recentInvoice -ceq 'packed-credit-compared' -and
+      $Data.heartbeatTimeoutObserved -is [bool] -and $Data.heartbeatTimeoutObserved) {
+   $help='The last task is uncertain. An independent reviewer must compare sales, payments, stock and the backup. This version cannot reopen billing for this incident.'
+  }
  }
  if ($code -ceq 'EVIDENCE' -and $Data.reviewEntry -ceq 'new' -and (Test-ArsSetupReviewProfile $Data) -and
      $Data.checks.incidentRetained -eq $true -and $Data.checks.evidenceIntegrityMatched -eq $false -and
@@ -1023,6 +1039,7 @@ Do not repeat an unconfirmed sale or payment. Do not reinstall or restore a back
 $script:cashierMessage=$status.Text
 $allTools.Add_CheckedChanged({Set-ArsSupportSummary;Update-ArsRecoveryPresentation})
 $advancedRecovery.Add_CheckedChanged({
+ $retryShop.Visible=$false
  $refresh.Visible=$true
  Set-ArsSupportSummary
  $allTools.Checked=$false
@@ -1049,6 +1066,7 @@ foreach ($button in $recoveryActions.Values) {
 }
 Set-ArsRecoveryRecommendation
 $refresh.Add_Click({
+ $retryShop.Visible=$false
  Set-ArsSupportSummary
  Set-ArsRecoveryRecommendation
  $refresh.Enabled=$false
@@ -1356,6 +1374,12 @@ $refresh.Add_Click({
     $sub.Text='Next step  |  Check billing in ARS'
     $notice.Text='Only ARS can confirm when billing is available.'
     $form.ActiveControl=$close
+    if ($OfferNormalRetry -and -not $FromBillingHold) {
+     $status.Text="No incident file was found. Select Recover my shop to run the normal ARS startup checks again. Billing stays paused until they pass.`r`n`r`nDo not repeat an unconfirmed sale or payment."
+     $sub.Text='Retry normal startup'
+     $retryShop.Visible=$true
+     $form.ActiveControl=$retryShop
+    }
    } else {
     if (-not $script:supportSummary) {
      Set-ArsSupportSummary (Get-ArsCashierHandoff $script:cashierMessage)
@@ -1380,5 +1404,6 @@ $form.Add_Shown({
 })
 try {
  [void]$form.ShowDialog()
+ if ($OfferNormalRetry -and -not $FromBillingHold -and $form.Tag -ceq 'retry-normal-start') {return 'retry-normal-start'}
  if ($FromBillingHold -and $form.Tag -ceq 'maintenance-menu') {return 'maintenance-menu'}
 } finally { $form.Dispose() }

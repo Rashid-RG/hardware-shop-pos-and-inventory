@@ -10,7 +10,7 @@ import { arsDisplayName } from './utils/arsPrintLogo';
 import {installDesktopCloseBridge,desktopCloseBridge} from './utils/desktopCloseBridge.mjs';
 import {UnsavedEditorDialog,type UnsavedEditorDecision} from './components/UnsavedEditorDialog';
 import {notify} from './utils/notifications';
-import {desktopConnectionStatus,createDesktopReadinessMonitor} from '../scripts/desktop-connection-presentation.mjs';
+import {desktopConnectionStatus,createDesktopReadinessMonitor,completeShopSnapshot} from '../scripts/desktop-connection-presentation.mjs';
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import NotificationCenter from './components/NotificationCenter';
@@ -104,14 +104,33 @@ export default function App() {
   const [desktopConnection,setDesktopConnection]=useState('unknown');
   const pauseGeneration=React.useRef(0);
   const [resumeGeneration,setResumeGeneration]=useState(0);
-  const billingPaused=['checking','recovery-required','recovery-checking','protected','unavailable'].includes(desktopConnection);
-  // Local diagnostic only: preserve the open invoice/workspace and never
+  const recoverShop=React.useRef<null|(()=>void)>(null);
+  const reloadShop=React.useRef<null|((signal:AbortSignal)=>Promise<undefined|(()=>boolean)>)>(null);
+  const billingPaused=['restoring','refresh-failed','checking','recovery-required','recovery-checking','protected','unavailable'].includes(desktopConnection);
+  // Most open editors are rendered as portals alongside #root. Pause them
+  // too, without remounting the draft or changing preexisting inert elements.
+  React.useLayoutEffect(()=>{
+    if(!billingPaused)return;
+    const paused=new Set<HTMLElement>();
+    const freeze=(node:Node)=>{
+      if(node instanceof HTMLElement&&node.matches('body > div.fixed:not(#root)')&&!node.inert){
+        node.inert=true;
+        paused.add(node);
+      }
+    };
+    document.body.childNodes.forEach(freeze);
+    const observer=new MutationObserver(entries=>entries.forEach(e=>e.addedNodes.forEach(freeze)));
+    observer.observe(document.body,{childList:true});
+    return ()=>{observer.disconnect();paused.forEach(node=>{node.inert=false;});};
+  },[billingPaused]);
+  // Local reconnect only: preserve the open invoice/workspace and never
   // retry a mutation, sign the user out, or reset database protection.
   useEffect(()=>{
     setDesktopConnection('unknown');
     if(!sessionToken||!['localhost','127.0.0.1'].includes(window.location.hostname))return;
     const monitor=createDesktopReadinessMonitor({
       read:(signal:AbortSignal)=>fetch('/api/ready',{cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(8000)])}),
+      reloadShop:(signal:AbortSignal)=>reloadShop.current?.(signal),
       onPause:()=>{pauseGeneration.current++;liveHydration.current.sequence++;setDesktopWritesPaused(window,true);},
       show:(status:string)=>{
         setDesktopWritesPaused(window,status!=='ready');
@@ -119,6 +138,7 @@ export default function App() {
         setDesktopConnection(status);
       }
     });
+    recoverShop.current=monitor.recover;
     const check=(force=false)=>{if(document.visibilityState!=='hidden')void monitor.tick(force);};
     const wake=()=>check(true);
     const suspend=()=>monitor.suspend();
@@ -131,12 +151,12 @@ export default function App() {
     const timer=window.setInterval(()=>check(),2000);
     window.addEventListener('focus',wake);
     document.addEventListener('visibilitychange',wake);
-    return ()=>{monitor.dispose();window.removeEventListener('ars-write-interrupted',interrupted);setDesktopWritesPaused(window,false);window.removeEventListener('ars-system-suspend',suspend);window.removeEventListener('ars-system-resume',resume);window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
+    return ()=>{recoverShop.current=null;monitor.dispose();window.removeEventListener('ars-write-interrupted',interrupted);setDesktopWritesPaused(window,false);window.removeEventListener('ars-system-suspend',suspend);window.removeEventListener('ars-system-resume',resume);window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
   },[sessionToken]);
   // Keep a manual close from racing an idle writer recheck. An operating
   // system shutdown still uses the existing native shutdown and evidence path.
   useEffect(()=>{
-    if(desktopConnection!=='checking')return;
+    if(desktopConnection!=='checking'&&desktopConnection!=='restoring')return;
     try{return desktopCloseBridge().registerBlocker(()=>true);}catch{/* Native close still verifies unfinished work. */}
   },[desktopConnection]);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -496,10 +516,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    // One fresh read after a confirmed reconnection. Keep the mounted
-    // editor and reject any older response from before suspension.
+    // Reconnects have their own staged read before resuming writes.
     if (hydrationScope) void handleRefreshDb();
-  }, [hydrationScope,resumeGeneration]);
+  }, [hydrationScope]);
 
   useEffect(() => {
     if (!authUser || !sessionToken) return;
@@ -518,7 +537,7 @@ export default function App() {
     const refresh=(event:KeyboardEvent)=>{
       if(!isWorkspaceRefresh(event))return;
       event.preventDefault();
-      if(!event.repeat&&!currentRefresh?.pending)void handleRefreshDb();
+      if(!billingPaused&&!event.repeat&&!currentRefresh?.pending)void handleRefreshDb();
     };
     window.addEventListener('keydown',refresh,true);
     return ()=>window.removeEventListener('keydown',refresh,true);
@@ -577,6 +596,7 @@ export default function App() {
       headers,
     });
 
+    init?.signal?.throwIfAborted();
     if (response.status === 401) {
       // A late response from a revoked or replaced session must not sign
       // the newly authenticated user out.
@@ -678,13 +698,21 @@ export default function App() {
     }
   };
 
+  React.useLayoutEffect(() => {
+    reloadShop.current = signal => prepareShopSnapshot(AbortSignal.any([signal,AbortSignal.timeout(30000)]));
+    return () => { reloadShop.current = null; };
+  });
   const handleRefreshDb = async () => {
+    const apply = await prepareShopSnapshot();
+    apply?.();
+  };
+  const prepareShopSnapshot = async (signal?: AbortSignal) => {
     if (!hydrationScope || liveHydration.current.scope !== hydrationScope) return;
     const sequence = ++liveHydration.current.sequence;
-    const isCurrent = () => liveHydration.current.scope === hydrationScope && liveHydration.current.sequence === sequence;
-    setRefreshStatus({scope:hydrationScope,pending:true,error:''});
+    const isCurrent = () => !signal?.aborted && liveHydration.current.scope === hydrationScope && liveHydration.current.sequence === sequence;
+    if (!signal) setRefreshStatus({scope:hydrationScope,pending:true,error:''});
     try {
-      const res = await apiRequest('/api/db');
+      const res = await apiRequest('/api/db', {signal,cache:'no-store'});
       if (!isCurrent()) return;
       if (res.status === 403) setHydratedScope('');
       if (!res.ok) throw new Error('Database hydration failed');
@@ -700,6 +728,7 @@ export default function App() {
         setHydratedScope('');
         throw new Error('Database returned an unverified shop scope');
       }
+      if (signal && selectedShopId && !completeShopSnapshot(data,selectedShopId)) return;
       if (effectiveShopId !== selectedShopId) {
         // A server-selected fallback is a scope transition, not an ordinary
         // refresh. Do not apply its records under the previous scope.
@@ -711,25 +740,31 @@ export default function App() {
         return;
       }
 
-      setProducts(data.products || []);
-      setSuppliers(data.suppliers || []);
-      setCustomers(data.customers || []);
-      setEmployees(data.employees || []);
-      setTransactions(data.transactions || []);
-      setPurchaseOrders(data.purchaseOrders || []);
-      setStockLogs(data.stockLogs || []);
-      setActivityLogs(data.activityLogs || []);
-      setTaxConfig({ ...settings, storeName: typeof settings.storeName === 'string' ? arsDisplayName(settings.storeName) : settings.storeName, shopProfiles: profiles.map((shop: { id: string; name: string }) => ({ ...shop, name: typeof shop.name === 'string' ? arsDisplayName(shop.name) : shop.name })), activeShopId: effectiveShopId });
-      setManualExpenses(data.manualExpenses || []);
-      setSupplierPayments(data.supplierPayments || []);
-      setQuotations(data.quotations || []);
-      setCashShifts(data.cashShifts || []);
-      setCustomerCreditPayments(data.customerCreditPayments || []);
+      if (signal && !selectedShopId) return;
+      return () => {
+        if (!isCurrent()) return false;
+        setProducts(data.products || []);
+        setSuppliers(data.suppliers || []);
+        setCustomers(data.customers || []);
+        setEmployees(data.employees || []);
+        setTransactions(data.transactions || []);
+        setPurchaseOrders(data.purchaseOrders || []);
+        setStockLogs(data.stockLogs || []);
+        setActivityLogs(data.activityLogs || []);
+        setTaxConfig({ ...settings, storeName: typeof settings.storeName === 'string' ? arsDisplayName(settings.storeName) : settings.storeName, shopProfiles: profiles.map((shop: { id: string; name: string }) => ({ ...shop, name: typeof shop.name === 'string' ? arsDisplayName(shop.name) : shop.name })), activeShopId: effectiveShopId });
+        setManualExpenses(data.manualExpenses || []);
+        setSupplierPayments(data.supplierPayments || []);
+        setQuotations(data.quotations || []);
+        setCashShifts(data.cashShifts || []);
+        setCustomerCreditPayments(data.customerCreditPayments || []);
 
-      setHydratedScope(hydrationScope);
-      setRefreshStatus({scope:hydrationScope,pending:false,error:''});
+        setHydratedScope(hydrationScope);
+        setRefreshStatus({scope:hydrationScope,pending:false,error:''});
+        return true;
+      };
     } catch (err) {
       if (!isCurrent()) return;
+      if (signal) return;
       console.error('Failed to sync state from backend database API:', err);
       setRefreshStatus({scope:hydrationScope,pending:false,error:'Unable to refresh records. Check the connection and retry. Do not repeat an unconfirmed transaction.'});
     }
@@ -1686,6 +1721,12 @@ export default function App() {
         />
       </div>
 
+          {desktopConnection!=='unknown'&&desktopConnection!=='ready'&&<div role="status" className="fixed inset-x-3 top-3 z-[10000] mx-auto flex max-w-3xl flex-wrap items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-slate-900 shadow-xl">
+            <div className="min-w-0 flex-1 basis-64"><strong className="block mb-1">{desktopConnection==='restoring'?'Recovering your shop':desktopConnection==='refresh-failed'?'Billing paused':desktopConnection==='recovery-checking'?'Automatic recovery checks in progress':desktopConnection==='recovery-required'?'Billing paused for review':desktopConnection==='checking'?'Reconnecting to your business data':desktopConnection==='protected'?'Maintenance in progress':'Connection temporarily unavailable'}</strong>
+            <span className="ml-2">{desktopConnection==='restoring'?'Loading invoices, stock and balances and verifying the connection.':desktopConnection==='refresh-failed'?'We couldn’t verify the latest shop records. ARS will try again automatically.':desktopConnection==='recovery-checking'?'Keep ARS open. Billing will resume if the checks pass. No form is needed.':desktopConnection==='recovery-required'?'Open Maintenance Center for recovery details. No form is needed.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'Keep ARS open. We’re checking automatically.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span></div>
+            {(desktopConnection==='unavailable'||desktopConnection==='refresh-failed')&&
+              <button type="button" onClick={()=>recoverShop.current?.()} className="rounded-lg bg-slate-900 px-4 py-2 font-bold text-white hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">Recover my shop</button>}
+          </div>}
       {/* Primary Inner Main Area Scroll view wrapper */}
       <main inert={isSidebarOpen} ref={workspaceScroll} aria-labelledby="ars-workspace-title" className="flex-1 min-w-0 overflow-y-auto bg-[#f3f6fb]">
         <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur px-3 py-1.5 sm:px-4 lg:px-5">
@@ -1711,7 +1752,7 @@ export default function App() {
               {['localhost','127.0.0.1'].includes(window.location.hostname)&&(
                 <span role="status" className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700" title="Local database readiness; does not authorize a transaction">
                   <span aria-hidden="true" className={'h-2 w-2 rounded-full '+(desktopConnection==='ready'?'bg-emerald-500':desktopConnection==='recovery-required'?'bg-red-500':desktopConnection==='unknown'?'bg-slate-400':'bg-amber-500')}/>
-                  <span>{desktopConnection==='ready'?'System ready':desktopConnection==='recovery-checking'?'Checking recovery':desktopConnection==='recovery-required'?'Recovery needed':desktopConnection==='protected'?'Maintenance':desktopConnection==='checking'?'Reconnecting':desktopConnection==='unknown'?'Checking system':'Service unavailable'}</span>
+                  <span>{desktopConnection==='ready'?'System ready':desktopConnection==='restoring'?'Loading shop':desktopConnection==='refresh-failed'?'Billing paused':desktopConnection==='recovery-checking'?'Checking recovery':desktopConnection==='recovery-required'?'Recovery needed':desktopConnection==='protected'?'Maintenance':desktopConnection==='checking'?'Reconnecting':desktopConnection==='unknown'?'Checking system':'Service unavailable'}</span>
                 </span>
               )}
               {desktopUpdate&&currentRole==='Super Admin'&&<button type="button" onClick={()=>navigateToTab('software-update')} className="rounded-lg bg-blue-50 border border-blue-200 px-2 py-1.5 text-xs font-bold text-blue-900">Update {desktopUpdate} available</button>}
@@ -1723,17 +1764,13 @@ export default function App() {
               )}
             </div>
           </div>
-          {desktopConnection!=='unknown'&&desktopConnection!=='ready'&&<div role="status" className="mx-auto mt-2 max-w-[1800px] rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-slate-800">
-            <strong>{desktopConnection==='recovery-checking'?'Automatic recovery checks in progress':desktopConnection==='recovery-required'?'Billing paused for review':desktopConnection==='checking'?'Reconnecting to your business data':desktopConnection==='protected'?'Maintenance in progress':'Connection temporarily unavailable'}</strong>
-            <span className="ml-2">{desktopConnection==='recovery-checking'?'Keep ARS open. Billing will resume if the checks pass. No form is needed.':desktopConnection==='recovery-required'?'Open Maintenance Center for recovery details. No form is needed.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'Keep ARS open. We’re checking automatically.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
-          </div>}
         </header>
         <div className="p-2 sm:px-3">
         {!workspaceReady ? (
           <div className="flex flex-col items-center justify-center min-h-[18rem] space-y-4">
             {currentRefresh?.error ? <>
               <p role="alert" className="max-w-md text-center text-sm text-slate-700">{currentRefresh.error}</p>
-              <button type="button" onClick={()=>void handleRefreshDb()} className="rounded-lg bg-amber-400 px-4 py-2 text-sm font-bold text-slate-900">Retry loading records</button>
+              <button type="button" disabled={billingPaused} onClick={()=>void handleRefreshDb()} className="rounded-lg bg-amber-400 px-4 py-2 text-sm font-bold text-slate-900">Retry loading records</button>
             </> : <>
               <div className="h-9 w-9 border-4 border-amber-400 border-t-transparent rounded-full animate-spin"></div>
               <p role="status" className="text-xs text-slate-500">Loading verified shop records...</p>
@@ -1742,7 +1779,7 @@ export default function App() {
         ) : (
           <div className="max-w-[1800px] mx-auto">
             {currentRefresh?.pending && <p role="status" className="mb-2 text-xs text-slate-500">Refreshing records — your workspace stays open.</p>}
-            {currentRefresh?.error && <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-slate-800"><span>{currentRefresh.error}</span><button type="button" onClick={()=>void handleRefreshDb()} className="font-semibold underline">Retry refresh</button></div>}
+            {currentRefresh?.error && <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-slate-800"><span>{currentRefresh.error}</span><button type="button" disabled={billingPaused} onClick={()=>void handleRefreshDb()} className="font-semibold underline">Retry refresh</button></div>}
             <div className="contents" inert={billingPaused} aria-busy={billingPaused}>
             <WorkRecovery key={JSON.stringify([authUser.email,currentRole,recoveryShop])} shop={recoveryShop} token={sessionToken} billingPaused={billingPaused}
               navigation={{tab:activeTab,allowed,enabled:sessionToken!==recoverySession&&!registrationGuide,

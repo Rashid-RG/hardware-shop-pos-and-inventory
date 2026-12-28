@@ -13,11 +13,27 @@ export function desktopConnectionStatus(httpOk,body,previous='unknown'){
  return 'unavailable';
 }
 
-// Poll only the local readiness endpoint. A response buffered during sleep
+// A reconnect must fetch the same shop, including legitimately empty collections.
+// Never replace missing sections with empty arrays after an interrupted read.
+export function completeShopSnapshot(data,shopId){
+ const keys=['products','suppliers','customers','employees','transactions','purchaseOrders',
+  'stockLogs','activityLogs','manualExpenses','supplierPayments','quotations','cashShifts',
+  'customerCreditPayments','invoicePrintLogs'];
+ return typeof shopId==='string'&&!!shopId&&data?._meta?.sourceOfTruth==='normalized'&&
+  data._meta.activeShopId===shopId&&keys.every(key=>Array.isArray(data[key])&&
+   data[key].every(row=>row?.shopId===shopId));
+}
+
+// Poll the local readiness endpoint. A response buffered during sleep
 // cannot change the screen back to Ready. The server controls admission.
-export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()=>{}}){
+export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()=>{},reloadShop=null}){
  let previous='unknown',pending=null,pendingSince=0,disposed=false,lastTick=now(),nextPoll=lastTick;
- let suspendedAt=null,confirmWake=false;
+ let suspendedAt=null,confirmWake=false,reloading=false;
+ function recover(){
+  // Join any active check. A manual click never repeats a business request.
+  if(disposed||pending||suspendedAt!==null||previous!=='unavailable')return;
+  return resume();
+ }
  function invalidate(){
   pending?.abort();
   pending=null;
@@ -56,7 +72,7 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
   lastTick=time;
   // A suspended fetch or response body may never settle, even while
   // timers keep running. Supersede it and ignore any late completion.
-  const expired=!!pending&&gap(pendingSince,time);
+  const expired=!!pending&&(time<pendingSince||time-pendingSince>(reloading?30000:8000));
   if(resumed||expired){
    pending?.abort();
    pending=null;
@@ -66,6 +82,7 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
   }
   if(pending||(!resumed&&!expired&&!force&&time<nextPoll))return;
   const request=new AbortController();
+  reloading=false;
   pending=request;
   pendingSince=time;
   let ok=false,body=null;
@@ -104,8 +121,46 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
    confirmWake=false;
    return poll(true,false);
   }
+  if(reloadShop&&previous!=='ready'&&previous!=='unknown'&&desktopConnectionStatus(ok,body,previous)==='ready'){
+   pending=request;
+   pendingSince=finished;
+   reloading=true;
+   show('restoring');
+   let success=false;
+   try{
+    if(!Number.isSafeInteger(body.processId)||body.processId<1||typeof body.buildVersion!=='string'||!body.buildVersion)throw Error();
+    const apply=await reloadShop(request.signal);
+    if(disposed||pending!==request)return;
+    const before=now();
+    if(typeof apply!=='function'||gap(lastTick,before)||before<finished||before-finished>30000)throw Error();
+    reloading=false;
+    pendingSince=before;
+    const proof=await read(request.signal);
+    const current=await proof.json();
+    if(disposed||pending!==request)return;
+    const after=now();
+    if(desktopConnectionStatus(proof.ok,current)!=='ready'){
+     pending=null;
+     publish(false,current);
+     nextPoll=after+2000;
+     return;
+    }
+    // Do not apply a buffered snapshot to a replacement server, session or shop.
+    if(!gap(lastTick,after)&&!gap(before,after)&&current.processId===body.processId&&
+       current.buildVersion===body.buildVersion)success=apply()===true;
+   }catch{/* Leave the existing editor in place. */}
+   if(disposed||pending!==request)return;
+   pending=null;
+   reloading=false;
+   if(!success){
+    publish(false,null);
+    if(previous==='unavailable')show('refresh-failed');
+    nextPoll=now()+5000;
+    return;
+   }
+  }
   publish(ok,body);
-  nextPoll=finished+(['checking','unavailable','recovery-checking'].includes(previous)?2000:previous==='ready'?15000:5000);
+  nextPoll=now()+(['checking','unavailable','recovery-checking'].includes(previous)?2000:previous==='ready'?15000:5000);
  }
- return {suspend,resume,tick:(force=false)=>poll(force,true),dispose(){disposed=true;pending?.abort();pending=null;}};
+ return {suspend,resume,recover,tick:(force=false)=>poll(force,true),dispose(){disposed=true;pending?.abort();pending=null;}};
 }

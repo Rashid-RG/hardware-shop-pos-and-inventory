@@ -123,6 +123,8 @@ jobs:
       - name: Check TEST invoice queuing and checkout rollback on Windows
         if: (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test'))
         run: node --test tests/checkout-test-invoice-fence.test.mjs
+      - name: Check one-click recovery and normal startup guards
+        run: node --test tests/one-click-reconnect.test.mjs tests/ars-scoped-refresh.test.mjs tests/desktop-connection-presentation.test.mjs
       - name: Parse all Windows PowerShell scripts before dependency installation
         shell: powershell
         run: |
@@ -466,7 +468,9 @@ jobs:
         run: npm run build
       - name: Verify pending checkout and automatic draft restoration after wake and restart in isolated Chrome
         if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test'))))
-        run: node tests/ui/check-checkout-wake.cjs
+        run: |
+          node tests/ui/check-checkout-wake.cjs
+          node tests/ui/check-shop-reconnect.cjs
       - name: Check ERP layouts, email, customer registration, offline practice and cleanup
         id: screen_review
         if: (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test'))

@@ -1,4 +1,4 @@
-param([switch]$DesktopLaunch,[string]$RecoveryAuthorizationDigest,[string]$InterruptedReadinessPreparationDigest,[string]$CoordinatorRestartId)
+param([switch]$DesktopLaunch,[string]$RecoveryAuthorizationDigest,[string]$InterruptedReadinessPreparationDigest,[string]$CoordinatorRestartId,[switch]$NormalRetry)
 $coordinated=$PSBoundParameters.ContainsKey('CoordinatorRestartId')
 if ($coordinated -and (-not $DesktopLaunch -or $RecoveryAuthorizationDigest -or $InterruptedReadinessPreparationDigest -or $CoordinatorRestartId -cnotmatch '^[a-f0-9]{32}$')) {throw 'Exact coordinated restart required.'}
 $ErrorActionPreference = 'Stop'
@@ -66,6 +66,17 @@ $recoveryEntries=@()
 if (Test-Path -LiteralPath $permanentRuntime) {
  $recoveryEntries=@(Get-ChildItem -LiteralPath $permanentRuntime -Force | Where-Object {$_.Name -in $recoveryNames})
 }
+function Show-ArsStartupHold {
+ if ($NormalRetry -or $RecoveryAuthorizationDigest -or $InterruptedReadinessPreparationDigest -or $coordinated) {
+  & (Join-Path $scriptDir 'show-windows-recovery-center.ps1')
+  return
+ }
+ $choice=@(& (Join-Path $scriptDir 'show-windows-recovery-center.ps1') -OfferNormalRetry)
+ if ($choice.Count -eq 1 -and $choice[0] -is [string] -and $choice[0] -ceq 'retry-normal-start') {
+  # Reacquire the mutex and re-read all holds. Never inherit a recovery grant.
+  & (Join-Path $scriptDir 'start-local.ps1') -DesktopLaunch -NormalRetry
+ }
+}
 if ($InterruptedReadinessPreparationDigest -and (-not $RecoveryAuthorizationDigest -or $InterruptedReadinessPreparationDigest -cnotmatch '^[a-f0-9]{64}$')) {throw 'Bound readiness-only launch required.'}
 if ($RecoveryAuthorizationDigest) {
  if (-not $DesktopLaunch -or $RecoveryAuthorizationDigest -cnotmatch '^[a-f0-9]{64}$' -or $recoveryEntries.Count -ne 1 -or $recoveryEntries[0].Name -cne '.ars-writer-cold-start.json') {throw 'Bound recovery launch required.'}
@@ -75,7 +86,7 @@ if ($RecoveryAuthorizationDigest) {
 } elseif ($DesktopLaunch -and $recoveryEntries.Count -gt 0) {
  if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
  if ($coordinated) {throw 'Retained incident requires dedicated recovery review.'}
- & (Join-Path $scriptDir 'show-windows-recovery-center.ps1')
+ Show-ArsStartupHold
  return
 }
 if ($DesktopLaunch) {
@@ -121,7 +132,7 @@ if ($DesktopLaunch -and ((Test-Path -LiteralPath $writerIncident) -or (Test-Path
   # The modal recovery center owns no launcher mutex; its workers acquire it independently.
   if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
   if ($coordinated) {throw 'Retained incident requires dedicated recovery review.'}
-  & (Join-Path $scriptDir 'show-windows-recovery-center.ps1')
+  Show-ArsStartupHold
   return
 }
 $externalRuntime=$null -ne [Environment]::GetEnvironmentVariable('ARS_RUNTIME_ROOT','Process')

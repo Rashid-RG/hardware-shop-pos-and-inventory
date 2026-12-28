@@ -7,6 +7,7 @@ const start=app.indexOf('  const handleRefreshDb = async () => {');
 const end=app.indexOf('  // Product CRUD',start);
 assert.ok(start>=0&&end>start);
 const handler=app.slice(start,end)
+  .replace('(signal?: AbortSignal)','(signal)')
   .replace('(shop: {id:string})','(shop)')
   .replace('(shop: { id: string; name: string })','(shop)');
 const setterNames=['Products','Suppliers','Customers','Employees','Transactions','PurchaseOrders','StockLogs','ActivityLogs','TaxConfig','ManualExpenses','SupplierPayments','Quotations','CashShifts','CustomerCreditPayments','HydratedScope','RefreshStatus','SelectedShopId'];
