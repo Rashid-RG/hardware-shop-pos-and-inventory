@@ -186,6 +186,47 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
     return {state:check.expiresAt<=Math.floor(Date.now()/1000)+604800?'due':'current',expiresAt:check.expiresAt};
    });
   },
+  // Separate DPAPI credential and relay authorization for new owner events.
+  // Never use the invoice credential or the signup proof for submission.
+  async ownerNotices(binding,pair=false){
+   const root=await read('mailnext',binding.credentialId);
+   if(!selfService(root)||root.installationId!==binding.installationId||binding.ownerRevision!==root.installationId||
+      binding.ownerId!==root.ownerId||binding.email!==root.email||!renewalAllowed())throw Error('Owner differs.');
+   const proof=await ownerProof(root);
+   if(!proof||!renewalAllowed())throw Error('Owner proof unavailable.');
+   const id=root.installationId;
+   let record;
+   try{record=await read('mailnotice',id);}
+   catch{
+    if(!pair||!renewalAllowed())throw Error('Pairing required.');
+    await store.write('mailnotice-'+id,{schema:1,kind:'mailnotice',id,origin,installationId:id,
+     ownerId:root.ownerId,email:root.email,token:randomBytes(32).toString('base64url')});
+    record=await read('mailnotice',id);
+   }
+   if(!bound(root,record)||record.token===proof.token||record.token===root.token||!renewalAllowed())throw Error('Credential mismatch.');
+   const send=async(operation,data)=>{
+    if(!renewalAllowed())throw Error('Owner activity paused.');
+    const r=await post('/v1/owner-notices/'+operation,record,data);
+    if(r.status!==200)throw Error('Owner notice unavailable.');
+    return r.data?.state;
+   };
+   if(pair){
+    const r=await post('/v1/owner-notices/pair',proof,{noticeToken:record.token});
+    if(r.status!==200||r.data?.state!=='paired')throw Error('Owner notice approval required.');
+   }
+   if(await send('status',{})!=='authorized')throw Error('Owner notice unavailable.');
+   return Object.freeze({
+    async inspectCredential(credentialId,expectedEmail){
+     if(root.id!==credentialId||root.email!==expectedEmail||await send('status',{})!=='authorized')throw Error('Owner authorization changed.');
+     return {state:'authorized',ownerId:root.ownerId,installationId:id};
+    },
+    async submitNotification({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,kind,snapshot}){
+     if(!kinds.has(kind)||kind==='registration-welcome'||credentialId!==root.id||expectedEmail!==root.email||
+        expectedOwnerId!==root.ownerId||expectedInstallationId!==id)return {state:'not-submitted'};
+     return {state:await send(kind,snapshot)};
+    }
+   });
+  },
   async inspectCredential(credentialId,expectedEmail){
    const record=await read('mailnext',credentialId);
    if(record.email!==expectedEmail||!(selfService(record)?await ownerProof(record):await resolve(record,renewalEnabled)))return {state:'unavailable'};

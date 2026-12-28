@@ -69,7 +69,7 @@ export async function registeredFixture(t){
  return {...f,desktop,first,enroll,loseOriginal,otp,seed,expectedEmail,deviceId};
 }
 
-export async function registeredDrill(payload,keys){
+export async function registeredDrill(payload,keys,afterRestore){
  const {encryptedReplacement}=await import('./encrypted-replacement-fixture.mjs');
  let close;
  try{
@@ -82,6 +82,6 @@ export async function registeredDrill(payload,keys){
    assert.equal(await result.check(),true);
    assert.equal(f.db.prepare('SELECT count(*) n FROM authorized_devices WHERE revoked_at IS NULL').get().n,0);
    return result.keys;
-  });
+  },afterRestore);
  }finally{close?.();}
 }

@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import InvoiceSetupPanel from './InvoiceSetupPanel';
-type Status={invoiceSetupId?:string;invoiceReview?:string;ownerProof?:{state:string;expiresAt?:number;checkedAt?:number};managedSignup?:boolean;managedPrepareAvailable?:boolean;managedSetupId?:string;email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;precisionRepairRequired?:boolean;precisionRepairBlocked?:boolean;managedStaging?:boolean;managedActivated?:boolean;managedEnrollmentAvailable?:boolean;ownerTestAvailable?:boolean;managedActivationAvailable?:boolean;managedDeliverySelected?:boolean;counts?:Record<string,number>};
+type Status={ownerNotices?:{enabled:boolean;held:number};invoiceSetupId?:string;invoiceReview?:string;ownerProof?:{state:string;expiresAt?:number;checkedAt?:number};managedSignup?:boolean;managedPrepareAvailable?:boolean;managedSetupId?:string;email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;precisionRepairRequired?:boolean;precisionRepairBlocked?:boolean;managedStaging?:boolean;managedActivated?:boolean;managedEnrollmentAvailable?:boolean;ownerTestAvailable?:boolean;managedActivationAvailable?:boolean;managedDeliverySelected?:boolean;counts?:Record<string,number>};
 export type RegistrationVerificationResult={status?:Status;challengeId?:string;message?:string};
 // A single promise is created by the successful first login, not by a React
 // effect. No password is retained in component state or browser storage.
@@ -26,6 +26,8 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
  const running=useRef(false),active=useRef<AbortController|null>(null);
  const codeInput=useRef<HTMLInputElement>(null),invitationInput=useRef<HTMLInputElement>(null);
  const [resume,setResume]=useState(false);
+ const [noticePassword,setNoticePassword]=useState(''),[noticeConsent,setNoticeConsent]=useState(false);
+ useEffect(()=>{setNoticePassword('');setNoticeConsent(false);},[authToken,status?.managedSetupId,status?.ownerNotices?.enabled]);
  const [useEnrollment,setUseEnrollment]=useState(false);
  const returningOwner=!!status?.ownerTestAvailable&&!useEnrollment&&!challenge&&!staged;
  const showInvitation=!!status?.managedEnrollmentAvailable&&!resume&&!challenge&&!returningOwner;
@@ -61,10 +63,20 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
   setMessage(reply.state==='approved'?'Computer approved. Each customer must agree and confirm their email code.':
    reply.state==='pending'?'Invoice request recorded. Independent approval is pending.':'Approval is unconfirmed. Check with the TEST operator before sending.');
  }
- async function operate(action:'invoice-review'|'prepare'|'status'|'request'|'verify'|'inspect'|'activate'|'enroll'){
+ async function operate(action:'owner-notices'|'invoice-review'|'prepare'|'status'|'request'|'verify'|'inspect'|'activate'|'enroll'){
   if(running.current||busy)return;
   running.current=true;setBusy(true);setMessage('');
   try{
+   if(action==='owner-notices'){
+    if(!status?.ownerNotices||!noticePassword||!noticeConsent)return;
+    const enable=!status.ownerNotices.enabled;
+    const result=await request('/owner-notices',{currentPassword:noticePassword,enable,consent:true,
+     confirmation:enable?'ENABLE FUTURE OWNER NOTICES':'PAUSE OWNER NOTICES'},true);
+    if(result.enabled!==enable)throw Error('Owner choice unconfirmed.');
+    setStatus(await request(''));
+    setMessage(enable?'New owner notifications enabled. Earlier messages remain held.':'Owner notifications paused. No queued messages were deleted.');
+    return;
+   }
    if(action==='invoice-review'){
     if(!status?.ownerProof||!activationConsent||!password)return;
     setActivationConsent(false);
@@ -149,7 +161,7 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
     setMessage(result.reactivated?(result.deliveryProtected?'Notifications resumed for new events. Older pending messages are held for review.':'Delivery remains paused; refresh and review protection.'):result.welcomeAccepted?'Email verified. Welcome email accepted by the provider.':'Email verified. Welcome email delivery was not confirmed.');
    }
   }catch(error){if(!(error instanceof Error&&error.name==='AbortError'))setMessage(error instanceof Error?error.message:'Email operation unavailable.');}
-  finally{setPassword('');setBusy(false);running.current=false;active.current=null;}
+  finally{setPassword('');setBusy(false);running.current=false;active.current=null;if(action==='owner-notices'){setNoticePassword('');setNoticeConsent(false);}}
  }
  return <section className="border-t border-slate-700 pt-3 text-xs text-slate-200">
   <button aria-expanded={open} type="button" className="text-sm font-semibold text-amber-300" disabled={busy} onClick={()=>{if(open){setOpen(false);setPassword('');setCode('');setChallenge('');setStatus(null);setConsent(false);setStaged(false);setIncludeInvoices(false);setActivationConsent(false);setUseEnrollment(false);setResume(false);setMessage('');}else{setOpen(true);void operate('status');}}}>{open?'Connection and verification':'Show connection and verification'}</button>
@@ -184,7 +196,18 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
        <button type="button" disabled={!activationConsent||!password||busy} onClick={()=>void operate('invoice-review')} className="rounded bg-amber-400 p-2 font-bold text-slate-950 disabled:opacity-50">Request or check approval</button>
       </details>}
 
-    </div>}<p role="status">{status.managedDeliverySelected?'Staging delivery selected; current service authorization and actual delivery are not confirmed.':'Owner notifications remain disabled.'}</p><p>No SMTP fallback. Existing notifications stay in the protected queue.</p><div className="grid grid-cols-2 gap-2">{[['queued','Pending'],['accepted','Accepted by provider'],['uncertain','Needs review'],['blocked','Blocked']].map(([key,label])=><div key={key} className="rounded bg-slate-900 p-2">{label}<strong className="block text-lg">{status.counts?.[key]||0}</strong></div>)}</div></div>:status.managedStaging||status.managedSignup?<form onSubmit={event=>{event.preventDefault();if(returningOwner){if(!busy&&password)void operate('inspect');return;}if(!busy&&(password||(status.managedSignup&&challenge))&&!staged&&(challenge?code.length===6:consent))void operate(challenge?'verify':showInvitation?'enroll':'request');}} className="space-y-3 rounded-xl border border-slate-600 bg-slate-900/60 p-4">
+    </div>}
+    {status.ownerNotices&&<section className="space-y-2 rounded border border-slate-500 p-3">
+     <h5 className="font-semibold">Automatic owner notifications · TEST</h5>
+     <p>Held for review · {status.ownerNotices.held}. Older messages stay on this computer and will not be sent automatically.</p>
+     <details><summary className="cursor-pointer">{status.ownerNotices.enabled?'Pause new notifications':'Enable future notifications'}</summary>
+      <p className="my-2">The TEST service must approve this owner and computer separately. This setting concerns invoices, payments, purchases, returns and summaries sent to the verified business owner. Customer delivery is unchanged.</p>
+      <label className="block"><input type="checkbox" checked={noticeConsent} disabled={busy} onChange={e=>setNoticeConsent(e.target.checked)}/> {status.ownerNotices.enabled?'Pause automatic owner delivery.':'Send only new events to my verified business email.'}</label>
+      <label className="block">Administrator password<input type="password" autoComplete="current-password" maxLength={128} className="block w-full rounded bg-slate-950 p-2" disabled={busy} value={noticePassword} onChange={e=>setNoticePassword(e.target.value)}/></label>
+      <button type="button" disabled={busy||!noticeConsent||!noticePassword} className="mt-2 rounded bg-amber-400 p-2 font-bold text-slate-950 disabled:opacity-50" onClick={()=>void operate('owner-notices')}>Confirm owner preference</button>
+     </details>
+    </section>}
+    <p role="status">{status.managedDeliverySelected?'Staging delivery selected; current service authorization and actual delivery are not confirmed.':'Owner notifications remain disabled.'}</p><p>No SMTP fallback. Existing notifications stay in the protected queue.</p><div className="grid grid-cols-2 gap-2">{[['queued',status.ownerNotices?'Queued including held':'Pending'],['accepted','Accepted by provider'],['uncertain','Needs review'],['blocked','Blocked']].map(([key,label])=><div key={key} className="rounded bg-slate-900 p-2">{label}<strong className="block text-lg">{status.counts?.[key]||0}</strong></div>)}</div></div>:status.managedStaging||status.managedSignup?<form onSubmit={event=>{event.preventDefault();if(returningOwner){if(!busy&&password)void operate('inspect');return;}if(!busy&&(password||(status.managedSignup&&challenge))&&!staged&&(challenge?code.length===6:consent))void operate(challenge?'verify':showInvitation?'enroll':'request');}} className="space-y-3 rounded-xl border border-slate-600 bg-slate-900/60 p-4">
     <p className="text-xs font-bold uppercase tracking-wide text-amber-300">RS Nextward · TEST</p>
     <h4 className="text-base font-bold text-white">{staged?'Email verified':returningOwner?'Confirm your saved verification':challenge?'Check your inbox':showInvitation?'Connect business email':'Verify your business email'}</h4>
     {status.managedSignup&&!staged&&<details className="rounded border border-slate-500 p-3">

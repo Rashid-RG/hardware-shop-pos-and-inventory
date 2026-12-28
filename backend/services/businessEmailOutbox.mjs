@@ -78,14 +78,20 @@ export async function enqueueManagedWelcome(client,owner,name){
 }
 // Claim only work whose owner binding remains active. No resend of uncertain
 // provider submissions, including jobs stranded by a crash or backup restore.
-export async function claimInvoiceEmail(db){
+const noticeFilter=" AND EXISTS(SELECT 1 FROM ars_owner_notice_choice c WHERE c.owner_revision=j.owner_revision AND c.enabled AND c.epoch=$2 AND c.cluster_id=(SELECT system_identifier::text FROM pg_control_system()) AND c.database_id=(SELECT oid FROM pg_database WHERE datname=current_database()) AND o.transport='managed' AND o.verified_at IS NOT NULL AND j.created_at>c.start_at AND j.invoice_id<>'registration-welcome' AND j.snapshot->>'schema' IN ('1','2','3'))";
+export async function claimInvoiceEmail(db,noticeEpoch=null){
+ // With a TEST owner consent, only jobs created after this exact authorization
+ // are eligible. Earlier queued items stay intact for review, including after re-enabling.
+ const scoped=noticeEpoch!==null;
+ const filter=scoped?noticeFilter:'';
  const attempt=randomUUID();
- const result=await db.query("WITH candidate AS (SELECT j.id FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.revision=j.owner_revision AND o.email=j.recipient JOIN users u ON "+ownerJoin+" WHERE j.state='queued' AND j.next_attempt_at<=NOW() ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED) UPDATE ars_business_email_outbox j SET state='preparing',attempt_id=$1,attempts=attempts+1,updated_at=NOW() FROM candidate WHERE j.id=candidate.id RETURNING j.id,j.invoice_id,j.shop_id,j.owner_revision,j.recipient,j.snapshot,j.attempt_id,j.attempts",[attempt]);
+ const result=await db.query("WITH candidate AS (SELECT j.id FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.revision=j.owner_revision AND o.email=j.recipient JOIN users u ON "+ownerJoin+" WHERE j.state='queued' AND j.next_attempt_at<=NOW()"+filter+" ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED) UPDATE ars_business_email_outbox j SET state='preparing',attempt_id=$1,attempts=attempts+1,updated_at=NOW() FROM candidate WHERE j.id=candidate.id RETURNING j.id,j.invoice_id,j.shop_id,j.owner_revision,j.recipient,j.snapshot,j.attempt_id,j.attempts",scoped?[attempt,noticeEpoch]:[attempt]);
  return result.rows[0]||null;
 }
-export async function beginInvoiceEmailSend(db,job){
+export async function beginInvoiceEmailSend(db,job,noticeEpoch=null){
+ const filter=noticeEpoch===null?'':noticeFilter.replace('c.epoch=$2','c.epoch=$3');
  // Commit the send-intent before any network call. Check the owner again.
- const result=await db.query("UPDATE ars_business_email_outbox j SET state='sending',updated_at=NOW() FROM ars_business_email_owner o,users u WHERE j.id=$1 AND j.attempt_id=$2 AND j.state='preparing' AND o.revision=j.owner_revision AND o.email=j.recipient AND "+ownerJoin+" RETURNING j.id",[job.id,job.attempt_id]);
+ const result=await db.query("UPDATE ars_business_email_outbox j SET state='sending',updated_at=NOW() FROM ars_business_email_owner o,users u WHERE j.id=$1 AND j.attempt_id=$2 AND j.state='preparing' AND o.revision=j.owner_revision AND o.email=j.recipient AND "+ownerJoin+filter+" RETURNING j.id",noticeEpoch===null?[job.id,job.attempt_id]:[job.id,job.attempt_id,noticeEpoch]);
  return result.rowCount===1;
 }
 export async function settleInvoiceEmail(db,job,outcome){

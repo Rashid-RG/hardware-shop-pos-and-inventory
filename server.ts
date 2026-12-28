@@ -60,6 +60,7 @@ import {desktopRecoveryProfile} from './scripts/desktop-recovery-profile.mjs';
 import {desktopInvoiceProfile} from './backend/services/desktopInvoiceProfile.mjs';
 import {queueProductionInvoiceAtSale,productionInvoiceCycle} from './backend/services/productionInvoice.mjs';
 import {queueTestInvoiceAtSale,requestTestInvoice} from './backend/services/testCustomerInvoice.mjs';
+import {noticeChoice,saveNoticeChoice} from './backend/services/ownerNoticeChoice.mjs';
 import {testOwnerProfile} from './scripts/test-owner-notifications.mjs';
 import {activateManagedMail} from './scripts/managed-mail-activation.mjs';
 import {createManagedMailBindingStore} from './scripts/managed-mail-binding.mjs';
@@ -4451,10 +4452,13 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
   const ownerProof=testMailSetup?.signup()&&result.rows[0]?.enabled&&result.rows[0]?.revision===testMailSetup?.id()
    ? (proofHealth?.revision===testMailSetup.id()?proofHealth:{state:'pending'}):undefined;
   const invoiceReview=ownerProof&&reviewedInvoices?.revision===testMailSetup?.id()?(reviewedInvoices?.state==='approved'&&!signupInvoiceApproved()?'unconfirmed':reviewedInvoices?.state):undefined;
+  const noticePolicy=ownerProof&&managedMailStagingSelected()&&cloudWizardAvailable(req)&&!recoveryColdStart?
+   await noticeChoice(pool,result.rows[0].revision,account.email):null;
+  const ownerNotices=noticePolicy?{enabled:noticePolicy.enabled,held:noticePolicy.held??counts?.rows.find(x=>x.state==='queued')?.count??0}:undefined;
   const invoiceSetupId=invoiceProfile&&productionInvoicesReady()&&result.rows[0]?.enabled===true&&
    result.rows[0]?.verified_at&&result.rows[0].transport===invoiceProfile.scope.ownerTransport&&result.rows[0].revision===invoiceProfile.scope.originalOwnerRevision
    ?invoiceProfile.scope.setupId:undefined;
-  return res.json({invoiceSetupId,invoiceReview,ownerProof,managedSignup,managedPrepareAvailable:!managedSignup&&!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:!managedSignup&&managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
+  return res.json({invoiceSetupId,invoiceReview,ownerProof,ownerNotices,managedSignup,managedPrepareAvailable:!managedSignup&&!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:!managedSignup&&managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected||ownerNotices?.enabled===true,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/invoice-setup',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
@@ -4657,6 +4661,50 @@ app.post('/api/admin/managed-mail-staging/activate',requireRole(['Super Admin'])
 
 // Staging-only registration. No owner row, delivery binding or outbox is
 // activated. Restored or existing SMTP owners require a separate cutover.
+app.post('/api/admin/managed-mail-staging/owner-notices',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
+ res.setHeader('Cache-Control','no-store');
+ const enabled=req.body?.enable;
+ const sessionId=(req as AppRequest).authSessionId;
+ if(typeof enabled!=='boolean'||!sessionId||!managedMailStagingSelected()||backgroundMutationActive||manualBackupRunning)
+  return res.status(409).json({error:'Wait for a quiet TEST session.'});
+ const revision=testMailSetup?.id(),account=ownerEmailAccount(req),password=req.body?.currentPassword;
+ if(!revision||!account||managedRegistrationBusy||!testMailSetup?.signup()||req.body?.consent!==true||
+    req.body?.confirmation!==(enabled?'ENABLE FUTURE OWNER NOTICES':'PAUSE OWNER NOTICES')||!cloudWizardAvailable(req)||recoveryColdStart||
+    !backupChangeObservationAllowed()||typeof password!=='string'||!password||password.length>128)
+  return res.status(403).json({error:'Confirm the TEST owner notification setting.'});
+ managedRegistrationBusy=true;
+ try{
+  const auth=getAuthRevision(account);
+  const allowed=()=>{
+   const user=ownerEmailAccount(req);
+   return !!user&&getAuthRevision(user)===auth&&testMailSetup?.id()===revision&&testMailSetup?.signup()===true&&
+    cloudWizardAvailable(req)&&!recoveryColdStart&&backupChangeObservationAllowed();
+  };
+  if(!await bcrypt.compare(password,account.passwordHash)||!allowed())throw Error();
+  const row=(await pool.query(`SELECT o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o
+    JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin'
+    WHERE o.id='owner' AND o.enabled AND o.transport='managed' AND o.revision=$1 AND u.id=$2 AND u.email=$3 AND u.password_hash=$4`,
+    [revision,account.id,account.email,account.passwordHash])).rows[0];
+  if(!row||!allowed())throw Error();
+  const stillCurrent=async()=>allowed()&&managedMailStagingSelected()&&
+   (await pool.query('SELECT 1 FROM auth_sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>NOW()',[sessionId,account.id])).rowCount===1&&allowed();
+  if(!await stillCurrent())throw Error();
+  if(enabled){
+  const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),store=createWindowsAccountCredentialStore(process.cwd());
+  const client=createManagedMailClient({origin,store,renewalAllowed:allowed});
+  const database=await activeBackupIdentity();
+  const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({
+   owner:{revision,userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:row.email,role:'Super Admin',enabled:true,verified:true},database});
+  if(!selected||selected.binding.installationId!==revision||selected.binding.ownerId!=='self_'+revision||!allowed())throw Error();
+  if(!await currentEmailDeliveryGuard(revision,'managed')||!await stillCurrent())throw Error();
+  await client.ownerNotices(selected.binding,true);
+  }
+  if(!await stillCurrent())throw Error();
+  const result=await saveNoticeChoice(pool,{revision,email:account.email,enabled,stillCurrent});
+  return res.json(result);
+ }catch{return res.status(409).json({error:'Owner notification choice unconfirmed. Refresh status and check the TEST service approval. No message was requested by setup.'});}
+ finally{managedRegistrationBusy=false;}
+});
 app.post('/api/admin/managed-mail-staging/invoice-review',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
  const revision=testMailSetup?.id(),account=ownerEmailAccount(req),password=req.body?.currentPassword;
  if(!revision||!account||managedRegistrationBusy||!testMailSetup?.signup()||req.body?.consent!==true||
@@ -11400,10 +11448,25 @@ async function startServer() {
   // Use the existing serialized operational scheduler and writer admission.
   // A restored database must receive a separate notification replay policy
   // before automatic recovery activation is implemented.
+  let noticeCheckAfter=0;
   const deliverInvoiceEmail=async()=>{
     if(!IS_PRODUCTION||listenHost!=='127.0.0.1'||!backgroundAllowed()||recoveryColdStart)return;
     const profile=installedTestOwnerProfile();
-    const ownerDeliveryAllowed=()=>profile?!!installedTestOwnerProfile():managedMailDeliveryAllowed();
+    const setup=testMailSetup?.signup()&&managedMailStagingSelected()?testMailSetup.id():null;
+    let noticeEpoch:string|null=null;
+    if(setup){
+     if(managedRegistrationBusy||pendingMutationRequests||manualBackupRunning||performance.now()<noticeCheckAfter)return;
+     noticeCheckAfter=performance.now()+60000;
+     const head=(await pool.query("SELECT email FROM ars_business_email_owner WHERE id='owner' AND enabled AND transport='managed' AND revision=$1",[setup])).rows[0];
+     if(!head)return;
+     const choice=await noticeChoice(pool,setup,head.email);
+     if(!choice.enabled||!choice.epoch)return;
+     noticeEpoch=choice.epoch;
+     if(!(await pool.query("SELECT 1 FROM ars_business_email_outbox j JOIN ars_owner_notice_choice c ON c.owner_revision=j.owner_revision AND c.epoch=$1 AND c.enabled WHERE j.created_at>c.start_at AND j.state='queued' AND j.next_attempt_at<=NOW() AND j.invoice_id<>'registration-welcome' AND j.snapshot->>'schema' IN ('1','2','3') LIMIT 1",[noticeEpoch])).rowCount)return;
+    }
+    const ownerDeliveryAllowed=()=>setup?!!noticeEpoch&&managedMailStagingSelected()&&testMailSetup?.signup()===true&&
+     testMailSetup.id()===setup&&!managedRegistrationBusy&&!recoveryColdStart&&backupChangeObservationAllowed():
+     profile?!!installedTestOwnerProfile():managedMailDeliveryAllowed();
     if(managedMailStagingSelected()&&!ownerDeliveryAllowed())return;
     const config=recoveryConfig();
     if(!ownerDeliveryAllowed()&&!config)return;
@@ -11414,6 +11477,7 @@ async function startServer() {
     };
     const row=(await pool.query("SELECT o.transport,o.revision,o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled")).rows[0];
     if(!row||!backgroundAllowed())return;
+    if(setup&&(row.revision!==setup||row.transport!=='managed'))return;
     if(profile&&!profile.selected(row))return;
     if(row.transport==='managed'){
       // Only isolated staging can submit; never fall back to SMTP.
@@ -11425,7 +11489,10 @@ async function startServer() {
         const selected=await bindingStore.open({owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true},database:await activeBackupIdentity()});
         if(!selected||!backgroundAllowed()||!ownerDeliveryAllowed())return;
         if(profile&&!profile.bound(selected.binding))return;
-        await runInvoiceEmailWorker({db:pool,allowed:()=>backgroundAllowed()&&ownerDeliveryAllowed(),transport:null,from:undefined,managed:createManagedOutboxAdapter({client,binding:selected.binding}),reserveDelivery:job=>selected.guard.reserve(job),render});
+        if(setup&&(selected.binding.installationId!==setup||selected.binding.ownerId!=='self_'+setup))return;
+        const channel=setup?await client.ownerNotices(selected.binding):client;
+        if(!backgroundAllowed()||!ownerDeliveryAllowed())return;
+        await runInvoiceEmailWorker({db:pool,noticeEpoch,allowed:()=>backgroundAllowed()&&ownerDeliveryAllowed(),transport:null,from:undefined,managed:createManagedOutboxAdapter({client:channel,binding:selected.binding}),reserveDelivery:job=>selected.guard.reserve(job),render});
       }catch{/* No automatic transport fallback. Retained intent remains authoritative. */}
       return;
     }

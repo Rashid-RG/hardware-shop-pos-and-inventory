@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 const digest=b=>createHash('sha256').update(b).digest('hex');
-export async function encryptedReplacement(payload,original,recover){
+export async function encryptedReplacement(payload,original,recover,afterRestore){
  const root=mkdtempSync(join(tmpdir(),'ars-crypt-ci-'));
  try{
   const vault=join(root,'vault');
@@ -36,9 +36,25 @@ export async function encryptedReplacement(payload,original,recover){
   assert.equal(bytes.subarray(0,8).toString(),'RCLONE\0\0');
   assert.notEqual(digest(bytes),digest(payload));
   rmSync(join(root,'original'),{recursive:true});
-  const read=machine('replacement',await recover());
+  const keys=await recover();
+  const read=machine('replacement',keys);
   const restored=read(['cat',remote]);
   assert.equal(digest(restored),digest(payload));
+  if(afterRestore){
+   const audit=machine('independent',keys);
+   await afterRestore(restored,(archive,next)=>{
+    assert.match(archive,/^ars-hardware_pos_ars-[0-9-]+[a-f0-9]{32}-v2-database-only\.dump$/);
+    const path='ars-encrypted:daily/'+archive;
+    read(['rcat',path],next);
+    const copy=audit(['cat',path]);
+    const old=audit(['cat',remote]);
+    assert.equal(digest(old),digest(payload));
+    assert.equal(digest(copy),digest(next));
+    assert.notEqual(digest(copy),digest(old));
+    assert.equal(readdirSync(vault,{recursive:true,withFileTypes:true}).filter(d=>d.isFile()).length,2);
+    return {copy,localHash:digest(next),remoteHash:digest(copy),priorCopyVerified:true};
+   });
+  }
   // Damage only the disposable copy after a successful read.
   bytes[bytes.length-1]^=1;
   writeFileSync(encrypted,bytes);

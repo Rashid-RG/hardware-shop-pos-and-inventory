@@ -5,6 +5,7 @@ on:
       - codex/ars-119-disaster-recovery-test
       - codex/ars-119-registered-recovery-test
       - codex/ars-1110-registered-recovery-test
+      - codex/ars-post-recovery-test
   workflow_dispatch:
 permissions:
   contents: read
@@ -54,6 +55,9 @@ jobs:
           node --test tests/cloud-recovery-{guided,preflight,maintenance-request,source-verification,isolated-test,business-integrity,rollback-preparation,stage-uploads,upload-switch,readiness-resume,protected-rollback,latest-selection}.test.mjs tests/cloud-cutover-terminal-acknowledgement.test.mjs tests/windows-cloud-{recovery-hold,candidate-stage,cutover-admission}.test.mjs
       - name: Check original and replacement PC screens in an isolated Chrome profile
         run: node tests/ui/check-disaster-recovery.cjs
+      - name: Recheck consent, queued messages, backup capacity and replacement continuity
+        run: |
+          node --test tests/{owner-signup,backup-space-advice,business-email-*,installed-backup-storage,managed-email-relay,managed-mail-*,managed-outbox-adapter,installed-test-mail,test-owner-notifications,system-notification-email,replacement-continuity}.test.mjs
       - name: Recheck the sleep and recovery interlock
         run: node --test tests/workspace-resume.test.mjs tests/desktop-connection-presentation.test.mjs tests/desktop-wake-116.test.mjs tests/recovery-117.test.mjs
   disposable-postgres:
@@ -91,7 +95,9 @@ jobs:
       - name: Restore encrypted synthetic records on an empty networkless server
         env:
           ARS_REPLACEMENT_DRILL: disposable-only
-        run: node tests/disaster-recovery.postgres.mjs
+        run: |
+          node tests/disaster-recovery.postgres.mjs
+          node tests/owner-notice-choice.postgres.mjs
       - name: Verify protected switching, interrupted recovery and rollback on disposable PostgreSQL
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres

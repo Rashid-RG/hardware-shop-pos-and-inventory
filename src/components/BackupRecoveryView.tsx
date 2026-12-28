@@ -1,3 +1,4 @@
+import {backupSpaceAdvice} from '../utils/backupSpaceAdvice.mjs';
 import {desktopCloseBridge} from '../utils/desktopCloseBridge.mjs';
 import { reportDay } from '../utils/reporting';
 import React, { useState } from 'react';
@@ -470,12 +471,12 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
         {storage&&<div className="mt-3 space-y-1 border-t border-slate-100 pt-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-1">
             <strong>Backup storage</strong>
-            <span className="tabular-nums">{(storage.availableBytes/1073741824).toFixed(1)} GB free · {storage.archiveCount} {storage.archiveCount===1?'archive':'archives'}</span>
+            <span className="tabular-nums">{(storage.availableBytes/1073741824).toFixed(1)} GiB free · {storage.archiveCount} {storage.archiveCount===1?'archive':'archives'}</span>
           </div>
           {storage.totalBytes>0&&<div className="h-1.5 overflow-hidden rounded-full bg-slate-100" aria-hidden="true">
             <div className={'h-full rounded-full '+(storage.warning?'bg-amber-500':'bg-slate-500')} style={{width:Math.max(0,Math.min(100,100*(1-storage.availableBytes/storage.totalBytes)))+'%'}}/>
           </div>}
-          {storage.warning&&<p role="alert" className="rounded-md bg-amber-50 p-2 text-amber-950">Low disk space or insufficient backup capacity. Review storage before the next backup. No archive is automatically deleted.</p>}
+          {storage.warning&&<p role="alert" className="rounded-md bg-amber-50 p-2 text-amber-950">{backupSpaceAdvice(storage)} Move unrelated downloads or unused installers to another drive. Keep all ARS data and backups. No archive is automatically deleted.</p>}
           {storage.detail&&!storage.detail.capacity.allowed&&<p className="font-semibold text-amber-900">New automatic cloud archive creation is paused by the storage safety check.</p>}
           {!!storage.detail?.incompleteCount&&<p className="font-semibold text-amber-900">Incomplete sets: {storage.detail.incompleteCount}</p>}
           <details>

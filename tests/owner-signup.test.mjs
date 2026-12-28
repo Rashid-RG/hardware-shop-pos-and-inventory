@@ -496,3 +496,41 @@ test('rollback and reapply do not revive old devices or bypass a pending decisio
  assert.equal((await f.check()).state,'pending');
  assert.equal((await f.call('status',{},f.bearer)).status,409);
 });
+
+test('TEST owner notices require separate approval, dedicated proof and exactly one reservation',async t=>{
+ const f=fixture(t);
+ const {challengeId}=await f.request();
+ await f.confirm(challengeId,f.code());
+ const {credentialId}=await f.registration.activationProof(f.args);
+ const email=f.args.owner.email,id=f.bootstrapId;
+ const binding={credentialId,ownerId:'self_'+id,ownerRevision:id,installationId:id,email};
+ const pair=()=>f.client.ownerNotices(binding,true);
+ await assert.rejects(pair);
+ f.env.MAIL_TEST_NOTICE_SOURCE=id;
+ f.env.MAIL_TEST_NOTICE_RECIPIENT='other@example.com';
+ await assert.rejects(pair);
+ f.env.MAIL_TEST_NOTICE_RECIPIENT=email;
+ await pair();
+ const channel=await pair();
+ assert.equal(f.sends.length,1);
+ const proof=f.records.get('mailnext-'+credentialId);
+ const scoped=f.records.get('mailnotice-'+id);
+ assert.notEqual(proof.token,scoped.token);
+ assert.equal(await authorizeMailInstallation(f.DB,scoped.token,'invoice'),null);
+ const inspect=()=>channel.inspectCredential(credentialId,email);
+ assert.equal((await inspect()).state,'authorized');
+ const attempt={credentialId,expectedEmail:email,expectedOwnerId:binding.ownerId,expectedInstallationId:id,
+  kind:'invoice-refund',snapshot:{shopName:'Synthetic',event:{id:'refund-2',reference:'ref-1',date:'2026-12-28',amount:40,customerName:'Fixture'}}};
+ assert.equal((await channel.submitNotification({...attempt,expectedEmail:'other@example.com'})).state,'not-submitted');
+ const raw=async bearer=>(await f.fetcher(f.origin+'/v1/owner-notices/invoice-refund',{method:'POST',redirect:'error',headers:{'content-type':'application/json',Authorization:'Bearer '+bearer},body:JSON.stringify(attempt.snapshot)})).status;
+ assert.notEqual(await raw(proof.token),200);
+ assert.notEqual(await raw(token()),200);
+ assert.equal(f.sends.length,1);
+ assert.equal((await channel.submitNotification(attempt)).state,'accepted');
+ assert.deepEqual(f.sends[1].to,[{email}]);
+ await assert.rejects(channel.submitNotification(attempt));
+ f.sql.exec('UPDATE mail_installations SET revoked=1');
+ await assert.rejects(inspect());
+ await assert.rejects(pair);
+ assert.equal(f.sends.length,2);
+});
