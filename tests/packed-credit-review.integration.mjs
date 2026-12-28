@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import {compareUnderMaintenance} from '../scripts/windows-held-timeout-review.mjs';
 import {fixture} from './packed-credit-fixture.mjs';
 import {comparePackedCredit,packedCreditSql} from '../scripts/writer-loss-packed-review.mjs';
 import {fingerprintPublicTables} from '../scripts/uninstall-table-fingerprints.mjs';
@@ -62,7 +63,36 @@ test('read-only box sale review matches a retained backup across multiple unpaid
  try{assert.equal(await run(),'unconfirmed');}finally{await second.end();}
  // Each negative case is rolled back. Evaluate SQL separately
  // so that an unrelated fingerprint mismatch cannot hide a comparison bug.
+ await db.query(`
+  UPDATE sales_transaction_items SET quantity=1,selling_price=45 WHERE transaction_id='three';
+  INSERT INTO sales_transaction_items VALUES ('three','p',1,6,45,'case',null,0,0),
+    ('three','p',2,1,15,'piece',null,0,0);
+  UPDATE stock_logs SET quantity=-6 WHERE reference_id='three';
+  INSERT INTO stock_logs VALUES ('three','shop','p',-6,'Stock Out','Invoice Sale Checkout'),
+    ('three','shop','p',-2,'Stock Out','Invoice Sale Checkout');
+  UPDATE products SET quantity=15;
+  ALTER TABLE stock_logs ADD COLUMN created_at timestamptz DEFAULT now();
+  CREATE TABLE ars_business_email_outbox(shop_id text,invoice_id text,state text);
+  CREATE TABLE ars_customer_email_outbox(id text,shop_id text,customer_id text,kind text,source_id text);
+  CREATE TABLE ars_customer_email_attempts(job_id text,shop_id text,state text);
+  INSERT INTO ars_customer_email_outbox VALUES('job','shop','a','invoice','three');
+  INSERT INTO ars_customer_email_attempts VALUES('job','shop','accepted');
+ `);
+ await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+ const multi=await fixture(t,await fingerprintPublicTables(db));
+ await db.query('ROLLBACK');
+ assert.equal(await run(),'unconfirmed','a matching sale cannot replace the original incident snapshot');
+ const compareMulti=()=>comparePackedCredit(db,multi.root,multi.incident,identity);
+ assert.equal(await compareMulti(),'packed-credit-compared','cases and pieces of the same product are counted once per line');
  const cases=[
+  "UPDATE stock_logs SET quantity=CASE quantity WHEN -6 THEN -5 ELSE -4 END WHERE reference_id='three'",
+  "UPDATE sales_transaction_items SET selling_price=15.01 WHERE selling_unit_id='piece' AND transaction_id='three'",
+  "UPDATE stock_logs SET reference_id=CASE reference_id WHEN 'one' THEN 'two' ELSE 'one' END WHERE reference_id IN ('one','two')",
+  "UPDATE sales_transaction_items SET transaction_id='orphan' WHERE transaction_id='two'",
+  "DELETE FROM sales_transaction_items WHERE transaction_id='two'",
+  "INSERT INTO stock_logs VALUES ('three','shop','p',0,'Stock In','Other')",
+  "UPDATE sales_transaction_items SET selling_price=NULL WHERE selling_unit_id='piece' AND transaction_id='three'",
+
   "UPDATE customers SET credit_balance=CASE id WHEN 'a' THEN 159 ELSE 31 END",
   "UPDATE stock_logs SET quantity=-2 WHERE reference_id='three'",
   "UPDATE sales_transaction_items SET base_units_per_sale_unit=1 WHERE transaction_id='three'",
@@ -95,10 +125,48 @@ test('read-only box sale review matches a retained backup across multiple unpaid
    assert.equal(linked===true && quantities===true,false);
   }finally{await db.query('ROLLBACK');}
  });
- assert.equal(await run(),'packed-credit-compared');
- await db.query("UPDATE ars_invoice_requests SET fingerprint='changed' WHERE id='three'");
- assert.equal(await run(),'unconfirmed');
- await db.query("DROP TABLE ars_gl_journals");
- assert.equal(await run(),'unconfirmed');
- assert.equal((await db.query('SELECT 1')).rowCount,1);
+ assert.equal(await compareMulti(),'packed-credit-compared');
+ const timestamp=(await db.query("SELECT now()+interval '1 hour' AS later")).rows[0].later.toISOString();
+ const held={...multi.incident,recordedAt:timestamp};
+ const check=(extra={})=>compareUnderMaintenance({
+  client:new pg.Client({connectionString:url}),expected:identity,incident:held,
+  snapshot:async()=>({receipt:multi.report}),assertStopped:async()=>true,...extra
+ });
+ await assert.rejects(check(),/Other database clients/);
+ await db.end();
+ const verified=await check();
+ assert.equal(verified.delivery,'no-uncertain-send-observed');
+ assert.equal(verified.independentReviewRequired,true);
+ assert.equal(verified.activity,'unsettled-or-unknown');
+ for(const k of ['startupAllowed','recoveryAllowed','automaticReplayAllowed','approvalGranted','operationalReady'])
+  assert.equal(verified[k],false);
+ await assert.rejects(check({assertStopped:async()=>false}));
+ await assert.rejects(check({expected:{...identity,systemIdentifier:'0'}}));
+ await assert.rejects(check({incident:multi.incident}));
+ let count=0;
+ await assert.rejects(check({snapshot:async()=>({receipt:multi.report,revision:++count})}));
+ await assert.rejects(check({snapshot:async()=>({receipt:report})}));
+ const other=new pg.Client({connectionString:url});
+ await other.connect();
+ try{
+  await other.query("UPDATE ars_customer_email_attempts SET state='uncertain'");
+  await other.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  const changed=await fixture(t,await fingerprintPublicTables(other));
+  await other.query('ROLLBACK');
+  await other.end();
+  const uncertain=await check({snapshot:async()=>({receipt:changed.report})});
+  assert.equal(uncertain.delivery,'review-delivery');
+  assert.equal(uncertain.automaticReplayAllowed,false);
+ }finally{await other.end();}
+ const last=new pg.Client({connectionString:url});
+ await last.connect();
+ t.after(()=>last.end());
+ await last.query("UPDATE ars_customer_email_attempts SET state='accepted'");
+ const finalRun=()=>comparePackedCredit(last,multi.root,multi.incident,identity);
+ assert.equal(await finalRun(),'packed-credit-compared');
+ await last.query("UPDATE ars_invoice_requests SET fingerprint='changed' WHERE id='three'");
+ assert.equal(await finalRun(),'unconfirmed');
+ await last.query("DROP TABLE ars_gl_journals");
+ assert.equal(await finalRun(),'unconfirmed');
+ assert.equal((await last.query('SELECT 1')).rowCount,1);
 });

@@ -8,8 +8,8 @@ import {inspectWriterLoss,inspectReviewEntry} from './writer-loss-inspection.mjs
 import {inspectRecoveryDatabase} from './writer-loss-database-inspection.mjs';
 import {fingerprintPublicTables} from './uninstall-table-fingerprints.mjs';
 
-// One shop. Each invoice is entirely unpaid, with a single item and a unique
-// checkout, due date and issue. Group credit by customer, never just by shop.
+// One shop. Each invoice is entirely unpaid, with one checkout and due date.
+// Compare stock as a multiset so repeated products cannot reuse an issue. Group credit by customer, never just by shop.
 // Require the recorded pack conversion to agree with the current product.
 // A changed catalog, opening debt, mixed payments or returns require investigation.
 const excluded=[
@@ -24,13 +24,18 @@ const excluded=[
  'ars_gl_salary_payments','ars_gl_statutory_settlements'
 ];
 export const packedCreditSql=`WITH sales AS (
- SELECT t.*, i.product_id, i.quantity AS units, i.base_units_per_sale_unit AS factor,
-        i.selling_price, i.selling_unit_id, i.variant_id, i.discount, i.discount_amount AS line_discount
- FROM public.sales_transactions t LEFT JOIN public.sales_transaction_items i ON i.transaction_id=t.id
+ SELECT * FROM public.sales_transactions
+), lines AS (
+ SELECT t.id,t.shop_id,i.product_id,i.quantity AS units,i.base_units_per_sale_unit AS factor,
+        i.selling_price,i.selling_unit_id,i.variant_id,i.discount,i.discount_amount AS line_discount
+ FROM public.sales_transaction_items i LEFT JOIN sales t ON t.id=i.transaction_id
+), expected_issues AS (
+ SELECT id,shop_id,product_id,-(units::numeric*coalesce(factor,1)) AS quantity FROM lines
+), actual_issues AS (
+ SELECT reference_id,shop_id,product_id,quantity FROM public.stock_logs
+ WHERE type='Stock Out' AND reason='Invoice Sale Checkout'
 ), history AS (
  SELECT shop_id, customer_id, sum(total) AS outstanding FROM sales GROUP BY shop_id,customer_id
-), issues AS (
- SELECT * FROM public.stock_logs WHERE type='Stock Out' OR reason='Invoice Sale Checkout'
 ), latest AS (
  SELECT * FROM sales ORDER BY created_at DESC NULLS FIRST LIMIT 1
 )
@@ -40,34 +45,39 @@ SELECT current_setting('transaction_read_only')='on'
  AND (SELECT count(DISTINCT shop_id)=1 AND count(*)=count(DISTINCT id)
       AND count(*)=count(DISTINCT invoice_number) FROM sales)
  AND (SELECT count(*) FROM sales WHERE created_at=(SELECT created_at FROM latest))=1
- AND EXISTS (SELECT 1 FROM latest WHERE factor>1)
+ AND EXISTS (SELECT 1 FROM latest t JOIN lines i ON i.id=t.id WHERE i.factor>1)
+ AND NOT EXISTS ((TABLE expected_issues EXCEPT ALL TABLE actual_issues)
+                 UNION ALL (TABLE actual_issues EXCEPT ALL TABLE expected_issues))
+ AND NOT EXISTS (SELECT 1 FROM public.stock_logs l
+   WHERE (l.type='Stock Out' OR l.reason='Invoice Sale Checkout' OR EXISTS (SELECT 1 FROM sales WHERE id=l.reference_id))
+     AND (l.type='Stock Out' AND l.reason='Invoice Sale Checkout') IS NOT TRUE)
  AND NOT EXISTS (
-   SELECT 1 FROM sales t
-   LEFT JOIN public.customers c ON c.id=t.customer_id AND c.shop_id=t.shop_id
+   SELECT 1 FROM lines t
    LEFT JOIN public.products p ON p.id=t.product_id AND p.shop_id=t.shop_id
-   WHERE (trim(t.id)<>'' AND trim(t.shop_id)<>'' AND trim(t.invoice_number)<>'' AND isfinite(t.created_at)
-     AND isfinite(t.date) AND trim(c.id)<>'' AND trim(p.id)<>'' AND t.status='Completed' AND t.refunded_at IS NULL
-     AND t.payment_method='Credit Account' AND t.payment_status='CREDIT SALE'
-     AND coalesce(t.cash_received,0)=0 AND coalesce(t.change_due,0)=0
-     AND t.total BETWEEN 0.01 AND 9999999999.99 AND t.subtotal=t.total AND t.tax=0 AND t.discount_amount=0
-     AND t.variant_id IS NULL AND t.units>0 AND t.discount=0 AND t.line_discount=0 AND t.units*t.selling_price=t.total
+   WHERE (t.id IS NOT NULL AND trim(p.id)<>'' AND t.selling_price>0
+     AND t.variant_id IS NULL AND t.units>0 AND t.discount=0 AND t.line_discount=0
      AND ((t.selling_unit_id IS NULL AND t.factor IS NULL AND p.shared_stock_units IS NULL)
        OR (trim(t.selling_unit_id)<>'' AND t.factor>0 AND
          (SELECT count(*)=1 AND bool_and((unit->>'baseUnits') IS NOT DISTINCT FROM t.factor::text)
           FROM jsonb_array_elements(p.shared_stock_units->'units') cfg(unit) WHERE unit->>'id'=t.selling_unit_id)))
+   ) IS NOT TRUE
+ )
+ AND NOT EXISTS (
+   SELECT 1 FROM sales t
+   LEFT JOIN public.customers c ON c.id=t.customer_id AND c.shop_id=t.shop_id
+   WHERE (trim(t.id)<>'' AND trim(t.shop_id)<>'' AND trim(t.invoice_number)<>'' AND isfinite(t.created_at)
+     AND isfinite(t.date) AND trim(c.id)<>'' AND t.status='Completed' AND t.refunded_at IS NULL
+     AND t.payment_method='Credit Account' AND t.payment_status='CREDIT SALE'
+     AND coalesce(t.cash_received,0)=0 AND coalesce(t.change_due,0)=0
+     AND t.total BETWEEN 0.01 AND 9999999999.99 AND t.subtotal=t.total AND t.tax=0 AND t.discount_amount=0
+     AND t.total=(SELECT sum(i.units*i.selling_price) FROM lines i WHERE i.id=t.id)
      AND (SELECT count(*) FROM public.ars_invoice_requests r WHERE r.id=t.id AND r.shop_id=t.shop_id AND trim(r.fingerprint)<>'')=1
      AND (SELECT count(*) FROM public.ars_invoice_due_dates d WHERE d.invoice_id=t.id AND d.shop_id=t.shop_id
           AND isfinite(d.due_date::date) AND d.due_date::date >= (t.date AT TIME ZONE 'Asia/Colombo')::date)=1
-     AND (SELECT count(*) FROM issues l WHERE l.reference_id=t.id AND l.shop_id=t.shop_id AND l.product_id=t.product_id
-          AND l.type='Stock Out' AND l.reason='Invoice Sale Checkout'
-          AND l.quantity=-(t.units::numeric*coalesce(t.factor,1)))=1
-     AND (SELECT count(*) FROM public.stock_logs l WHERE l.reference_id=t.id)=1
    ) IS NOT TRUE
  )
- AND (SELECT count(*) FROM sales)=(SELECT count(*) FROM public.sales_transaction_items)
  AND (SELECT count(*) FROM sales)=(SELECT count(*) FROM public.ars_invoice_requests)
  AND (SELECT count(*) FROM sales)=(SELECT count(*) FROM public.ars_invoice_due_dates)
- AND (SELECT count(*) FROM sales)=(SELECT count(*) FROM issues)
  AND NOT EXISTS (SELECT 1 FROM public.customers c LEFT JOIN history h ON h.customer_id=c.id AND h.shop_id=c.shop_id
      WHERE c.shop_id IS DISTINCT FROM (SELECT shop_id FROM latest) OR c.credit_balance IS DISTINCT FROM coalesce(h.outstanding,0))
  AND NOT EXISTS (SELECT 1 FROM public.products p WHERE p.shop_id IS DISTINCT FROM (SELECT shop_id FROM latest)
@@ -93,7 +103,7 @@ async function record(path){
  check(data.length<=8192);
  return JSON.parse(data);
 }
-async function retained(root,incident){
+export async function retainedPackedReceipt(root,incident){
  await plain(root,true);
  const marker=await inspectWriterLoss(root);
  check(marker.state==='reconciliation-required' && marker.incidentDigest===incident.incidentDigest &&
@@ -143,7 +153,7 @@ export async function comparePackedCredit(client,runtime,incident,expected){
  const root=resolve(runtime);
  let inTransaction=false;
  try{
-  const before=await retained(root,incident);
+  const before=await retainedPackedReceipt(root,incident);
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   inTransaction=true;
   await client.query("SET LOCAL statement_timeout='10s'");
@@ -156,7 +166,7 @@ export async function comparePackedCredit(client,runtime,incident,expected){
   check(before.tableCount===tables.length && before.tableSetDigest===digest(JSON.stringify(tables)));
   await client.query('ROLLBACK');
   inTransaction=false;
-  check(JSON.stringify(before)===JSON.stringify(await retained(root,incident)));
+  check(JSON.stringify(before)===JSON.stringify(await retainedPackedReceipt(root,incident)));
   await client.query('BEGIN READ ONLY');
   inTransaction=true;
   await quiet(client,expected);

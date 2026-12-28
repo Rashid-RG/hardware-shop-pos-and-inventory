@@ -650,3 +650,19 @@ test('candidate and previous release readiness are verified while protected writ
   }finally{await rm(result.rehearsalJournal,{recursive:true,force:true});}
  }
 });
+
+test('maintenance owner survives fingerprint time zone and date style changes without losing microseconds',async()=>{
+ const {withMaintenanceSession}=await import('../scripts/database-maintenance-session.mjs');
+ const c=new pg.Client({connectionString:url.toString(),options:'-c timezone=Asia/Colombo'});
+ await withMaintenanceSession(c,'hardware_pos_ci',async scope=>{
+  const before=await scope.assertActive();
+  await c.query('BEGIN');
+  try{
+   await c.query("SET LOCAL TIME ZONE 'UTC'");
+   await c.query("SET LOCAL DateStyle='German, DMY'");
+   assert.deepEqual(await scope.assertActive(),before);
+   assert.equal((await c.query('SELECT backend_start=$1::timestamptz AS exact FROM pg_stat_activity WHERE pid=pg_backend_pid()',[before.started])).rows[0].exact,true);
+  }finally{await c.query('ROLLBACK');}
+  assert.deepEqual(await scope.assertActive(),before);
+ });
+});

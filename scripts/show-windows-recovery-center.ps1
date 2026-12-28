@@ -297,10 +297,24 @@ $review.Add_Click({
   $context=Get-ArsRecoveryContext
   $node=(Resolve-ArsPlainNodeExecutable)
   $saved=$context.saved
-  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
+  $status.Text='Checking the last session, backup and invoices. Keep ARS closed while the check runs.'
+  $status.Refresh()
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid '--compare-held-timeout' 2>$null)
   $diagnostic=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($diagnostic.checks.databaseIdentityMatched -ne $true -or $diagnostic.checks.noDatabaseActivityObserved -ne $true) {
    $status.Text='Review preparation requires a verified database and a settled previous POS session. Do not force-stop the database. Contact RS Nextward support.'
+   return
+  }
+  if ($diagnostic.timeoutReview) {
+   $r=$diagnostic.timeoutReview
+   if ($r.state -cne 'held-records-compared' -or $r.activity -cne 'unsettled-or-unknown' -or
+       $r.observationOnly -ne $true -or $r.independentReviewRequired -ne $true -or
+       $r.startupAllowed -ne $false -or $r.recoveryAllowed -ne $false -or $r.approvalGranted -ne $false) {
+    $status.Text='The previous session could not be verified. Keep the backup and leave billing paused. Do not repeat the sale.'
+    return
+   }
+   $status.Text='The last saved credit invoices, stock and balances match the incident backup. The interrupted task is unknown. Billing remains paused for independent review. Do not repeat the sale.'
+   if ($r.delivery -cne 'no-uncertain-send-observed') {$status.Text+=' Check email delivery before resending.'}
    return
   }
   $guidance=Get-ArsReviewGuidance $diagnostic

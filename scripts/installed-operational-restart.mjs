@@ -60,10 +60,41 @@ export async function retainColdRestartAuthorization(loc,{journal,proof,scope,re
  if(await assertStopped()!==true)throw Error('Protected process restarted.');
  await check();retain(path.join(folder,'cold-restart.json'),raw);await check();return Object.freeze(record);
 }
+function hasConflictingControl(loc){
+ const blocked=/^(?:activation\.json|handoff-pending\.json|cloud-recovery-pending\.json|runtime-switch-intent\.json|runtime-switch-journal\.json|runtime-active\.json|release-selection\.json|repair-interrupted\.json|runtime-activation-interrupted\.json|runtime-previous\.json|runtime-failed-candidate\.json|switch-journal\.json|runtime-migration-interrupted\.json|runtime-switch-pending-.*|journal-history-.*|handoff-stage-.*|handoff-closure.*)$/i;
+ return fs.readdirSync(loc.control).some(n=>blocked.test(n));
+}
+
+// Inspect only the completed release chain while an incident is still held.
+// No restart receipt or permission is issued. Ordinary startup continues to
+// reject both incident files unconditionally in unrelated().
+export async function compareHeldRelease(loc,binding,check){
+ const verify=async()=>{
+  if(loc.platform!=='win32'||await check()!==true||hasConflictingControl(loc)||
+     [...markerNames(loc),globalHold,'cloud-operational-restart.json'].some(n=>exists(path.join(loc.control,n)))||
+     ['.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json','.ars-support-review.json',
+      '.ars-writer-cold-start.json','.ars-writer-drain-request.json'].some(n=>exists(path.join(loc.runtime,n)))||
+     !['.ars-writer-loss.json','.ars-writer-drain.json'].every(n=>exists(path.join(loc.runtime,n))))
+   throw Error('Separate maintenance or missing incident evidence.');
+  return true;
+ };
+ await verify();
+ const current=read(path.join(loc.control,operational)),r=receiptValid(current.record(),loc);
+ if(current.digest!==binding.operationalReceiptDigest||r.journal.phase!=='completed'||
+    !samePath(r.release.project,binding.project)||!equal(r.release,binding,['version','serverDigest'])||
+    r.release.digest!==binding.releaseDigest||r.journal.revision!==binding.terminalRevision||
+    r.databaseBindingDigest!==binding.databaseBindingDigest||r.runtimeConfigDigest!==binding.configurationDigest||
+    !equal(r.database,binding.database,dbKeys)||
+    !read(path.join(archive(loc,r.id),'cold-restart.json')).raw.equals(current.raw))
+  throw Error('Held release differs from its checkpoint.');
+ await verifyTerminal(loc,r,verify);
+ await verify();
+ if(read(path.join(loc.control,operational)).digest!==current.digest)throw Error('Held release changed.');
+ return true;
+}
 function unrelated(loc,coldAuthorizationDigest){
  assertColdMarker(loc,coldAuthorizationDigest);
- const blocked=/^(?:activation\.json|handoff-pending\.json|cloud-recovery-pending\.json|runtime-switch-intent\.json|runtime-switch-journal\.json|runtime-active\.json|release-selection\.json|repair-interrupted\.json|runtime-activation-interrupted\.json|runtime-previous\.json|runtime-failed-candidate\.json|switch-journal\.json|runtime-migration-interrupted\.json|runtime-switch-pending-.*|journal-history-.*|handoff-stage-.*|handoff-closure.*)$/i;
- if(fs.readdirSync(loc.control).some(n=>blocked.test(n))||['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json', '.ars-writer-restart-pending.json','.ars-support-review.json'].some(n=>exists(path.join(loc.runtime,n))))throw Error('Unrelated recovery incident blocks restart.');
+ if(hasConflictingControl(loc)||['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json', '.ars-writer-restart-pending.json','.ars-support-review.json'].some(n=>exists(path.join(loc.runtime,n))))throw Error('Unrelated recovery incident blocks restart.');
 }
 function assertColdMarker(loc,digest){
  const present=exists(path.join(loc.runtime,'.ars-writer-cold-start.json'));

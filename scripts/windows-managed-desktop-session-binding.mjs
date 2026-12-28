@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {inspectOperationalRelease} from './installed-operational-restart.mjs';
+import {inspectOperationalRelease,compareHeldRelease} from './installed-operational-restart.mjs';
 import {inspectWindowsPermanentRegistration} from './windows-repair-runtime-binding.mjs';
 import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 import {readDesktopEvidence,parseDesktopEvidence,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent,restartCheckpointName} from './windows-desktop-session-checkpoint.mjs';
@@ -99,4 +99,18 @@ async function readManagedEvidence(client,loc,project,version,intent=undefined){
  if(Object.hasOwn(p,'checkout')&&phase!=='busy')throw Error('Unexpected checkout marker.');
  if(schema!==1||kind!=='windows-desktop-session-checkpoint'||pid!==r.pid||pipe!==r.pipe||!Number.isSafeInteger(sequence)||sequence<2||activationAllowed!==false||!isDeepStrictEqual(actual,binding))throw Error('Managed desktop checkpoint does not prove settlement.');
  return Object.freeze({binding,recordDigest:record.digest,checkpointDigest:saved.digest,checkpointName:name,pid:r.pid,startedUtc:r.startedUtc,phase,...(checkout?{checkout,pipe}:{})});
+}
+
+// A busy checkpoint can be compared, never passed to the idle restart path.
+export async function compareHeldDesktopBinding(loc,binding,check){
+ const {releaseDigest,terminalRevision,...snapshot}=binding;
+ const verify=()=>{
+  if(!hex(releaseDigest)||!hex(terminalRevision)||
+     !isDeepStrictEqual(snapshot,managedSnapshot(loc,binding.project,binding.version,false)))
+   throw Error('Installed release no longer matches the held desktop session.');
+ };
+ verify();
+ await compareHeldRelease(loc,binding,check);
+ verify();
+ return true;
 }

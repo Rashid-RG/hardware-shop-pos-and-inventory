@@ -40,11 +40,13 @@ export async function acquireMaintenanceTransactionFence(client){
  if(result.rows[0]?.acquired!==true)throw Error('Outstanding fenced transaction blocks maintenance.');
 }
 
+// Fingerprinting changes local TimeZone and DateStyle. Preserve the same instant
+// with PostgreSQL microseconds, including across transaction rollback.
 // Snapshot of the same session holding all three maintenance locks.
 // A snapshot alone is not proof of uninterrupted ownership between stages.
 export async function assertMaintenanceOwner(client,owner){
  const result=await client.query(
-  "SELECT pg_backend_pid() AS pid, backend_start::text AS started, current_database() AS database, (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS database_oid, (SELECT count(DISTINCT objid)::int FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid IN (1,2,3) AND objsubid=2 AND mode='ExclusiveLock' AND granted) AS locks FROM pg_stat_activity WHERE pid=pg_backend_pid()",
+  "SELECT pg_backend_pid() AS pid, to_char(backend_start AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US') || '+00' AS started, current_database() AS database, (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS database_oid, (SELECT count(DISTINCT objid)::int FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid IN (1,2,3) AND objsubid=2 AND mode='ExclusiveLock' AND granted) AS locks FROM pg_stat_activity WHERE pid=pg_backend_pid()",
   [HANDOFF_CLASS]);
  const row=result.rows[0];
  if(result.rows.length!==1||!Number.isSafeInteger(row?.pid)||row.pid<=0||typeof row.started!=='string'||!row.started||typeof row.database!=='string'||!row.database||typeof row.database_oid!=='string'||!/^\d{1,10}$/.test(row.database_oid)||row.locks!==3)throw Error('Complete maintenance ownership not verified.');

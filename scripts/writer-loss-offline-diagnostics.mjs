@@ -73,7 +73,19 @@ export async function offlineRecoveryDiagnostics(runtimeRoot,expected,includeRev
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  const [root,database,systemIdentifier,databaseOid]=process.argv.slice(2);
- const result=await offlineRecoveryDiagnostics(root,{database,systemIdentifier,databaseOid},true);
+ const expected={database,systemIdentifier,databaseOid};
+ const result=await offlineRecoveryDiagnostics(root,expected,true);
+ // Run only on an explicit desktop review, after the diagnostics client
+ // has disconnected. Routine status refreshes never acquire a table lock.
+ if(process.argv[6]==='--compare-held-timeout'&&process.platform==='win32'&&
+    result.reconciliation?.reviewHints?.recentInvoice==='packed-credit-compared'){
+  try{
+   const {reviewInstalledTimeout}=await import('./windows-held-timeout-review.mjs');
+   result.timeoutReview=await reviewInstalledTimeout(root,expected,result.reviewIncident);
+  }catch{
+   result.timeoutReview={state:'comparison-unavailable',startupAllowed:false,recoveryAllowed:false};
+  }
+ }
  process.stdout.write(JSON.stringify(result)+'\n');
  process.exitCode=result.state==='preflight-matched-review-required'?0:1;
 }
