@@ -27,9 +27,13 @@ jobs:
         shell: bash
         run: |
           set -eu
-          git -c core.autocrlf=false checkout-index -f -- server.ts tests/wake-scheduler.test.mjs tests/writer-observation.test.mjs tests/windows-recovery-center.test.mjs tests/fixtures/awake-timeout.patch
+          git config --local core.autocrlf false
+          for f in server.ts tests/wake-scheduler.test.mjs tests/writer-observation.test.mjs tests/windows-recovery-center.test.mjs tests/fixtures/awake-timeout.patch; do
+            git cat-file blob "HEAD:$f" > "$f"
+          done
           git apply --check tests/fixtures/awake-timeout.patch
           git apply tests/fixtures/awake-timeout.patch
+          git hash-object --no-filters server.ts
           test "$(git hash-object --no-filters server.ts)" = "1ee35fa5973a2588761e68470a214fc6a579c6fe"
       - uses: actions/setup-node@v4
         with:
@@ -61,9 +65,13 @@ jobs:
         shell: bash
         run: |
           set -eu
-          git -c core.autocrlf=false checkout-index -f -- server.ts tests/wake-scheduler.test.mjs tests/writer-observation.test.mjs tests/windows-recovery-center.test.mjs tests/fixtures/awake-timeout.patch
+          git config --local core.autocrlf false
+          for f in server.ts tests/wake-scheduler.test.mjs tests/writer-observation.test.mjs tests/windows-recovery-center.test.mjs tests/fixtures/awake-timeout.patch; do
+            git cat-file blob "HEAD:$f" > "$f"
+          done
           git apply --check tests/fixtures/awake-timeout.patch
           git apply tests/fixtures/awake-timeout.patch
+          git hash-object --no-filters server.ts
           test "$(git hash-object --no-filters server.ts)" = "1ee35fa5973a2588761e68470a214fc6a579c6fe"
       - uses: actions/setup-node@v4
         with:
