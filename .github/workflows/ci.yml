@@ -1,3 +1,4 @@
+# Dell TEST validation for 1d7f50d7: refresh after a fast server replacement and respect protected startup.
 # Dell TEST regression coverage for non-invoice notifications during held recovery.
 # TEST validation for cc9bb524554f including native device access, reconnect after sleep and the backup overview.
 # Dell TEST: verify consent preservation together with recovery and desktop navigation.
