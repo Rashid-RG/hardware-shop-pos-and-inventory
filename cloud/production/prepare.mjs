@@ -60,7 +60,12 @@ export async function prepare(input,destination){
   const dir=join(destination,role),sql=join(dir,'migrations');
   await mkdir(sql,{recursive:true,mode:0o700});
   await writeFile(join(sql,'0000_identity_guard.sql'),check,{flag:'wx'});
-  for(const file of (await readdir(source)).filter(x=>x.endsWith('.sql')).sort())
+  // Registered phone recovery is an opt-in staging experiment. Production
+  // recovery only packages the explicitly reviewed manual recovery schema.
+  const migrations=role==='account-recovery'
+   ?['0001_identity.sql','0002_device_approval.sql','0003_recovery_envelope.sql']
+   :(await readdir(source)).filter(x=>x.endsWith('.sql')).sort();
+  for(const file of migrations)
    await copyFile(new URL(file,source),join(sql,file));
   await writeFile(join(dir,'wrangler.json'),JSON.stringify(config,null,2)+'\n',{flag:'wx',mode:0o600});
  }

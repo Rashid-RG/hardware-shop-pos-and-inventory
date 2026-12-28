@@ -17,7 +17,8 @@ account-credentials/
 cloud-credentials/
 *.dpapi
 /cloud/account-broker/wrangler.toml
-/cloud/account-broker/.dev.vars
+/cloud/account-broker/.dev.vars*
+/cloud/account-broker/.wrangler/
 
 # Never commit issuer keys or customer TEST activation exchanges.
 rsn-test-private.pem

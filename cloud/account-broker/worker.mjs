@@ -1,4 +1,4 @@
-import {registeredRecovery,phoneActivity} from './registered-recovery.mjs';
+import {registeredRecovery,phoneActivity,registeredTestEnabled} from './registered-recovery.mjs';
 import {randomSecret,secretValid,sha256,verifyGoogleIdentity,googlePublicKeys} from './google-identity.mjs';
 import {validateRecoveryEnvelope} from './recovery-envelope.mjs';
 const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
@@ -95,7 +95,10 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
     pending=approved?.request_id===r.request_id;
    }catch{/* Never log tokens, OAuth codes, or identity data. */}
    if(!pending)await query(env,"UPDATE device_signin_requests SET phase='denied',nonce='',pkce_verifier='',browser_hash=NULL WHERE request_id=? AND phase='exchanging'",r.request_id).run();
-   return plain(pending?'Google identity verified. Return to ARS Distributors. Device approval is still required.':'Sign-in unavailable. Contact the registered business owner. Reference: ARS-'+diagnostic+'.',pending?200:403);
+   const next=registeredTestEnabled(env)&&!r.enrollment_hash?
+    'Google identity verified. Return to ARS Distributors and check sign-in status. Use your registered phone for recovery or a device approval code for full device authorization.':
+    'Google identity verified. Return to ARS Distributors. Device approval is still required.';
+   return plain(pending?next:'Sign-in unavailable. Contact the registered business owner. Reference: ARS-'+diagnostic+'.',pending?200:403);
   }
   // An existing, non-revoked device can issue an approval code only for
   // a pending Google-verified request belonging to the same owner revision.

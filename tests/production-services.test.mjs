@@ -32,6 +32,8 @@ test('generate two isolated, disabled services without storing credentials or re
    const sql=join(folder,'migrations');
    for(const file of (await readdir(sql)).sort())db.exec(await readFile(join(sql,file),'utf8'));
    assert.equal(db.prepare('SELECT enabled FROM ars_production_binding').get().enabled,0);
+   assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name LIKE 'registered_recovery%'").get().n,0);
+   assert.equal(Object.hasOwn(config.vars,'REGISTERED_RECOVERY_TEST'),false);
    assert.equal(db.prepare('SELECT COUNT(*) n FROM '+table).get().n,0);
   }finally{db.close();}
  }

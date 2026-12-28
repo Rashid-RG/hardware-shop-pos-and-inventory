@@ -11,6 +11,22 @@ concurrency:
   group: ars-disaster-recovery-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  registered-worker-local:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check private staging configuration and production separation
+        run: node --test tests/registered-staging.test.mjs tests/production-services.test.mjs
+      - name: Install Wrangler only in the temporary runner directory
+        run: npm install --prefix "$RUNNER_TEMP/ars-worker-tools" --no-audit --no-fund --ignore-scripts wrangler@4
+      - name: Dry-run packaging and exercise the Worker in local D1
+        run: node tests/registered-worker.local.mjs
   account-and-browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

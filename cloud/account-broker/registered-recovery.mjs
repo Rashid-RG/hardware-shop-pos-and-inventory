@@ -44,10 +44,15 @@ const signedIn=`SELECT 1 FROM device_signin_requests r JOIN business_owners o ON
  AND r.owner_id=registered_recovery.owner_id AND r.owner_revision=registered_recovery.owner_revision
  AND NOT EXISTS(SELECT 1 FROM authorized_devices WHERE request_id=r.request_id)`;
 
+// Production supports custom domains without a production label.
+export const registeredTestEnabled=env=>env.REGISTERED_RECOVERY_TEST==='true'&&
+ !['SERVICE_ROLE','SERVICE_ID','PRODUCTION_ENABLED','WORKERS_SUBDOMAIN'].some(k=>Object.hasOwn(env,k))&&
+ !/production/i.test(env.PUBLIC_ORIGIN);
+
 // Only an approved PC may read the registered owner's two activity timestamps.
 // Failure of this optional TEST query must leave manual recovery available.
 export async function phoneActivity(env,one,deviceId,credential,at){
- if(env.REGISTERED_RECOVERY_TEST!=='true'||/production/i.test(env.PUBLIC_ORIGIN))return {};
+ if(!registeredTestEnabled(env))return {};
  const result=await one(env,`SELECT a.last_attempt,
   (SELECT MAX(claimed_at) FROM registered_recovery_claims c WHERE c.owner_id=a.owner_id AND c.owner_revision=a.owner_revision) AS last_claim
   FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision
@@ -58,7 +63,7 @@ export async function phoneActivity(env,one,deviceId,credential,at){
 
 export async function registeredRecovery(action,b,{env,one,now,idOk}){
  const secret=env.REGISTERED_RECOVERY_KEY;
- requireValid(env.REGISTERED_RECOVERY_TEST==='true'&&!/production/i.test(env.PUBLIC_ORIGIN)&&secretValid(secret)&&secret!==env.GOOGLE_CLIENT_SECRET);
+ requireValid(registeredTestEnabled(env)&&secretValid(secret)&&secret!==env.GOOGLE_CLIENT_SECRET);
  const fields=action==='enroll'?['deviceId','otp','seed','envelope','recoveryCode']:action==='recover'?['requestId','otp']:['requestId'];
  requireValid(Object.keys(b).sort().join(',')===[...fields,'deviceVerifier','email'].sort().join(',')&&secretValid(b.deviceVerifier));
  const email=normalizedEmail(b.email),hash=await sha256(b.deviceVerifier);
