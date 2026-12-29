@@ -58,9 +58,13 @@ test('TEST customer invoice queue shares a single PostgreSQL record across check
    await c.query('UPDATE checkout_stock SET pieces=pieces-1');
    assert.equal(await queueTestInvoiceAtSale(c,{shopId:'s',customerId:'no-mail',id:'paper-sale'}),false);
    await c.query('COMMIT');
-   assert.equal((await c.query('SELECT pieces FROM checkout_stock')).rows[0].pieces,1076);
-   assert.equal((await c.query("SELECT id FROM sales_transactions WHERE id='paper-sale'")).rowCount,1);
-   assert.equal((await c.query("SELECT id FROM ars_customer_email_outbox WHERE customer_id='no-mail'")).rowCount,0);
+   // Verify the committed sale and stock together on the same temporary schema.
+   await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   try{
+    assert.equal((await c.query('SELECT pieces FROM checkout_stock')).rows[0].pieces,1076);
+    assert.equal((await c.query("SELECT id FROM sales_transactions WHERE id='paper-sale'")).rowCount,1);
+    assert.equal((await c.query("SELECT id FROM ars_customer_email_outbox WHERE customer_id='no-mail'")).rowCount,0);
+   }finally{await c.query('ROLLBACK');}
   }finally{c.release();}
   assert.equal(await requestTestInvoice(pool,req),'pending');
   await pool.query("INSERT INTO ars_customer_email_attempts SELECT shop_id,id,'accepted' FROM ars_customer_email_outbox");
