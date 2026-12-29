@@ -416,6 +416,19 @@ jobs:
           node -e "const p=require('./package.json'), l=require('./package-lock.json'); if (!p.version || p.version!==l.version || p.version!==l.packages[''].version) throw Error('Application version mismatch')"
       - name: Install locked dependencies
         run: npm ci
+      - name: Check live CNY and USD reference quotes for the TEST planner
+        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        # A provider outage must not prevent offline use. Validation and offline tests below are mandatory.
+        continue-on-error: true
+        run: |
+          node --import tsx --input-type=module <<'JS'
+          import {createImportRateLookup} from './backend/importExchangeRate.ts';
+          const lookup = createImportRateLookup();
+          for (const base of ['CNY','USD']) {
+            const quote = await lookup(base);
+            console.log('Validated', base, quote.quote, quote.date);
+          }
+          JS
       # The workspace suite holds a checkout across suspend and resume until encrypted draft cleanup finishes.
       - name: Check unfinished drafts, import estimates, resume after restart and confirmed saves
         if: (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'))

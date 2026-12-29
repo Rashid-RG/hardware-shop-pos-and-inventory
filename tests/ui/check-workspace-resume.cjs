@@ -16,8 +16,15 @@ async function fixture(){
  const secret='a1'.repeat(32);
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  let writes=0,saves=0;
+ let offline=false,finishLate,delayRate=false;
  window.fetch=async(url,options={})=>{
   if((options.method||'GET')!=='GET'){writes++;throw Error('Unexpected write');}
+  if(url.startsWith('/api/ars/import-rate/')){
+   if(offline)throw Error('Offline');
+   const base=url.split('/').pop();
+   if(delayRate)await new Promise(resolve=>{finishLate=resolve;});
+   return Response.json({base,quote:'LKR',rate:base==='USD'?300:42.1,date:'2026-01-02'});
+  }
   return Response.json(url==='/api/work-recovery/key'?{key:secret}:[]);
  };
  const observe=createResumeJournal(await openVault(secret,localStorage,true),()=>{throw Error('Storage failure');});
@@ -42,7 +49,7 @@ async function fixture(){
  function Shell({start}){
   const [tab,select]=React.useState(start);
   return React.createElement(WorkRecovery,{shop:'shop-main',token:'fixture',navigation:{tab,select,allowed,enabled:true}},
-   tab==='imports'?React.createElement(Planner):
+   tab==='imports'?React.createElement(Planner,{authToken:'fixture',shopId:'shop-main'}):
    tab==='products'?React.createElement(Products,{currentRole:'Super Admin',authToken:'fixture',products:[item],
     onEditProduct:async(id,data)=>{if(id!==item.id||data.name!=='Updated part'||data.expectedStockQuantity!==5)throw Error('Product changed');productsSaved++;}}):
    tab!=='dashboard'?React.createElement(Directory,{viewMode:tab,customers:records,employees:[],transactions:[],customerCreditPayments:[],
@@ -139,8 +146,12 @@ async function fixture(){
   await wait('remembered currency',async()=>(await observe.read(allowed))?.form?.currency===value);
   await wait('settled workspace',()=>!document.body.innerText.includes('Saving recovery changes'));
  };
+ const rate=()=>document.querySelector('input[type="number"]');
+ await wait('automatic yuan rate',()=>rate()?.value==='42.1'&&document.body.innerText.includes('2026-01-02'));
  await choose('LKR');
+ if(rate().value!=='1'||!rate().readOnly)throw Error('LKR must always use 1');
  await choose('USD');
+ await wait('automatic dollar rate',()=>rate().value==='300');
  if((await active()).length||document.body.innerText.includes('Unfinished entries'))throw Error('Currency alone created a draft');
  fill(sku(),'TEST-1');
  await wait('first item saved',async()=>(await active())[0]?.fields.lines?.[0].sku==='TEST-1'&&(await observe.read(allowed))?.focus);
@@ -157,7 +168,23 @@ async function fixture(){
  fill(sku(),'');
  await wait('cleared estimate retired',async()=>(await active()).length===1&&!document.body.innerText.includes('Unfinished entries'));
  if((await active())[0].slot!=='edit-old-empty'||writes)throw Error('Unexpected deletion or submission');
- close(reopened);document.body.dataset.result='passed';
+ offline=true;
+ await choose('USD');
+ await wait('offline manual entry',()=>rate().value===''&&document.body.innerText.includes('Rate unavailable'));
+ fill(rate(),'311.2');
+ await wait('manual rate saved',async()=>(await observe.read(allowed))?.form?.exchangeRateLkr===311.2&&(await active()).length===2);
+ close(reopened);
+ offline=false;
+ const manual=launch('dashboard');
+ await wait('manual rate restored',()=>rate()?.value==='311.2'&&currency()?.value==='USD');
+ delayRate=true;
+ await choose('CNY');
+ await wait('in-flight rate',()=>finishLate);
+ fill(rate(),'43');
+ finishLate();
+ await pause(150);
+ if(rate().value!=='43'||writes)throw Error('Late quote replaced a manual rate or triggered a write');
+ close(manual);document.body.dataset.result='passed';
 }
 async function run(){
  const code=require('esbuild').buildSync({stdin:{contents:'('+fixture.toString()+')().catch(e=>document.body.dataset.error=e.message)',resolveDir:process.cwd()},loader:{'.svg':'dataurl'},jsx:'automatic',bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text;

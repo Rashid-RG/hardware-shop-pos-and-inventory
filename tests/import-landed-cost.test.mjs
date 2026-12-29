@@ -2,6 +2,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { estimateImportLandedCost, isEmptyImportEstimate } from '../src/utils/importLandedCost.ts';
+import { createImportRateLookup } from '../backend/importExchangeRate.ts';
+
+test('dated LKR reference quotes use fixed destinations, share requests and expire by currency', async () => {
+  let now = Date.parse('2026-01-02T12:00:00Z');
+  const calls = [];
+  const lookup = createImportRateLookup(async (url, options) => {
+    calls.push(url);
+    assert.deepEqual(options.headers, {Accept:'application/json'});
+    assert.equal(options.redirect, 'error');
+    const base = url.includes('USD') ? 'USD' : 'CNY';
+    return Response.json({base, quote:'LKR', rate:base==='USD'?300:42.1, date:'2026-01-02'});
+  }, () => now);
+  assert.deepEqual(await Promise.all([lookup('CNY'),lookup('CNY')]),Array(2).fill({base:'CNY',quote:'LKR',rate:42.1,date:'2026-01-02'}));
+  assert.equal((await lookup('USD')).rate,300);
+  await lookup('CNY');
+  await assert.rejects(lookup('../bad'));
+  assert.deepEqual(calls,['https://api.frankfurter.dev/v2/rate/CNY/LKR','https://api.frankfurter.dev/v2/rate/USD/LKR']);
+  now+=900001;
+  await lookup('USD');
+  assert.equal(calls.length,3);
+});
+
+test('bad, stale or unavailable rates allow a later retry without a 1:1 fallback',async()=>{
+  const good={base:'USD',quote:'LKR',rate:302.5,date:'2026-01-02'};
+  const invalid=[{base:'CNY'},{quote:'USD'},{rate:0},{rate:'302'},{date:'2025-12-11'},{date:'2026-01-09'},{date:'invalid'}];
+  let n=0;
+  const lookup=createImportRateLookup(async()=>{
+    if(++n===1)throw Error('offline');
+    if(n===2)return new Response(null,{status:503});
+    return Response.json({...good,...invalid[n-3]});
+  },()=>Date.parse('2026-01-03T00:00:00Z'));
+  for(let i=0;i<invalid.length+2;i++)await assert.rejects(lookup('USD'));
+  assert.deepEqual(await lookup('USD'),good);
+});
 
 test('currency selection and blank rows alone are not unfinished import estimates', () => {
   const line = {sku:'', description:'', quantity:1, unitForeign:0};

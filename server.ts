@@ -138,6 +138,7 @@ import { baseQuantity, sellingTierRate } from './src/utils/unitConversion';
 import { initPartialReceivingTables, receivePartialOrder } from './backend/partialReceiving';
 import {initImportShipmentTables} from './backend/importShipmentSchema';
 import { initLandedCostTables, previewLandedCost, approveLandedCost } from './backend/landedCost';
+import {createImportRateLookup} from './backend/importExchangeRate';
 import { inventoryValuation, inventoryCostHistory } from './backend/inventoryValuation';
 import { initReceivableAging, receivableAging, registerInvoiceDueDate } from './backend/receivableAging';
 import {initHistoricalReceivables,listHistoricalReceivables,registerHistoricalReceivable,reviewHistoricalReceivable,activateHistoricalReceivable,collectHistoricalReceivable,listHistoricalPayments} from './backend/historicalReceivables';
@@ -10582,6 +10583,15 @@ app.post('/api/ars/purchases/:id/receipts',requireRole(['Super Admin','Store Man
     }
     res.status(result.repeated?200:201).json(result);
   }catch(error){res.status(409).json({error:(error as Error).message});}
+});
+
+const importRate = createImportRateLookup();
+app.get('/api/ars/import-rate/:currency', requireRole(['Super Admin','Store Manager']), async (req, res) => {
+  const {currency} = req.params;
+  res.set('Cache-Control','no-store');
+  if (currency!=='CNY' && currency!=='USD') return res.status(400).json({error:'Unsupported currency'});
+  try {res.json(await importRate(currency));}
+  catch {res.status(502).json({error:'Reference rate unavailable. Enter a rate manually.'});}
 });
 
 app.get('/api/ars/import-shipments', requireRole(['Super Admin','Store Manager','Inventory Staff']), async (req, res) => {

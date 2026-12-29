@@ -1878,7 +1878,7 @@ export default function App() {
               )}
 
               {activeTab === 'imports' && ['Super Admin', 'Store Manager'].includes(currentRole) && (
-                <ImportCostPlanner />
+                <ImportCostPlanner authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} />
               )}
 
               {(activeTab === 'shipments' || activeTab === 'warehouse-receiving') &&
