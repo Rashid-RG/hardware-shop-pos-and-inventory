@@ -24,6 +24,8 @@ export default function ImportCostPlanner({authToken,shopId}:{authToken:string;s
   const estimate = {currency,exchangeRateLkr,freightLkr,dutiesLkr,clearanceLkr,otherLkr,lines};
   // Looking up a price is not an edit. A typed rate or any item/cost still needs a draft.
   const hasDetails = !isEmptyImportEstimate({...estimate,exchangeRateLkr:1});
+  // Retiring an empty draft clears its old bookmark. Save the new currency afterwards.
+  useWorkCopy('Import estimate',true,estimate,undefined,false,hasDetails || (!!rate.manual && rate.value!==''));
   useResumeForm({...estimate,workspace,rateDate:rate.date,manualRate:rate.manual},s=>{
     setCurrency(s.currency);
     const saved = Number(s.exchangeRateLkr);
@@ -36,7 +38,6 @@ export default function ImportCostPlanner({authToken,shopId}:{authToken:string;s
     setDutiesLkr(s.dutiesLkr);setClearanceLkr(s.clearanceLkr);setOtherLkr(s.otherLkr);
     setLines(s.lines);setWorkspace(s.workspace);
   });
-  useWorkCopy('Import estimate',true,estimate,undefined,false,hasDetails || (!!rate.manual && rate.value!==''));
 
   useEffect(()=>{
     if (!rate.loading || currency==='LKR') return;

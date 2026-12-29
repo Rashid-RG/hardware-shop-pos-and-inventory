@@ -430,7 +430,7 @@ jobs:
           }
           JS
       # The workspace suite holds a checkout across suspend and resume until encrypted draft cleanup finishes.
-      - name: Check unfinished drafts, import estimates, resume after restart and confirmed saves
+      - name: Check unfinished drafts, currency changes, resume after restart and confirmed saves
         if: (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'))
         run: |
           node --test tests/work-recovery.test.mjs tests/workspace-resume.test.mjs tests/ars-customer-workspace.test.mjs tests/ars-staff-unsaved-editor.test.mjs tests/ars-product-unsaved-editor.test.mjs tests/ars-accounting-editor-modernization.test.mjs

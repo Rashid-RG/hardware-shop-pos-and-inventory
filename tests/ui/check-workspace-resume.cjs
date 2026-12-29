@@ -143,7 +143,7 @@ async function fixture(){
   const select=await wait('import currency',currency);
   select.value=value;
   select.dispatchEvent(new Event('change',{bubbles:true}));
-  await wait('remembered currency',async()=>(await observe.read(allowed))?.form?.currency===value);
+  await wait('remembered currency '+value,async()=>(await observe.read(allowed))?.form?.currency===value);
   await wait('settled workspace',()=>!document.body.innerText.includes('Saving recovery changes'));
  };
  const rate=()=>document.querySelector('input[type="number"]');
@@ -180,6 +180,9 @@ async function fixture(){
  delayRate=true;
  await choose('CNY');
  await wait('in-flight rate',()=>finishLate);
+ const switched=await observe.read(allowed);
+ if(switched?.focus || switched?.form?.currency!=='CNY' || switched.form.exchangeRateLkr!==0)
+  throw Error('Previous manual rate remained attached after switching currency');
  fill(rate(),'43');
  finishLate();
  await pause(150);
