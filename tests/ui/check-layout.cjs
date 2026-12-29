@@ -52,6 +52,7 @@ global.stockSample=[
   sharedStockUnits:{baseUnit:'Piece',units:[{id:'box',label:'Box',baseUnits:12}]}},
  {id:'demo-long',name:'Hardware '+('X'.repeat(72)),sku:'SKU'+'1'.repeat(60),location:'Rack'+'A'.repeat(40),category:'Hardware',quantity:1,reorderLevel:10}
 ];
+const stockOnly=process.argv.includes('--stock-only');
 const screens={};
 const extra=[
  ['customer-outstandings','bill-register','Customer bills'],
@@ -61,6 +62,7 @@ const extra=[
  ['login','recovery','Account recovery'],['login','invalid','Login error'],['pos','offline','Offline billing'],
  ['pos','isReviewOpen','Invoice review'],['customers','isCustOpen','Add customer'],['customers','file','Customer file'],['staff','isEmpOpen','Add staff'],['products','isFormOpen','Product editor'],['products','isCategoryModalOpen','Categories'],['inventory','isAdjustOpen','Stock adjustment'],['inventory','isLedgerFocused','Stock ledger'],['purchases','isSupOpen','Add supplier'],['purchases','isPOOpen','Purchase order'],['shipments','registerOpen','Incoming shipment'],['accounting','isExpOpen','Expense editor']];
 for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,login:'Login',registration:'Business setup'}).map(([page,title])=>[page,page,title]),...extra]){
+ if(stockOnly&&scenario!=='inventory')continue;
  global.scenario=scenario;
  global.page=page;global.viewer=['login','registration'].includes(page)?null:{name:'Demo Owner',role:page==='my-collections'?'Cashier':'Super Admin',email:'sample@example.invalid'};
  try{
@@ -71,6 +73,8 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
  screens[scenario]={name,html};
  }catch(e){throw new Error(scenario+': '+e.message);}
 }
+ if(stockOnly&&!screens.inventory)throw Error('Missing stock screen');
+ if(!stockOnly){
  if(!screens['customer-outstandings']?.html.includes('Receive payment'))throw Error('Missing customer balances sample');
  for(const id of ['login','registration','owner-account','restore-business','recovery','other-business']){
   if(!screens[id].html.includes('RS Nextward ERP')||/ARS Distributors|ARS official logo/i.test(screens[id].html))throw Error('Unexpected branding: '+id);
@@ -79,15 +83,16 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
  if(!screens.license.html.includes('Download license request')||!screens.license.html.includes('Choose license file')||screens.license.html.includes('ars-setup-password')||!screens['license-ready'].html.includes('TEST license verified'))throw Error('Activation screens are missing');
  if(!screens.registration.html.includes('Invoice header preview')||screens['restore-business'].html.includes('setup-logo-upload'))throw Error('Incorrect business branding controls');
  if(!screens.registration.html.includes('Business name')||!screens['owner-account'].html.includes('ars-setup-password')||screens['restore-business'].html.includes('Invoice prefix'))throw Error('Wrong setup step');
+ }
  const pages=Object.fromEntries(Object.entries(screens).map(([k,v])=>[k,v.html]));
- if(!pages.recovery.includes('forgot-password-title')||!pages.offline.includes('Connection temporarily unavailable'))throw Error('Missing recovery or offline state');
+ if(!stockOnly&&(!pages.recovery.includes('forgot-password-title')||!pages.offline.includes('Connection temporarily unavailable')))throw Error('Missing recovery or offline state');
  const assets='dist/assets';
  const css=fs.readFileSync(path.join(assets,fs.readdirSync(assets).find(s=>/^index-.*css$/.test(s))),'utf8').replace(/@import "[^"]*";/g,'');
  if(css.includes('fonts.googleapis.com')||!css.includes('.flex{display:flex}'))throw Error('Unexpected stylesheet prefix: '+css.slice(0,80));
  console.log('Synthetic screens:',Object.keys(pages).length);
  if(!process.argv.includes('--render-only')){
   fs.mkdirSync('ui-review',{recursive:true});
-  for(const [id,w,h] of [['registration',1280,650],['registration',1024,530],['owner-account',1024,576]]){
+  for(const [id,w,h] of stockOnly?[['inventory',1280,720],['inventory',1024,768],['inventory',390,844]]:[['registration',1280,650],['registration',1024,530],['owner-account',1024,576]]){
    const preview=path.join(dir,'setup.html');
    fs.writeFileSync(preview,`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src data:;style-src 'unsafe-inline'"><style>${css}</style><body>${pages[id]}`);
    execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=1000','--window-size='+w+','+h,'--screenshot='+path.resolve('ui-review',id+'-'+w+'x'+h+'.png'),require('node:url').pathToFileURL(preview).href],{timeout:60000,stdio:'ignore'});
@@ -163,6 +168,7 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
   delete result.logo;
   console.log(w,h,result);
   if(result.problems.length||result.report.length)process.exitCode=1;
+  if(stockOnly)continue;
   // Only synthetic, static markup is photographed. No server or sign-in.
   const columns=w<600?5:3, cell=w<600?240:480;
   const ratio=cell/w, row=Math.ceil(h*ratio)+30;
