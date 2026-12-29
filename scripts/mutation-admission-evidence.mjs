@@ -161,6 +161,7 @@ export const desktopReadOnlyRoutes=Object.freeze([
  "/backup/local-download",
  "/admin/test-subscription",
  "/admin/cloud-account",
+ "/admin/cloud-account/maintenance-status",
  "/db-admin/tables",
  "/db-admin/table/:tableName",
  "/ledger/opening-proposals/:id/readiness",
@@ -296,6 +297,16 @@ export function isAuditedDesktopReadRequest(method,route){
  return method==='GET'&&(route==='/invoice-draft'||routeMatches(route));
 }
 const readScope=new AsyncLocalStorage();
+// This operation may renew a local device receipt. It has no sales, payment,
+// inventory, account setup or database write authority. A dedicated matcher
+// keeps all POST routes out of the general read-only GET allowlist.
+export function isDeviceMaintenanceRequest(method,route){
+ return method==='POST'&&route==='/admin/cloud-account/maintain';
+}
+export function withDeviceMaintenanceScope(method,route,dispatch){
+ if(!isDeviceMaintenanceRequest(method,route))throw Error('Device maintenance route required.');
+ return readScope.run(true,dispatch);
+}
 export function withAuditedDesktopReadScope(method,route,dispatch){
  if(method!=='GET'||!routeMatches(route))throw Error('Unaudited desktop read scope.');
  return readScope.run(true,dispatch);

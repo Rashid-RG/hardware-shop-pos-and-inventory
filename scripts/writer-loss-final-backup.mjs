@@ -54,10 +54,10 @@ async function retainReport(root,result){
 export async function createVerifiedIncidentBackup(root,expected,confirmation){
  return verifiedBackup(root,expected,confirmation,null);
 }
-// A signed, selected v1.1.12 Windows review may request the existing
+// A signed, selected v1.1.13 Windows review may request the existing
 // backup operation. The native supervisor remains the original installation.
 export async function createOwner112Backup(root,expected,confirmation,selected){
- if(process.platform!=='win32'||selected?.version!=='1.1.12')throw Error('Selected Windows release required.');
+ if(process.platform!=='win32'||selected?.version!=='1.1.13')throw Error('Selected Windows release required.');
  return verifiedBackup(root,expected,confirmation,selected);
 }
 async function verifiedBackup(root,expected,confirmation,selected){
@@ -76,8 +76,8 @@ async function verifiedBackup(root,expected,confirmation,selected){
   if(selected){
    const check=async()=>{
     const actual=await readWindowsInstalledSelection(loc);
-    if(!same(entryProject,join(loc.state,'prepared-releases','1.1.12'))||!same(actual.project,entryProject)||
-     actual.version!=='1.1.12'||actual.digest!==selected.digest||actual.serverDigest!==selected.serverDigest||
+    if(!same(entryProject,join(loc.state,'prepared-releases','1.1.13'))||!same(actual.project,entryProject)||
+     actual.version!=='1.1.13'||actual.digest!==selected.digest||actual.serverDigest!==selected.serverDigest||
      (await record(join(loc.state,'runtime-registration.json'))).digest!==registration.digest)throw Error('Owner backup selection changed.');
    };
    checkSelection=check;

@@ -94,7 +94,7 @@ import {transferLiveFullOutageWriter,observeFullOutageIdleDatabase,retryIdleOuta
 import {captureIdleTableEvidence,captureIdleCatalogEvidence} from './scripts/idle-table-content-evidence.mjs';
 import {captureIdleProjection,readIdleProjectionBaseline} from './scripts/desktop-idle-projection-baseline.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
-import {createMutationAdmissionTracker, bindAdmittedDesktopResponse, isAuditedDesktopReadRequest, withAuditedDesktopReadScope, desktopReadScopeActive} from './scripts/mutation-admission-evidence.mjs';
+import {createMutationAdmissionTracker, bindAdmittedDesktopResponse, isAuditedDesktopReadRequest, withAuditedDesktopReadScope, desktopReadScopeActive, isDeviceMaintenanceRequest, withDeviceMaintenanceScope} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
 import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
@@ -3393,6 +3393,13 @@ app.use('/api', (req, res, next) => {
     return res.status(503).json({ error: 'Database recovery required. Writes are temporarily disabled.' });
   }
 
+  // Only the installed TEST device renewal may wait on its broker outside
+  // the business queue. Keep authentication, owner checks, the account lock,
+  // and the database activity fence. SQL is forced READ ONLY at checkout.
+  if (desktopCheckpoint && process.platform==='win32' && testServiceBuild &&
+      isDeviceMaintenanceRequest(req.method,req.path)) {
+    return withDeviceMaintenanceScope(req.method,req.path,next);
+  }
   mutationAdmission.queued(res);
   writerActivityEpoch++;
   pendingMutationRequests++;
@@ -3466,6 +3473,7 @@ app.use('/api', (req, res, next) => {
 // Only a still-open admitted desktop mutation may recheck its own lock.
 app.use('/api',(req,res,next)=>{
   if(!desktopCheckpoint||!['POST','PUT','PATCH','DELETE'].includes(req.method)||driveWizardRequest(req.method,req.path))return next();
+  if(desktopReadScopeActive()&&isDeviceMaintenanceRequest(req.method,req.path))return next();
   const request={open:true,wakeRead:false};
   const close=()=>{request.open=false;};
   res.once('close',()=>mutationAdmission.onInterruptedResponse(res,close));

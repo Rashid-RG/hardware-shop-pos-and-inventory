@@ -677,6 +677,13 @@ jobs:
           ref: dd574afeb8d9cf42e74ea6b429cf418b596615de
           path: .ars-previous-1110
           persist-credentials: false
+      - name: Check out the signed Dell TEST 1.1.12 source for the 1.1.13 rehearsal
+        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        uses: actions/checkout@v4
+        with:
+          ref: 6bb669c64b1c08c2398fe14524803c376e22bcd9
+          path: .ars-previous-1112
+          persist-credentials: false
       - name: Rehearse database upgrades to the recovery build with rollback and encrypted restore
         if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'))))
         env:
@@ -688,6 +695,7 @@ jobs:
           bases=(1.0.52 1.1.5)
           if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1110-registered-recovery-test" ]]; then bases+=(1.1.9); fi
           if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1111-awake-timeout-test" || "$GITHUB_REF" == "refs/heads/codex/ars-1111-packed-credit-review-test" || "$GITHUB_REF" == "refs/heads/codex/ars-1112-single-owner-recovery-test" ]]; then bases+=(1.1.9 1.1.10); fi
+          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1112-single-owner-recovery-test" ]]; then bases+=(1.1.12); fi
           for base in "${bases[@]}"; do
             ARS_UPGRADE_FROM="$base" node --import tsx --test tests/upgrade-052-053.integration.mjs
           done
@@ -919,7 +927,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Check account device maintenance across interruption and remount
         if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
-        run: node --test tests/cloud-account-automation.test.mjs
+        run: node --test tests/cloud-account-automation.test.mjs tests/device-billing-continuity.test.mjs
       - name: Verify autosave and draft retirement after a confirmed invoice
         run: node --test tests/transaction-fence-pool.test.mjs tests/ars-write-and-entry-autosave.test.mjs tests/ars-invoice-metadata-cash-shift-guards.test.mjs
       - name: Reject restart confirmation during incomplete wake checks
