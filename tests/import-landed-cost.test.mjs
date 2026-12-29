@@ -1,7 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { estimateImportLandedCost } from '../src/utils/importLandedCost.ts';
+import { estimateImportLandedCost, isEmptyImportEstimate } from '../src/utils/importLandedCost.ts';
+
+test('currency selection and blank rows alone are not unfinished import estimates', () => {
+  const line = {sku:'', description:'', quantity:1, unitForeign:0};
+  const blank = {currency:'LKR', exchangeRateLkr:1, freightLkr:0, dutiesLkr:0, clearanceLkr:0, otherLkr:0, lines:[line]};
+  for (const currency of ['CNY','USD','LKR']) {
+    assert.ok(isEmptyImportEstimate({...blank, currency, lines:[line, {...line, description:'  '}]}));
+  }
+  for (const key of ['exchangeRateLkr','freightLkr','dutiesLkr','clearanceLkr','otherLkr','futureCharge']) {
+    assert.equal(isEmptyImportEstimate({...blank, [key]:5}), false, key);
+  }
+  for (const change of [{sku:'A'}, {description:'Bolt'}, {quantity:2}, {unitForeign:0.01}, {note:'Keep'}]) {
+    assert.equal(isEmptyImportEstimate({...blank, lines:[line, {...line,...change}]}), false);
+  }
+});
 
 test('allocates import freight, duty and clearing accurately in LKR', () => {
   const estimate = estimateImportLandedCost({

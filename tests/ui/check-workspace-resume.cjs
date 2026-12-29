@@ -10,6 +10,7 @@ async function fixture(){
  const {openVault}=require('./src/utils/workRecovery.mjs');
  const {createResumeJournal}=require('./src/utils/workspaceResume.mjs');
  const Products=require('./src/components/ProductManagementView.tsx').default;
+ const Planner=require('./src/components/ImportCostPlanner.tsx').default;
  const item={id:'p1',shopId:'shop-main',name:'Demo part',sku:'PT-100',barcode:'100231',brand:'Example',category:'Tools',costPrice:25,sellingPrice:30,quantity:5,reorderLevel:1,warranty:'',description:'Test',status:'Active',variants:[]};
  let productsSaved=0;
  const secret='a1'.repeat(32);
@@ -20,7 +21,7 @@ async function fixture(){
   return Response.json(url==='/api/work-recovery/key'?{key:secret}:[]);
  };
  const observe=createResumeJournal(await openVault(secret,localStorage,true),()=>{throw Error('Storage failure');});
- const allowed=['customers','dashboard','employees','products'];
+ const allowed=['customers','dashboard','employees','products','imports'];
  const records=['one','two'].map(id=>({id,name:'Demo '+id,shopId:'shop-main',purchaseCount:0,phone:'',email:'',address:'',creditLimit:0,creditBalance:0}));
  let staffSaves=0,limitCalls=0;
  const fill=(input,value)=>{
@@ -41,6 +42,7 @@ async function fixture(){
  function Shell({start}){
   const [tab,select]=React.useState(start);
   return React.createElement(WorkRecovery,{shop:'shop-main',token:'fixture',navigation:{tab,select,allowed,enabled:true}},
+   tab==='imports'?React.createElement(Planner):
    tab==='products'?React.createElement(Products,{currentRole:'Super Admin',authToken:'fixture',products:[item],
     onEditProduct:async(id,data)=>{if(id!==item.id||data.name!=='Updated part'||data.expectedStockQuantity!==5)throw Error('Product changed');productsSaved++;}}):
    tab!=='dashboard'?React.createElement(Directory,{viewMode:tab,customers:records,employees:[],transactions:[],customerCreditPayments:[],
@@ -125,7 +127,37 @@ async function fixture(){
  if(productsSaved||writes)throw Error('Product save replayed');
  document.querySelector('#btn-submit-prod').click();
  await wait('product saved once',async()=>productsSaved===1&&!product()&&!(await active()).length);
- close(productRestart);document.body.dataset.result='passed';
+ close(productRestart);
+ await observe.save('imports');
+ const planner=launch('dashboard');
+ const currency=()=>document.querySelector('select');
+ const sku=()=>document.querySelector('[aria-label="SKU"]');
+ const choose=async value=>{
+  const select=await wait('import currency',currency);
+  select.value=value;
+  select.dispatchEvent(new Event('change',{bubbles:true}));
+  await wait('remembered currency',async()=>(await observe.read(allowed))?.form?.currency===value);
+  await wait('settled workspace',()=>!document.body.innerText.includes('Saving recovery changes'));
+ };
+ await choose('LKR');
+ await choose('USD');
+ if((await active()).length||document.body.innerText.includes('Unfinished entries'))throw Error('Currency alone created a draft');
+ fill(sku(),'TEST-1');
+ await wait('first item saved',async()=>(await active())[0]?.fields.lines?.[0].sku==='TEST-1'&&(await observe.read(allowed))?.focus);
+ await choose('LKR');
+ await wait('updated estimate',async()=>(await active())[0]?.fields.currency==='LKR');
+ close(planner);
+ // A currency-only draft from a previous version must not inflate the count.
+ const blank={currency:'LKR',exchangeRateLkr:1,freightLkr:0,dutiesLkr:0,clearanceLkr:0,otherLkr:0,
+  lines:[{sku:'',description:'',quantity:1,unitForeign:0}]};
+ await drafts.put('edit-old-empty','Import estimate',blank);
+ const reopened=launch('dashboard');
+ await wait('estimate restored',()=>sku()?.value==='TEST-1'&&currency()?.value==='LKR');
+ await wait('only real estimate counted',()=>document.body.innerText.includes('Unfinished entries (1)'));
+ fill(sku(),'');
+ await wait('cleared estimate retired',async()=>(await active()).length===1&&!document.body.innerText.includes('Unfinished entries'));
+ if((await active())[0].slot!=='edit-old-empty'||writes)throw Error('Unexpected deletion or submission');
+ close(reopened);document.body.dataset.result='passed';
 }
 async function run(){
  const code=require('esbuild').buildSync({stdin:{contents:'('+fixture.toString()+')().catch(e=>document.body.dataset.error=e.message)',resolveDir:process.cwd()},loader:{'.svg':'dataurl'},jsx:'automatic',bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text;

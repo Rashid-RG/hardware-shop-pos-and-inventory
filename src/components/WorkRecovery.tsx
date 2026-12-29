@@ -1,5 +1,6 @@
 import React,{createContext,useContext,useLayoutEffect,useRef,useState} from 'react';
 import {openVault,workSnapshot} from '../utils/workRecovery.mjs';
+import {isEmptyImportEstimate} from '../utils/importLandedCost';
 import {createResumeJournal} from '../utils/workspaceResume.mjs';
 import {ResumeContext} from './WorkspaceResume';
 import {desktopCloseBridge} from '../utils/desktopCloseBridge.mjs';
@@ -120,11 +121,14 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
  const retired=useRef(new Set<string>());
  const [older,setOlder]=useState(false),[showOlder,setShowOlder]=useState(false);
  const inList=(item:Item)=>item.at>0&&item.slot.startsWith('edit-');
+ // Keep pre-update currency-only copies in storage until their normal expiry.
+ const emptyPlanner=(item:Item)=>inList(item)&&item.title==='Import estimate'&&item.fields&&isEmptyImportEstimate(item.fields);
  const index=(list:Item[])=>{
-  const known=list.filter(row=>!retired.current.has(row.slot));
+  const known=list.filter(row=>!retired.current.has(row.slot)&&!emptyPlanner(row));
   setOlder(known.some(row=>!inList(row)));
   for(const item of known)if(inList(item))slots.current.add(item.slot);
   setCount(slots.current.size);
+  return known;
  };
  const flushRemoval=async(slot:string)=>{
   const bound=vault.current,job=removals.current.get(slot);
@@ -241,7 +245,9 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
        if(saved.focus){
         const row=(await v.list(true)).find(item=>item.slot===saved.focus&&inList(item));
         if(controller.signal.aborted)return;
-        if(row&&!opened.current)original.current=row;
+        if(row&&!opened.current){
+         if(!emptyPlanner(row))original.current=row;
+        }
         else saved.form=null;
        }
        if(!opened.current&&current.current.tab===originalTab.current&&current.current.enabled){
@@ -274,9 +280,10 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
   if(!vault.current)return;
   const list=await vault.current.list(true);
   if(live.current){
-   slots.current.clear();index(list);
+   slots.current.clear();
+   const known=index(list);
    setShowOlder(legacy);
-   setItems(list.filter(row=>!retired.current.has(row.slot)&&inList(row)!==legacy));
+   setItems(known.filter(row=>inList(row)!==legacy));
   }
  }catch{fail();}};
  return <Context.Provider value={{

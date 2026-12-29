@@ -2,7 +2,7 @@ import {useResumeForm} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
 import React, { useMemo, useState } from 'react';
 import { Calculator, Container, Plus, Trash2, ShieldCheck } from 'lucide-react';
-import { estimateImportLandedCost, type ImportLine } from '../utils/importLandedCost';
+import { estimateImportLandedCost, isEmptyImportEstimate, type ImportLine } from '../utils/importLandedCost';
 
 const formatLkr = (value: number) => new Intl.NumberFormat('en-LK', { style: 'currency', currency: 'LKR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
 const newLine = (): ImportLine => ({ sku: '', description: '', quantity: 1, unitForeign: 0 });
@@ -16,12 +16,13 @@ export default function ImportCostPlanner() {
   const [otherLkr, setOtherLkr] = useState(0);
   const [lines, setLines] = useState<ImportLine[]>([newLine()]);
   const [workspace, setWorkspace] = useState<'input'|'estimate'>('input');
-  useResumeForm({currency,exchangeRateLkr,freightLkr,dutiesLkr,clearanceLkr,otherLkr,lines,workspace},s=>{
+  const estimate = {currency,exchangeRateLkr,freightLkr,dutiesLkr,clearanceLkr,otherLkr,lines};
+  useResumeForm({...estimate,workspace},s=>{
     setCurrency(s.currency);setExchangeRateLkr(s.exchangeRateLkr);setFreightLkr(s.freightLkr);
     setDutiesLkr(s.dutiesLkr);setClearanceLkr(s.clearanceLkr);setOtherLkr(s.otherLkr);
     setLines(s.lines);setWorkspace(s.workspace);
   });
-  useWorkCopy('Import estimate',true,{currency,exchangeRateLkr,freightLkr,dutiesLkr,clearanceLkr,otherLkr,lines});
+  useWorkCopy('Import estimate',true,estimate,undefined,false,!isEmptyImportEstimate(estimate));
 
   const result = useMemo(() => {
     try {

@@ -18,6 +18,18 @@ export type ImportEstimateInput = {
   otherLkr: number;
   lines: ImportLine[];
 };
+// A currency preference and empty item rows do not constitute an estimate.
+// Only recognize the known default shape, so unfamiliar saved fields stay visible.
+export function isEmptyImportEstimate(fields: Record<string, unknown>) {
+  const {currency, exchangeRateLkr, freightLkr, dutiesLkr, clearanceLkr, otherLkr, lines} = fields;
+  return Object.keys(fields).length === 7 &&
+    (currency === 'CNY' || currency === 'USD' || currency === 'LKR') &&
+    exchangeRateLkr === 1 && freightLkr === 0 && dutiesLkr === 0 && clearanceLkr === 0 && otherLkr === 0 &&
+    Array.isArray(lines) && lines.length > 0 && lines.every(line =>
+      line && Object.keys(line).length === 4 && typeof line.sku === 'string' && !line.sku.trim() &&
+      typeof line.description === 'string' && !line.description.trim() && line.quantity === 1 && line.unitForeign === 0);
+}
+
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const valid = (n: number) => Number.isFinite(n) && n >= 0 && n <= 1_000_000_000;
 
