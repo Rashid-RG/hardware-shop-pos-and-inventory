@@ -1,4 +1,4 @@
-import {heldChallenge} from '../cloud/account-broker/held-challenge.mjs';
+import {heldChallenge,resumeChallenge} from '../cloud/account-broker/held-challenge.mjs';
 // Internal desktop-side client. No browser-facing secrets or POS session grants.
 import {randomSecret,secretValid,sha256,normalizedEmail} from '../cloud/account-broker/google-identity.mjs';
 import {validateRecoveryEnvelope,openRecoveryKeys,sealRecoveryKeys} from '../cloud/account-broker/recovery-envelope.mjs';
@@ -211,6 +211,37 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
      Object.keys(reply).sort().join(',')!=='deviceAuthorized,email,operationalRecoveryAuthorized,ownerId,ownerVerified,recoveryAuthorized,requestDigest')
      throw Error('Held owner confirmation unavailable.');
     return Object.freeze({ownerVerified:true,requestDigest,operationalRecoveryAuthorized:false});
+   }});
+  },
+  // Direct single-use TEST decision, never returned to an IPC caller.
+  async beginDellResume({deviceId,expectedEmail,requestDigest,incidentAt,caseAt}){
+   if(!['https://ars-account-broker-staging.e2145286.workers.dev','https://ars-fixture.example'].includes(origin)||
+      caseAt+90>=now()||now()>=caseAt+604800)throw Error('Held owner TEST unavailable.');
+   const {d,c}=await boundDevice(deviceId,expectedEmail);
+   if(!c.phoneActivity)throw Error('Original phone enrollment required.');
+   const verifier=randomSecret();
+   const deviceChallenge=await resumeChallenge(deviceId,requestDigest,incidentAt,verifier,caseAt);
+   const r=await post('/v1/device/start',{deviceChallenge});
+   const url=new URL(r.authorizationUrl);
+   if(!accountIdValid(r.requestId)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=now()||r.expiresAt>now()+660||
+      url.origin!==origin||url.pathname!=='/v1/google/authorize'||url.hash||url.username||url.password||
+      [...url.searchParams.keys()].join(',')!=='state'||!secretValid(url.searchParams.get('state')))throw Error('Invalid sign-in.');
+   await confirmOwner();
+   let used=false;
+   return Object.freeze({authorizationUrl:url.href,expiresAt:r.expiresAt,async confirm(otp){
+    if(used||r.expiresAt<=now()||typeof otp!=='string'||!/^\d{6}$/.test(otp))throw Error('Fresh sign-in required.');
+    used=true;
+    const current=await boundDevice(deviceId,expectedEmail);
+    if(current.c.ownerId!==c.ownerId||current.d.deviceVerifier!==d.deviceVerifier)throw Error('Device changed.');
+    const reply=await post('/v1/registered/dell-resume',{caseAt,requestId:r.requestId,deviceVerifier:verifier,
+     email:c.email,otp,requestDigest,incidentAt,originalId:deviceId,originalVerifier:d.deviceVerifier});
+    await confirmOwner();
+    if(r.expiresAt<=now()||reply.ownerId!==c.ownerId||reply.email!==c.email||reply.requestId!==r.requestId||
+     reply.action!=='reconcile-dell-test-credit-v1'||reply.requestDigest!==requestDigest||reply.deviceAuthorized!==false||
+     !Number.isSafeInteger(reply.expiresAt)||reply.expiresAt<=now()||reply.expiresAt>now()+120||
+     Object.keys(reply).sort().join(',')!=='action,deviceAuthorized,email,expiresAt,ownerId,recoveryAuthorized,requestDigest,requestId')
+     throw Error('Bound decision unavailable.');
+    return Object.freeze({action:reply.action,requestDigest,expiresAt:Math.min(reply.expiresAt,r.expiresAt)});
    }});
   },
   async recoverRegistered({requestId,expectedEmail,otp}){

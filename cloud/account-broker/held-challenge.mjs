@@ -6,3 +6,9 @@ export async function heldChallenge(deviceId,requestDigest,incidentAt,verifier){
     !Number.isSafeInteger(incidentAt)||incidentAt<1||!secretValid(verifier))throw Error('Invalid review context.');
  return sha256(JSON.stringify(['ars-held-owner-v1',deviceId,requestDigest,incidentAt,verifier]));
 }
+
+// This challenge cannot be used by the identity-only or key retrieval routes.
+export async function resumeChallenge(deviceId,digest,incidentAt,verifier,caseAt){
+ if(!Number.isSafeInteger(caseAt)||caseAt<=incidentAt)throw Error('Invalid case time.');
+ return sha256(JSON.stringify(['ars-dell-credit-resume-v1',caseAt,await heldChallenge(deviceId,digest,incidentAt,verifier)]));
+}

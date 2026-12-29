@@ -1,4 +1,4 @@
-import {heldChallenge} from './held-challenge.mjs';
+import {heldChallenge,resumeChallenge} from './held-challenge.mjs';
 import {b64url,secretValid,sha256,normalizedEmail} from './google-identity.mjs';
 import {openRecoveryKeys} from './recovery-envelope.mjs';
 
@@ -65,10 +65,11 @@ export async function phoneActivity(env,one,deviceId,credential,at){
 export async function registeredRecovery(action,b,{env,one,now,idOk}){
  const secret=env.REGISTERED_RECOVERY_KEY;
  requireValid(registeredTestEnabled(env)&&secretValid(secret)&&secret!==env.GOOGLE_CLIENT_SECRET);
- const held=action==='held-owner';
+ const resume=action==='dell-resume',held=resume||action==='held-owner';
  if(held)requireValid(env.HELD_OWNER_TEST==='true'&&
   ['https://ars-account-broker-staging.e2145286.workers.dev','https://ars-fixture.example'].includes(env.PUBLIC_ORIGIN));
  const fields=held?['requestId','otp','originalId','originalVerifier','requestDigest','incidentAt']:action==='enroll'?['deviceId','otp','seed','envelope','recoveryCode']:action==='recover'?['requestId','otp']:['requestId'];
+ if(resume)fields.push('caseAt');
  requireValid(Object.keys(b).sort().join(',')===[...fields,'deviceVerifier','email'].sort().join(',')&&secretValid(b.deviceVerifier));
  const email=normalizedEmail(b.email),hash=await sha256(b.deviceVerifier);
  const result={email,deviceAuthorized:false,recoveryAuthorized:false};
@@ -96,11 +97,31 @@ export async function registeredRecovery(action,b,{env,one,now,idOk}){
  if(held){
   requireValid(idOk(b.originalId)&&secretValid(b.originalVerifier)&&b.incidentAt<now());
   challenge=await heldChallenge(b.originalId,b.requestDigest,b.incidentAt,b.deviceVerifier);
+  if(resume){
+   // Pin a single request and original approval, never a whole account.
+   // Authorization can be used only during the week after request creation.
+   const at=now();
+   requireValid(secretValid(env.DELL_RESUME_TEST)&&Number.isSafeInteger(b.caseAt)&&
+    b.incidentAt<b.caseAt&&b.caseAt+90<at&&at<b.caseAt+604800);
+   const original=await one(env,`SELECT authorized_at FROM authorized_devices d
+    WHERE device_id=? AND credential_hash=? AND revoked_at IS NULL AND expires_at>?
+    AND authorized_at<? AND (SELECT COUNT(*) FROM authorized_devices a WHERE a.authorized_at=d.authorized_at)=1`,
+    b.originalId,await sha256(b.originalVerifier),at,b.incidentAt);
+   requireValid(original&&env.DELL_RESUME_TEST===await sha256(JSON.stringify(
+    ['ars-dell-test-1.1.10',b.requestDigest,b.caseAt,original.authorized_at])));
+   challenge=await resumeChallenge(b.originalId,b.requestDigest,b.incidentAt,b.deviceVerifier,b.caseAt);
+   // The pre-incident authenticator watermark is tested inside BOTH the
+   // attempt reservation and the final D1 claim. The consume trigger advances
+   // last_step past the fixed request time, even for concurrent sessions.
+   binding+=` AND registered_recovery.last_step*30+30<? AND r.created_at>?
+    AND EXISTS(SELECT 1 FROM authorized_devices a WHERE a.device_id=? AND a.authorized_at=?)`;
+   device.push(b.incidentAt,b.caseAt,b.originalId,original.authorized_at);
+  }
   binding+=` AND r.created_at>? AND EXISTS(SELECT 1 FROM authorized_devices original
    WHERE original.device_id=? AND original.credential_hash=? AND original.revoked_at IS NULL
    AND original.authorized_at<? AND original.expires_at>?
    AND original.owner_id=r.owner_id AND original.owner_revision=r.owner_revision)`;
-  device=[b.incidentAt,b.originalId,await sha256(b.originalVerifier),b.incidentAt];
+  device.push(b.incidentAt,b.originalId,await sha256(b.originalVerifier),b.incidentAt);
  }
  const args=phase=>[b.requestId,challenge,now(),phase,email,...(held?[...device,now()]:[])];
  if(action==='check'){
@@ -119,12 +140,14 @@ export async function registeredRecovery(action,b,{env,one,now,idOk}){
  requireValid(row);
  const record=await protect(secret,row);
  const step=await match(record.seed,b.otp,now());
- requireValid(step>row.last_step);
+ requireValid(step>row.last_step&&(!resume||(step*30>b.caseAt&&now()<b.caseAt+604800)));
  // Recheck all bindings and atomically burn both the sign-in and phone step.
  const claimed=await one(env,`INSERT INTO registered_recovery_claims(request_id,owner_id,owner_revision,step,claimed_at)
   SELECT ?,owner_id,owner_revision,?,? FROM registered_recovery WHERE wrapped=? AND last_step<? AND EXISTS(${binding})
   ON CONFLICT DO NOTHING RETURNING owner_id`,b.requestId,step,now(),row.wrapped,step,...args('pending-approval'));
  requireValid(claimed);
+ if(resume)return {...result,ownerId:claimed.owner_id,requestDigest:b.requestDigest,
+  requestId:b.requestId,action:'reconcile-dell-test-credit-v1',expiresAt:now()+90};
  if(held)return {...result,ownerId:claimed.owner_id,requestDigest:b.requestDigest,
   ownerVerified:true,operationalRecoveryAuthorized:false};
  return {...result,ownerId:claimed.owner_id,envelope:record.envelope,recoveryCode:record.recoveryCode};

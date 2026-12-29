@@ -83,3 +83,61 @@ for(const changed of [false,true])test('owner recheck keeps billing paused, evid
  await assert.rejects(ui.confirm(await f.otp(),credential));
  assert.deepEqual(calls,['compare-owner','compare-owner']);
 });
+
+import {sha256} from '../cloud/account-broker/google-identity.mjs';
+async function resumeFixture(t){
+ let clock=Math.floor(Date.now()/30000)*30000;
+ t.mock.method(Date,'now',()=>clock);
+ const f=await registeredFixture(t);
+ await f.enroll({password:'a'.repeat(64),salt:'b'.repeat(64),driveAccountId:'fixture-drive'});
+ const originAt=clock/1000,incidentAt=originAt+80,caseAt=originAt+180;
+ f.env.HELD_OWNER_TEST='true';
+ f.env.DELL_RESUME_TEST=await sha256(JSON.stringify(['ars-dell-test-1.1.10',requestDigest,caseAt,originAt]));
+ const input={requestDigest,deviceId:f.deviceId,expectedEmail:f.expectedEmail,incidentAt,caseAt};
+ clock+=360000;
+ const start=async(extra={})=>{
+  const flight=await f.first.client.beginDellResume({...input,...extra});
+  await f.first.complete(flight);
+  return flight;
+ };
+ return {...f,start,input,advance:(s=60)=>{clock+=s*1000;}};
+}
+test('Dell TEST decision binds original device, Google, phone and exact case, one use across sign-ins',async t=>{
+ const f=await resumeFixture(t),before=structuredClone(f.first.records);
+ const a=await f.start(),b=await f.start();
+ const code=await f.otp();
+ const results=await Promise.allSettled([a.confirm(code),b.confirm(code)]);
+ const success=results.filter(x=>x.status==='fulfilled');
+ assert.equal(success.length,1);
+ assert.deepEqual(success[0].value,{action:'reconcile-dell-test-credit-v1',requestDigest,expiresAt:Date.now()/1000+90});
+ f.advance();
+ await assert.rejects((await f.start()).confirm(await f.otp()));
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM registered_recovery_claims').get().n,1);
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM authorized_devices').get().n,1);
+ assert.deepEqual(f.first.records,before);
+});
+test('different case, wrong device approval time, disabled flag, missing sign-in and expired request fail closed',async t=>{
+ const f=await resumeFixture(t);
+ const confirm=async extra=>(await f.start(extra)).confirm(await f.otp());
+ await assert.rejects((await f.first.client.beginDellResume(f.input)).confirm(await f.otp()));
+ await assert.rejects(confirm({requestDigest:'8'.repeat(64)}));
+ await assert.rejects(confirm({caseAt:f.input.caseAt+1}));
+ const pin=f.env.DELL_RESUME_TEST;
+ delete f.env.DELL_RESUME_TEST;
+ await assert.rejects(confirm());
+ f.env.DELL_RESUME_TEST=pin;
+ f.db.exec('UPDATE authorized_devices SET authorized_at=authorized_at-1');
+ await assert.rejects(confirm());
+ f.advance(604800);
+ await assert.rejects(f.start());
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM registered_recovery_claims').get().n,0);
+});
+test('a phone enrolled after the incident or a revoked original device cannot authorize',async t=>{
+ const f=await resumeFixture(t);
+ const a=await f.start(),b=await f.start();
+ f.db.prepare('UPDATE registered_recovery SET last_step=?').run(Math.floor(f.input.incidentAt/30)+1);
+ await assert.rejects(a.confirm(await f.otp()));
+ f.db.exec('UPDATE authorized_devices SET revoked_at=authorized_at');
+ await assert.rejects(b.confirm(await f.otp()));
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM registered_recovery_claims').get().n,0);
+});
