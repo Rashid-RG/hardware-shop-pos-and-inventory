@@ -263,6 +263,56 @@ test('read-only box sale review matches a retained backup across multiple unpaid
   await assert.rejects(byOwner('another'),{reviewCode:'OWNER'});
   assert.equal(baseline.recoveryAllowed,false);
   assert.equal(baseline.automaticReplayAllowed,false);
+  // A killed Windows process cannot execute the normal finally blocks.
+  // Restart the review in a different process after both clients disappear.
+  if(process.env.GITHUB_REF==='refs/heads/codex/ars-1112-single-owner-recovery-test'){
+   const {fork}=await import('node:child_process');
+   const {once}=await import('node:events');
+   const {setTimeout:delay}=await import('node:timers/promises');
+   const {HANDOFF_CLASS,WRITER_ID,TRANSACTION_FENCE_ID}=await import('../scripts/database-handoff-gate.mjs');
+   const childRun=async phase=>{
+    const child=fork(new URL('./held-process-fixture.mjs',import.meta.url),[],{execArgv:[],windowsHide:true});
+    const timeout=AbortSignal.timeout(30000);
+    const exited=once(child,'exit',{signal:timeout});
+    try{
+     const message=once(child,'message',{signal:timeout});
+     child.send({phase,expected:identity,root:multi.root,incident:held,receipt:multi.report});
+     const result=await Promise.race([message,exited]);
+     assert.equal(result[0]?.phase,phase,'Child exited before the expected checkpoint');
+     if(phase==='reopen'){
+      assert.deepEqual(result[0].evidence,baseline);
+      assert.deepEqual(await exited,[0,null]);
+     }else{
+      assert.deepEqual(result[0].keys,phase==='partial'?[WRITER_ID]:[WRITER_ID,TRANSACTION_FENCE_ID]);
+      assert.equal(child.kill('SIGKILL'),true);
+      const [code,signal]=await exited;
+      assert.ok(signal==='SIGKILL'||(Number.isInteger(code)&&code!==0));
+     }
+    }finally{
+     if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
+    }
+   };
+   for(const phase of ['partial','both']){
+    await childRun(phase);
+    const observer=new pg.Client({connectionString:url});
+    await observer.connect();
+    try{
+     for(let i=0;;i++){
+      const {rows:[row]}=await observer.query(`SELECT
+       NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND backend_type='client backend' AND pid<>pg_backend_pid()) AND
+       NOT EXISTS(SELECT 1 FROM pg_locks WHERE database=$1 AND locktype='advisory' AND classid=$2) AND
+       NOT EXISTS(SELECT 1 FROM pg_prepared_xacts WHERE database=current_database()) AS quiet`,
+       [identity.databaseOid,HANDOFF_CLASS]);
+      if(row.quiet)break;
+      assert.ok(i<100,'Interrupted writer did not drain');
+      await delay(50);
+     }
+    }finally{await observer.end();}
+    await childRun('reopen');
+    console.log('Fresh process confirmed unchanged owner, held reference and records after interruption:',phase);
+   }
+  }
  });
  await t.test('held writer changes sessions under the table locks and returns without enabling sales',async t=>{
   const {withMaintenanceSession}=await import('../scripts/database-maintenance-session.mjs');
