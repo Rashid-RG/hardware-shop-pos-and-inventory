@@ -56,7 +56,11 @@ jobs:
             $env:ARS_WAKE_ISOLATED_PG='1'
             $env:ARS_CI_PG_BIN=$bin
             $env:ARS_CI_PG_DATA=$data
-            node --test --test-concurrency=1 tests/packed-credit-review.test.mjs tests/packed-credit-review.integration.mjs
+            node --test tests/packed-credit-review.test.mjs
+            if ($LASTEXITCODE) { throw 'Packed credit tests failed' }
+            # The cluster must outlive the runner until the finally block stops it.
+            # Run this one file directly to keep child service handles out of test IPC.
+            node tests/packed-credit-review.integration.mjs
             if ($LASTEXITCODE) { throw 'Held review failed' }
           } finally {
             & "$bin\pg_ctl.exe" -D $data -m fast -w stop

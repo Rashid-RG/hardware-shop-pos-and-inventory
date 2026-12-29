@@ -237,7 +237,7 @@ test('read-only box sale review matches a retained backup across multiple unpaid
      assert.equal(row.prepared,0);
     }finally{await guard.end();}
     execFileSync(join(bin,'pg_ctl.exe'),['-D',dataPath,'-l',dataPath+'.log','-m','fast','-w',
-      '-o','-p 55438 -h 127.0.0.1','restart'],{timeout:90000,stdio:'inherit'});
+      '-o','-p 55438 -h 127.0.0.1','restart'],{timeout:90000,stdio:'ignore',windowsHide:true});
    }
    const clone=new pg.Client({connectionString:url.replace('hardware_pos_ci',copy)});
    await clone.connect();
