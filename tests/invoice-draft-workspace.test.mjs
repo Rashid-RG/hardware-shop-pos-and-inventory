@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,restoreLocalInvoicePayment} from '../src/utils/invoiceDraftWorkspace.ts';
+import {initialInvoiceCustomer,snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,restoreLocalInvoicePayment} from '../src/utils/invoiceDraftWorkspace.ts';
 const product={id:'p',shopId:'shop-a',name:'Pipe',quantity:15,sellingPrice:20,costPrice:10,sharedStockUnits:{baseUnit:'Piece',units:[{id:'piece',label:'Piece',baseUnits:1,sellingPrice:20},{id:'box',label:'Box',baseUnits:10,sellingPrice:200}]}};
 const draft={schema:1,discountMode:'amount',discountInput:'0',paymentMethod:'Credit Account',lines:snapshotInvoiceLines([{product,quantity:1,discount:0,sellingUnitId:'box',unitPrice:200}])};
 test('stored line contains identifiers, not a stale product or stock record',()=>{
@@ -46,4 +46,19 @@ test('tab-local payment recovery preserves eligible methods without granting rec
  assert.match(source,/discountMode, discountInput, paymentMethod, invoiceAccountId, creditDueDate/);
  assert.match(source,/discountMode, discountInput, paymentMethod, invoiceAccountId, wholesaleMetaDraft/);
  assert.match(source,/recovered\?\.method===paymentMethod\?recovered\.id:''/);
+});
+
+
+test('only a unique explicit customer from the active shop can start a new invoice', () => {
+ const first={id:'first',shopId:'A'}, buyer={id:'buyer',shopId:'A'};
+ const customers=[first,{id:'buyer',shopId:'B'},buyer,{id:'cust-walkin',shopId:'A'}];
+ for (const id of [undefined,'','missing','cust-walkin']) {
+  assert.equal(initialInvoiceCustomer(null,id,'A',customers),undefined);
+ }
+ assert.equal(initialInvoiceCustomer(null,'buyer','A',customers),buyer);
+ assert.equal(initialInvoiceCustomer(null,'first','B',customers),undefined);
+ assert.equal(initialInvoiceCustomer(null,'buyer',undefined,customers),undefined);
+ assert.equal(initialInvoiceCustomer(null,'buyer','A',[...customers,buyer]),undefined);
+ assert.equal(initialInvoiceCustomer({customer:first},'buyer','A',customers),first);
+ assert.equal(initialInvoiceCustomer({},'buyer','A',customers),undefined);
 });

@@ -1,4 +1,4 @@
-import type {CartItem,Product} from '../types';
+import type {CartItem,Customer,Product} from '../types';
 import {sellingTierRate} from './unitConversion.ts';
 export type DraftPaymentMethod='Cash'|'Credit Card'|'Debit Card'|'QR Code'|'Bank Transfer'|'Mobile Wallet'|'Credit Account';
 export type EditableDraftLine={productId:string;sellingUnitId?:string;variantId?:string;quantity:number;discount:number;discountAmount?:number;customUnitPrice?:number;priceTier?:'wholesale'|'dealer';priceOverrideReason?:string;invoiceDescription?:string;catalogUnitPrice?:number;baseUnitsPerSaleUnit?:number};
@@ -9,6 +9,21 @@ export type EditableInvoiceDraft={
  multipleChequeAmounts?:boolean;mixedSelected?:boolean;mixedCash?:string;mixedBank?:string;mixedCashAccount?:string;mixedBankAccount?:string;
 };
 export type SavedInvoiceDraft={revision:string;checkoutRevision?:string;draft:EditableInvoiceDraft;updatedAt:string};
+
+// A directory shortcut applies only to a new invoice. Even a draft without a
+// buyer must keep its original selection until the operator changes it.
+export function initialInvoiceCustomer(
+  draft: {customer?: Customer} | null,
+  requestedId: string | undefined,
+  shopId: string | undefined,
+  customers: readonly Customer[],
+): Customer | undefined {
+  if (draft) return draft.customer;
+  if (!shopId || !requestedId || requestedId === 'cust-walkin') return;
+  const matches = customers.filter(c => c.shopId === shopId && c.id === requestedId);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function snapshotInvoiceLines(cart:CartItem[]):EditableDraftLine[]{
  return cart.map(line=>({
   productId:line.product.id,sellingUnitId:line.sellingUnitId,variantId:line.variantId,

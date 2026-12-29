@@ -16,7 +16,7 @@ import { notify } from '../utils/notifications';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { billingLayoutPreference, billingShortcut } from '../utils/billingWorkspace';
 import {desktopCloseBridge,sameEditableDraft} from '../utils/desktopCloseBridge.mjs';
-import { invoiceDraftHasWork,snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,validateSavedInvoiceDraft,restoreLocalInvoicePayment,type SavedInvoiceDraft,type EditableInvoiceDraft } from '../utils/invoiceDraftWorkspace';
+import { initialInvoiceCustomer,invoiceDraftHasWork,snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,validateSavedInvoiceDraft,restoreLocalInvoicePayment,type SavedInvoiceDraft,type EditableInvoiceDraft } from '../utils/invoiceDraftWorkspace';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount, invoiceLinePricing, moneyTimesQuantity, sumMoney, savedInvoiceLinePricing } from '../utils/invoiceTotals';
 import {normalizeImmediateCheckoutPayments,planMixedCheckout,readCheckoutPaymentSummary,type ImmediateCheckoutPayment} from '../utils/mixedCheckout';
@@ -227,8 +227,8 @@ export default function POSView({
   const [draftSaved, setDraftSaved] = useState(false);
   // Customer & Cart states
   // Never silently assign an invoice to the first customer in the database.
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer>(() => restoredDraft?.customer ||
-    (!restoredDraft && requestedBuyer && customers.find(c=>c.id===requestedBuyer&&c.id!=='cust-walkin'&&c.shopId===taxConfig.activeShopId)) || {
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer>(() =>
+    initialInvoiceCustomer(restoredDraft, requestedBuyer, taxConfig.activeShopId, customers) || {
     id: '', name: '', phone: '', email: '', address: '',
     loyaltyBalance: 0, purchaseCount: 0,
   });
