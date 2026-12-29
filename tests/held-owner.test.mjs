@@ -145,3 +145,4 @@ test('a phone enrolled after the incident or a revoked original device cannot au
 // Include disposable owner archive acceptance in the Windows TEST job.
 import './dell-owner-resume.mjs';
 import './dell-owner-dialog.mjs';
+import './dell-owner-input.mjs';

@@ -2,7 +2,7 @@
 // command lines, log files, and browser URLs.
 import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
-import {ownerDialog} from './dell-owner-dialog.mjs';
+import {ownerInput} from './dell-owner-input.mjs';
 import {reviewDellOwner} from './windows-held-review-request.mjs';
 import {staging} from './dell-owner-case.mjs';
 
@@ -18,31 +18,36 @@ async function main(){
  process.env.ARS_REVIEW_SID=sid[0];
  console.log('Dell TEST 1.1.10 only. Keep ARS closed and Docker running.');
  console.log('Use your local ARS administrator login. Never send passwords or codes in chat.');
- step='LOGIN';
- console.log('Use the ARS sign-in window. Keep this console open.');
- const credential=ownerDialog('LOGIN');
+ console.log('R3 | Enter each answer here and press Enter. Press Esc to cancel.');
+ step='EMAIL';
+ const email=await ownerInput('EMAIL');
+ step='PASSWORD';
+ const password=await ownerInput('PASSWORD');
+ const credential={email,password};
  step='CASE-CHECK';
  console.log('Checking case and registered device');
  const result=await reviewDellOwner(credential,{
   async review(summary){
    step='REVIEW';
-   console.log('Check the invoice figures in the review window.');
-   const approved=ownerDialog('REVIEW',summary);
+   console.log('Credit invoices',summary.invoices,'| Total Rs.',summary.credit,'| Latest Rs.',summary.latest);
+   console.log('Cancel if a sale, payment or stock change is missing or uncertain.');
+   console.log('After verification the interruption will be archived. No sale will be replayed.');
+   const approved=await ownerInput('REVIEW')==='RESUME';
    step='OWNER-SERVICE';
    return approved;
   },
   async signIn(url){
    step='GOOGLE';
    if(!url.startsWith(staging+'/v1/google/authorize?state=')||!/^[A-Za-z0-9_-]{43}$/.test(url.split('state=')[1]))throw Error();
-   execFileSync(join(system,'rundll32.exe'),['url.dll,FileProtocolHandler',url],{timeout:30000,windowsHide:true});
-   console.log('Complete sign-in in the browser, then choose I signed in in the ARS window.');
-   ownerDialog('GOOGLE');
+   execFileSync(join(system,'rundll32.exe'),['url.dll,FileProtocolHandler',url],{timeout:30000,windowsHide:false,stdio:'ignore'});
+   console.log('Use the original registered Google account in your browser.');
+   await ownerInput('GOOGLE');
    step='RECHECK-DEVICE';
   },
   async phone(){
    step='PHONE';
-   console.log('Enter your phone code in the ARS window.');
-   const code=ownerDialog('PHONE');
+   console.log('Entering a valid code requests your one-time recovery decision.');
+   const code=await ownerInput('PHONE');
    step='DECISION';
    return code;
   }
