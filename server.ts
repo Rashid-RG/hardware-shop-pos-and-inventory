@@ -29,7 +29,7 @@ import {observedSystemEvents} from './backend/services/systemNotificationEvents.
 import {createEmailDeliveryBinding,openEmailDeliveryGuard,replaceEmailDeliveryBinding} from './backend/services/businessEmailReplayGuard.mjs';
 import {queueDailyBusinessDigests} from './backend/services/businessEmailDigest.mjs';
 import {inspectDriveBackupHealth} from './scripts/drive-backup-health.mjs';
-import {installedCloudBackupDecision,nextDailyCapture} from './scripts/installed-cloud-backup-policy.mjs';
+import {installedCloudBackupDecision,nextDailyCapture,managedArchiveCaptureTime} from './scripts/installed-cloud-backup-policy.mjs';
 import {inspectInstalledBackupStorage} from './scripts/installed-backup-storage.mjs';
 import {inspectInstalledCloudQuota,cloudBackupCapacity} from './scripts/installed-cloud-quota.mjs';
 import {observeBusinessBackupChanges,retainBusinessBackupBaseline,inspectBusinessBackupChanges} from './scripts/installed-backup-change-tracking.mjs';
@@ -5357,7 +5357,18 @@ async function dailyInstalledLocalBackup(){
  try{
   const entries=await fs.promises.readdir(backupRoot);
   for(const name of entries.filter(n=>managedBackupName.test(n)).sort().reverse()){
-   try{const {info}=await managedBackupFile(name);if(reportDay(info.mtime)!==day)continue;await verifyManagedBackup(name);lastDailyLocalDay=day;dailyLocalStatus={phase:'verified',day,archive:name,verifiedAt:new Date().toISOString(),includesUploads:name.endsWith('-with-uploads.dump')};return;}catch{/* keep damaged evidence; try another archive */}
+   // Copying a previous day's dump into the folder changes its mtime.
+   // Require today's capture as well as a verified, current local file.
+   const captured=managedArchiveCaptureTime(name);
+   if(captured===null||captured>Date.now()||reportDay(new Date(captured))!==day)continue;
+   try{
+    const {info}=await managedBackupFile(name);
+    if(reportDay(info.mtime)!==day)continue;
+    await verifyManagedBackup(name);
+    lastDailyLocalDay=day;
+    dailyLocalStatus={phase:'verified',day,archive:name,verifiedAt:new Date().toISOString(),includesUploads:name.endsWith('-with-uploads.dump')};
+    return;
+   }catch{/* keep damaged evidence; try another archive */}
   }
   dailyLocalStatus={phase:'running',day};
   const result=await createVerifiedLocalBackup();lastDailyLocalDay=day;dailyLocalStatus={phase:'verified',day,archive:result.archive,verifiedAt:result.verifiedAt,includesUploads:result.archive.endsWith('-with-uploads.dump')};
@@ -5451,6 +5462,7 @@ async function scheduledBackupEnabled(frequent=false){
 }
 async function dailyInstalledCloudBackup(){
  if(!installedBackupMode()||manualBackupRunning||shutdownRequested||!databaseWriteHealthy||Date.now()-lastCloudAttempt<frequentIntervalMs)return;
+ const startEpoch=writerActivityEpoch;
  if(!await scheduledBackupEnabled())return;
  let status:any=null;
  try{
@@ -5479,8 +5491,10 @@ async function dailyInstalledCloudBackup(){
  // Schedule and status reads above yield to the event loop. Recheck all
  // admission conditions after those reads before starting an actual backup.
  if(manualBackupRunning||interruptedWriteRequiresReview||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||registeredDesktopNeedsWriterCheck()||!recoveryBusinessAllowed())return;
- if(!normal.run&&!await scheduledBackupEnabled(true))return;
- if(manualBackupRunning||!backupChangeObservationAllowed()||registeredDesktopNeedsWriterCheck())return;
+ // A manual backup or schedule change can finish during a storage check.
+ // Discard that decision and retry from fresh evidence on the next cycle.
+ if(!await scheduledBackupEnabled(!normal.run))return;
+ if(startEpoch!==writerActivityEpoch||manualBackupRunning||!backupChangeObservationAllowed()||registeredDesktopNeedsWriterCheck())return;
  // This scheduled stage belongs to the current report cycle. Only an
  // independent operation may advance its activity epoch.
  lastCloudAttempt=Date.now();manualBackupRunning=true;
@@ -5998,8 +6012,11 @@ app.post('/api/backup/cloud-schedule', requireRole(['Super Admin']), async (req,
   if(installedBackupMode()&&req.body?.confirmation==='DISABLE DAILY BACKUP'){
     if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
     if(manualBackupRunning)return res.status(409).json({error:'Wait for the active backup to finish.'});
-    await pool.query("INSERT INTO ars_installed_cloud_schedule(id,enabled) VALUES('local',false) ON CONFLICT(id) DO UPDATE SET enabled=false,frequent_enabled=false,changed_at=NOW()");
-    return res.json({success:true});
+    writerActivityEpoch++;manualBackupRunning=true;
+    try{
+      await pool.query("INSERT INTO ars_installed_cloud_schedule(id,enabled) VALUES('local',false) ON CONFLICT(id) DO UPDATE SET enabled=false,frequent_enabled=false,changed_at=NOW()");
+      return res.json({success:true});
+    }finally{manualBackupRunning=false;}
   }
   if (req.body?.confirmation !== 'ENABLE DAILY BACKUP') return res.status(400).json({ error: 'Confirmation required.' });
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
@@ -6059,7 +6076,7 @@ app.post('/api/backup/cloud-recovery-preflight',requireRole(['Super Admin']),asy
   const receipt=await readCloudDrillReceipt(backupRoot,copy.stem,copy.id,drillId);
   const currentCounts=await observeLocalRecoveryTarget(pool,allowed);
   if(!allowed())throw Error('Recovery context changed.');
-  return res.json(describeRecoveryPreflight(receipt,currentCounts));
+  return res.json({...describeRecoveryPreflight(receipt,currentCounts),copyId:receipt.copyId,stem:receipt.stem});
  }catch{return res.status(409).json({error:'Recovery review unavailable or retained evidence changed. No operational data was modified.'});}
  finally{manualBackupRunning=false;}
 });
@@ -6159,7 +6176,7 @@ app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, 
       }else{
         packaging={status:'schema-incomplete',schema:shape};
       }
-      res.json({success:true, target, counts:counts.rows[0], packaging, includesUploads:name.endsWith('-with-uploads.dump'), verifiedAt:new Date().toISOString(),operationalRecoveryAuthorized:false});
+      res.json({success:true,archive:name, target, counts:counts.rows[0], packaging, includesUploads:name.endsWith('-with-uploads.dump'), verifiedAt:new Date().toISOString(),operationalRecoveryAuthorized:false});
     } finally { await testPool.end(); }
   } catch { res.status(500).json({error:'Recovery test did not complete. Isolated recovery evidence may remain; the operational database connection was not switched.'}); }
   finally { manualBackupRunning = false; }
@@ -8347,7 +8364,7 @@ app.put('/api/customers/:id/profile', requireRole(['Super Admin', 'Store Manager
   if (details.phone.length > 60 || details.email.length > 254 || details.address.length > 1000) {
     return res.status(400).json({ error: 'Customer contact details exceed the allowed length.' });
   }
-  if (details.email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(details.email)) {
+  if (details.email && !validNotificationEmail(details.email)) {
     return res.status(400).json({ error: 'Enter a valid email or leave it blank.' });
   }
   try {

@@ -11,7 +11,7 @@ async function preview(){
  const responses={
   'local-status':{enabled:true,running:false,mode:'windows-installed',platform:'win32'},
   'daily-local-status':{enabled:true,phase:'verified',verifiedAt:stamp,day:reportDay(now),includesUploads:true},
-  'storage-health':{availableBytes:(warn?5:80)*gb,totalBytes:250*gb,archiveCount:3,databaseArchiveBytes:gb,warning:warn,detail:{totalSetBytes:2*gb,incompleteCount:0,capacity:{allowed:!warn},retention:{held:locked,protectedCount:3,reviewCount:0,reviewBytes:0}}},
+  'storage-health':{availableBytes:(warn?5:80)*gb,totalBytes:250*gb,archiveCount:3,databaseArchiveBytes:gb,warning:warn,detail:{totalSetBytes:2*gb,incompleteCount:0,capacity:{allowed:!warn,requiredBytes:6*gb},retention:{held:locked,protectedCount:3,reviewCount:0,reviewBytes:0}}},
   'local-history':{backups:[]},
   'cloud-readiness':{installed:true,checked:true,setupAllowed:true,configured:connected,ready:connected,scheduled:connected,scheduleAvailable:true,schedulePolicy:'rolling-daily',recoveryOnly:false,firstVerified:connected,ownerEmail:'example-owner@example.invalid'},
   'drive-status':{phase:warn?'upload-failed':connected?'verified':'never',nextDailyAt:new Date(+now+86400000).toISOString()},
@@ -21,6 +21,11 @@ async function preview(){
  let expiresAt=Math.floor(+now/1000)+(mode==='expiring'?5:30)*86400;
  responses['cloud-account']={available:true,registeredRecoveryTest:true,devices:[{deviceId,expiresAt}]};
  const mutations=[];
+ const stem='ars-fixture-with-uploads',archive=stem+'.dump',id='1b050ce5-975d-4ebf-8b30-c2a8924b5539',drillId='2b050ce5-975d-4ebf-8b30-c2a8924b5539';
+ if(mode==='source'){
+  responses['local-history'].backups=[{name:archive,bytes:500,complete:true,includesUploads:true,createdAt:stamp}];
+  responses['cloud-recovery-sets']={sets:[stem],latest:{stem,capturedAt:stamp,includesUploads:true}};
+ }
  const flow=mode==='action';
  const stale=mode==='stale';
  if(stale)responses['drive-health'].lastVerifiedAt=new Date(+now-48*3600000).toISOString();
@@ -31,6 +36,19 @@ async function preview(){
    return Response.json({deviceId,expiresAt,envelopeExists:false,...(warn?{}:{phoneActivity:{lastAttempt:null,lastClaim:null}})});
   }
   if(opts.method&&opts.method!=='GET')mutations.push(url);
+  if(mode==='source'&&url==='/api/backup/cloud-recovery-prepare'&&opts.method==='POST'){
+   const request=JSON.parse(opts.body);
+   if(request.stem!==stem||request.trustedBackupConfirmed!==true||request.confirmation!=='PREPARE TRUSTED RECOVERY COPY')throw Error('Wrong backup');
+   const {recoveryRows}=require('./src/utils/replacementRecovery.mjs');
+   const restoredCounts=Object.fromEntries(recoveryRows.map(([key])=>[key,'1']));
+   const packaging={status:'structural-check-passed'};
+   return Response.json({state:'review-complete',operationalRecoveryAuthorized:false,copy:{stem,id,verifiedAt:stamp},
+    drill:{success:true,stem,copyId:id,drillId,operationalRecoveryAuthorized:false,isolation:'separate-postgres-instance',
+      target:'Fixture',packaging,businessIntegrity:{packaging,accounting:packaging},counts:{products:'1',customers:'1',sales:'1'},
+      recordCounts:restoredCounts,includesUploads:true,uploadArchiveChecked:true},
+    review:{state:'preflight-observed',stem,copyId:id,drillId,operationalRecoveryAuthorized:false,existingCoreRecords:true,
+      currentCounts:{...restoredCounts,sales_transactions:'2'},restoredCounts,handoffEvidenceReady:false,archiveIncludesUploads:true,blockers:[]}});
+  }
   if(flow&&url==='/api/backup/cloud-run'&&opts.method==='POST'){
    return mutations.length===1?Response.json({error:'Drive unavailable for test'},{status:503}):Response.json({success:true});
   }
@@ -99,6 +117,26 @@ async function preview(){
   check(document.body.innerText.includes('Recovery test wizard')&&!document.body.innerText.includes('Recover an existing business'),'isolated test navigation');
  }
  check(!mutations.length,'unexpected write');
+ if(mode==='source'){
+  test.click();
+  const guided='Test this Google Drive backup';
+  for(let i=0;i<20&&!find(guided);i++)await wait();
+  check(find(guided)&&find('Download newest copy only'),'distinct cloud actions');
+  const local=[...document.querySelectorAll('select')].find(s=>s.querySelector('option')?.textContent==='Select a local backup');
+  local.value=archive;local.dispatchEvent(new Event('change',{bubbles:true}));await wait();
+  check(document.body.innerText.includes('does not test a Google Drive download'),'local source warning');
+  find(guided).click();await wait();
+  document.querySelector('dialog button').click();await wait();
+  check(!mutations.length&&local.value===archive,'cancel preserves selection');
+  find(guided).click();await wait();
+  find('Confirm and run isolated test').click();
+  for(let i=0;i<20&&!find('Choose another backup');i++)await wait();
+  check(document.body.innerText.includes('Google Drive download · Isolated recovery test passed')&&
+    document.body.innerText.includes('Counts differ for Invoices')&&!local.isConnected,'confirmed Drive result');
+  check(mutations.length===1&&mutations[0]==='/api/backup/cloud-recovery-prepare','guided request only');
+  find('Choose another backup').click();await wait();
+  check(!document.body.innerText.includes('Counts differ')&&!document.body.innerText.includes('Isolated recovery test passed'),'source reset');
+ }
  if(flow){
   primary.click();
   for(let i=0;i<30&&(!area.innerText.includes('Drive unavailable for test')||primary.textContent.trim()!=='Back up now');i++)await wait();
@@ -117,7 +155,7 @@ try{
  fs.mkdirSync('ui-review',{recursive:true});
  const file=path.join(dir,'index.html');
  fs.writeFileSync(file,'<!doctype html><meta charset="utf-8"><style>'+css+'body{background:#eff3f8;padding:12px}header{padding:8px 0 16px;color:#182a45;font-size:19px;font-weight:700}</style><main></main><script src="app.js"></script>');
- for(const [mode,w,h] of [['connected',1060,620],['warning',760,600],['disconnected',890,530],['locked',760,600],['checks',390,844],['action',950,600],['stale',800,600],['expiring',800,600],['wake',800,600]]){
+ for(const [mode,w,h] of [['connected',1060,620],['warning',760,600],['disconnected',890,530],['locked',760,600],['checks',390,844],['source',900,700],['action',950,600],['stale',800,600],['expiring',800,600],['wake',800,600]]){
   const target=pathToFileURL(file).href+'#'+mode;
   const args=['--headless','--disable-gpu','--no-first-run','--user-data-dir='+path.join(dir,'profile'),'--window-size='+w+','+h,'--virtual-time-budget=4500'];
   const run=cmd=>execFileSync('google-chrome',[...args,cmd,target],{timeout:60000,maxBuffer:4*1024*1024,encoding:'utf8',stdio:['ignore','pipe','pipe']});

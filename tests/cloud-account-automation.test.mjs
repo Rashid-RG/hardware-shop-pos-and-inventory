@@ -494,3 +494,36 @@ test('hiding the desktop during an accepted maintenance POST preserves the respo
  assert.equal(s.requests.at(-1).path,'/api/admin/cloud-account/maintain');
  assert.deepEqual(s.events,[]);
 });
+
+test('a stalled status read cannot strand automatic reconnect or release a newer maintenance POST',async()=>{
+ for(const cause of ['timeout','ars-system-suspend','offline','logout']){
+  const s=scheduler(),stop=s.start();
+  let finishRead,finishPost;
+  const stalled=new Promise(resolve=>{finishRead=resolve;});
+  const pending=new Promise(resolve=>{finishPost=resolve;});
+  // Simulate a transport that delivers a buffered body even after cancellation.
+  s.state.send=()=>({ok:true,json:()=>stalled});
+  const old=s.advance(2000);
+  await new Promise(resolve=>setImmediate(resolve));
+  if(cause==='timeout')await s.advance(60000);
+  else if(cause==='logout')stop();
+  else s.host.dispatchEvent(new Event(cause));
+  assert.equal(s.requests[0].opts.signal?.aborted,true);
+  if(cause==='offline')s.host.dispatchEvent(new Event('online'));
+  const current=['logout','ars-system-suspend'].includes(cause)?s.start():stop;
+  s.state.send=path=>path.endsWith('/maintain')?pending:Response.json({enabled:true});
+  const fresh=s.advance(15000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(s.requests.length,3);
+  finishRead({enabled:true});await old;
+  current();
+  const end=s.start();await s.advance(2000);
+  assert.equal(s.requests.length,3,'old cleanup cannot free the new request');
+  assert.equal(s.requests[2].opts.signal,undefined);
+  finishPost(Response.json({renewed:true,connected:true}));await fresh;
+  assert.deepEqual(s.events,[]);
+  s.state.send=null;await s.advance(15000);
+  assert.deepEqual(s.events,['ars-recovery-connected']);
+  end();assert.equal(s.timers.size,0);
+ }
+});

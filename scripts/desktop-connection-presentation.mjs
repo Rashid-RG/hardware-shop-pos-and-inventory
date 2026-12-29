@@ -75,6 +75,9 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
   // timers keep running. Supersede it and ignore any late completion.
   const expired=!!pending&&(time<pendingSince||time-pendingSince>(reloading?30000:8000));
   if(resumed||expired){
+   // An inferred wake can also join an old server probe. Confirm before
+   // staging any shop records, just as for an explicit Windows resume.
+   if(reloadShop)confirmWake=true;
    pending?.abort();
    pending=null;
    if(previous==='ready'||previous==='unknown'||previous==='unavailable'){
@@ -98,6 +101,7 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
   // Regular timer ticks can keep lastTick fresh while a single stale read
   // remains outstanding. Check the age of this response independently.
   if(gap(lastTick,finished)||gap(time,finished)){
+   if(reloadShop)confirmWake=true;
    // The network callback may run before the first timer after resume.
    // Preserve explicit incident evidence even if that response is old.
    if(body?.database==='recovery-required')publish(false,body);

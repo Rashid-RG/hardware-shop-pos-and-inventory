@@ -34,5 +34,5 @@ export async function testDownloadedCloudRecovery({backupRoot,stem,id,stillAllow
  const sourceEvidence=restoredSourceEvidence(result,manifest);
  const summary={...cloudRecoveryDrillSummary(result,copy,sha256),sourceEvidence};
  const drillId=await retainCloudDrillReceipt(backupRoot,copy,summary,digests,stillAllowed);
- return {...summary,drillId};
+ return {...summary,drillId,stem:copy.stem,copyId:copy.id};
 }

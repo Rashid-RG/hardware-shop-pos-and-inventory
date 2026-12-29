@@ -17,3 +17,16 @@ export function dailyLabel(state,status,now=Date.now()){
  if(status.phase!=='verified'||!Number.isFinite(due))return 'Next backup time unconfirmed';
  return due<=now?'Daily backup due · waiting for the next safe run':'Next daily backup due: '+new Date(due).toLocaleString();
 }
+
+export function storageSummary(storage){
+ if(!storage||!Number.isFinite(storage.availableBytes)||storage.availableBytes<0)return 'Storage status unavailable';
+ const free=(storage.availableBytes/1073741824).toFixed(1)+' GB free';
+ const capacity=storage.detail?.capacity;
+ if(capacity?.allowed===false){
+  const estimate=Number.isFinite(capacity.requiredBytes)&&capacity.requiredBytes>0?
+   ' · '+(Math.ceil(capacity.requiredBytes*10/1073741824)/10).toFixed(1)+' GB needed':'';
+  return (estimate?'Low disk space':'Capacity unconfirmed')+' · New cloud backups paused · '+free+estimate;
+ }
+ if(storage.warning)return 'Low disk space · '+free+(capacity?.allowed===true?' · Enough for the next estimated backup':'');
+ return free+' on this computer';
+}

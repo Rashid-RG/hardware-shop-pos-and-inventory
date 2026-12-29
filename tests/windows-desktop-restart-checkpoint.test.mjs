@@ -638,3 +638,23 @@ test('a missing primary can use only the matching settled reserve after sleep or
   }
  }
 });
+
+test('daily upload rechecks consent and activity after asynchronous disk checks',async()=>{
+ const source=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const stage=source.slice(source.indexOf('let lastCloudAttempt=0'),source.indexOf('// Fresh connection only:'));
+ for(const cause of ['disabled','read-error','manual','unchanged']){
+  let enabled=true,runs=0;
+  const deps={installedBackupMode:()=>true,shutdownRequested:false,databaseWriteHealthy:true,
+   readInstalledCloudSchedule:async()=>{if(!enabled&&cause==='read-error')throw Error('offline');return enabled;},
+   fs:{promises:{lstat:async()=>{throw Object.assign(Error(),{code:'ENOENT'});}}},path,backupRoot:'fixture',
+   installedCloudBackupDecision:()=>({run:true,reason:'first-backup'}),frequentIntervalMs:1000,
+   inspectInstalledBackupStorage:async()=>{
+    if(cause==='manual')bump();
+    if(cause==='disabled'||cause==='read-error')enabled=false;
+    return {capacity:{allowed:true}};
+   },interruptedWriteRequiresReview:false,registeredDesktopNeedsWriterCheck:()=>false,writerHeartbeatRetrying:false,
+   recoveryBusinessAllowed:()=>true,backupChangeObservationAllowed:()=>true,installedCloudRun:async()=>{runs++;}};
+  const {run,bump}=Function(...Object.keys(deps),stripTypeScriptTypes('let manualBackupRunning=false,writerActivityEpoch=0n;\n'+stage)+'\nreturn {run:dailyInstalledCloudBackup,bump:()=>writerActivityEpoch++};')(...Object.values(deps));
+  await run();assert.equal(runs,cause==='unchanged'?1:0,cause);
+ }
+});

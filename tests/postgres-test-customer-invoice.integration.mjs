@@ -51,6 +51,16 @@ test('TEST customer invoice queue shares a single PostgreSQL record across check
    assert.equal(await queueTestInvoiceAtSale(c,{...req,id:'i'}),true);
    assert.equal(await queueTestInvoiceAtSale(c,{...req,id:'i'}),false);
    await c.query('COMMIT');
+   // A real named customer can purchase without registering a mailbox.
+   await c.query('BEGIN');
+   await c.query("INSERT INTO customers VALUES('no-mail','s','',now())");
+   await c.query("INSERT INTO sales_transactions VALUES ('paper-sale','s','no-mail','Completed',now())");
+   await c.query('UPDATE checkout_stock SET pieces=pieces-1');
+   assert.equal(await queueTestInvoiceAtSale(c,{shopId:'s',customerId:'no-mail',id:'paper-sale'}),false);
+   await c.query('COMMIT');
+   assert.equal((await c.query('SELECT pieces FROM checkout_stock')).rows[0].pieces,1076);
+   assert.equal((await c.query("SELECT id FROM sales_transactions WHERE id='paper-sale'")).rowCount,1);
+   assert.equal((await c.query("SELECT id FROM ars_customer_email_outbox WHERE customer_id='no-mail'")).rowCount,0);
   }finally{c.release();}
   assert.equal(await requestTestInvoice(pool,req),'pending');
   await pool.query("INSERT INTO ars_customer_email_attempts SELECT shop_id,id,'accepted' FROM ars_customer_email_outbox");

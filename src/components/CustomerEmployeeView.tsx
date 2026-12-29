@@ -1005,7 +1005,7 @@ export default function CustomerEmployeeView({
                 <input id="customer-edit-phone" maxLength={60} value={editDetails.phone}
                   onChange={(e) => setEditDetails((d) => ({ ...d, phone: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 p-3 text-sm" /></div>
-              <div><label htmlFor="customer-edit-email" className="mb-1 block text-sm font-semibold">Email</label>
+              <div><label htmlFor="customer-edit-email" className="mb-1 block text-sm font-semibold">Email (optional)</label>
                 <input id="customer-edit-email" type="email" maxLength={254} value={editDetails.email}
                   onChange={(e) => setEditDetails((d) => ({ ...d, email: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 p-3 text-sm" /></div>
@@ -1194,7 +1194,7 @@ export default function CustomerEmployeeView({
               </div>
 
               <div>
-                <label htmlFor="input-cust-email" className="block text-slate-700 font-semibold mb-1">Email address</label>
+                <label htmlFor="input-cust-email" className="block text-slate-700 font-semibold mb-1">Email address (optional)</label>
                 <input
                   id="input-cust-email"
                   type="email"

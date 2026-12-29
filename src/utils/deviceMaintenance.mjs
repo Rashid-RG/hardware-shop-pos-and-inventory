@@ -1,6 +1,6 @@
 // Keep an already submitted device request alive across UI cleanup. A new
 // scheduler on this window waits for the old transport to settle.
-const inflight=new WeakSet();
+const inflight=new WeakMap();
 
 // Runs only during an authenticated local owner's ready session. The
 // desktop readiness monitor recreates this task after each wake, including
@@ -20,26 +20,31 @@ export function scheduleDeviceMaintenance({token,host=window,doc=document,send=f
  function cancel(){
   host.clearTimeout(deadline);
   host.clearTimeout(wakeTimer);
+  const old=request;
   request=null;
+  // Only the read-only eligibility request can be abandoned. Once a POST
+  // is sent the next session must wait for its transport to settle.
+  if(old?.gate){
+   if(inflight.get(host)===old)inflight.delete(host);
+   old.gate.abort();
+  }
   next=0;
  }
  async function check(){
   if(stopped||doc.hidden||request)return;
   if(inflight.has(host)){schedule(15000);return;}
   if(host.navigator?.onLine===false){schedule(30000);return;}
-  const active=Symbol();
+  const active={gate:new AbortController()};
   request=active;
   const current=()=>!stopped&&request===active&&!doc.hidden;
   // Expire this observer. A retry waits for the outstanding request.
   deadline=host.setTimeout(()=>{
    if(request===active){cancel();retry();}
   },60000);
-  // Cancel the observer only. Aborting transport after request admission
-  // can strand an unfinished response in the server's protected write queue.
   const opts={cache:'no-store',headers};
-  inflight.add(host);
+  inflight.set(host,active);
   try{
-   const gate=await send(url+'/maintenance-status',opts);
+   const gate=await send(url+'/maintenance-status',{...opts,signal:active.gate.signal});
    if(!gate.ok)throw Error();
    const availability=await gate.json();
    if(!current())return;
@@ -47,6 +52,7 @@ export function scheduleDeviceMaintenance({token,host=window,doc=document,send=f
     if(availability.retry===true)retry();else schedule(1800000);
     return;
    }
+   active.gate=null;
    const response=await send(url+'/maintain',{...opts,method:'POST',
     headers:{...headers,'Content-Type':'application/json'},body:'{}'});
    if(!response.ok)throw Error();
@@ -58,7 +64,7 @@ export function scheduleDeviceMaintenance({token,host=window,doc=document,send=f
    if(data.connected)host.dispatchEvent(new Event(data.renewed?'ars-device-renewed':'ars-recovery-connected'));
   }catch{if(current())retry();}
   finally{
-   inflight.delete(host);
+   if(inflight.get(host)===active)inflight.delete(host);
    if(request===active){request=null;host.clearTimeout(deadline);}
   }
  }

@@ -6,6 +6,8 @@ import {randomUUID} from 'node:crypto';
 import {stripTypeScriptTypes} from 'node:module';
 import {installTransactionFence} from '../backend/transactionFence.ts';
 import {queueTestInvoiceAtSale} from '../backend/services/testCustomerInvoice.mjs';
+import {validNotificationEmail} from '../backend/services/businessEmail.mjs';
+import {holdCustomerPaymentEmail,holdCustomerRegistrationEmail,holdProductionInvoice} from '../backend/services/customerEmailDelivery.mjs';
 import {enqueueInvoiceOwnerEmail} from '../backend/services/businessEmailOutbox.mjs';
 
 const sale={id:'tx-demo',shopId:'shop',customerId:'buyer',invoiceNumber:'test-invoice',total:3300};
@@ -22,7 +24,7 @@ async function setup(opt={}){
   events.push(q);
   if(q===opt.fail)throw Error('simulated boundary error');
   if(q.startsWith('SELECT o.email'))return {rows:[{email:'owner@example.com',revision:randomUUID()}]};
-  if(q.startsWith('SELECT email,created_at'))return {rows:[{email:'buyer@example.com',incarnation:'2026-01-01'}]};
+  if(q.startsWith('SELECT email,created_at'))return {rows:[{email:Object.hasOwn(opt,'email')?opt.email:'buyer@example.com',incarnation:'2026-01-01'}]};
   if(q.startsWith('SELECT revision,kinds'))return {rows:opt.noConsent?[]:[{revision:randomUUID(),kinds:['invoice']}]};
   if(q.startsWith('SELECT 1 FROM ars_customer_email_verification'))return {rowCount:opt.unverified?0:1};
   if(q.startsWith('SELECT 1 FROM sales_transactions'))return {rowCount:1};
@@ -128,4 +130,48 @@ test('pending checkout statements block entry, and a failed queue boundary canno
  assert.equal(await queueTestInvoiceAtSale(c,sale),true);
  await c.query('COMMIT');c.release();
  assert.equal(events.filter(e=>e==='COMMIT').length,1);
+});
+
+test('named customers without a mailbox can complete checkout without customer delivery attempts',async()=>{
+ for(const email of [undefined,null,'','   ','-']){
+  const {c,jobs,events}=await setup({email});
+  await c.query('BEGIN');
+  await notify()(c,sale);
+  await c.query('COMMIT');c.release();
+  assert.equal(jobs.size,0);
+  assert.ok(events.some(sql=>sql.startsWith('SELECT email,created_at')));
+  assert.ok(!events.some(sql=>/ars_customer_email_(preferences|verification|outbox)/.test(sql)));
+  assert.deepEqual(events.slice(-6),[finish,'verify','prepare','writer','COMMIT','ack']);
+  const db={query:async sql=>{
+   assert.match(sql,/^SELECT email,created_at/);
+   return {rows:[{email,incarnation:'2026-01-01'}]};
+  }};
+  assert.equal(await holdCustomerPaymentEmail(db,{...sale,paymentId:'paid'}),false);
+  assert.equal(await holdCustomerRegistrationEmail(db,sale),false);
+  assert.equal(await holdProductionInvoice(db,{...sale,invoiceId:sale.id},randomUUID()),false);
+ }
+});
+
+test('customer creation and contact edits allow an omitted or blank address and later accept a valid email',async()=>{
+ const section=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+ const routes=section("app.post('/api/customers',","// Retain consent revocation")+
+   section("app.put('/api/customers/:id/profile',","// Employees Routes");
+ let add,edit,stored;
+ const app={post:(path,guard,handler)=>{add=handler;},put:(path,guard,handler)=>{edit=handler;}};
+ const deps={app,requireRole:()=>{},randomUUID,validNotificationEmail,db:{customers:[]},
+  getActiveShopContext:()=>({activeShopId:'shop'}),retainInstalledCustomerConsentRevocation:()=>{},
+  insertCustomer:async value=>{stored=value;},loadStateFromNormalized:async()=>({customers:[stored]}),
+  updateCustomerContact:async(id,shop,details)=>{stored={...stored,...details};}};
+ Function(...Object.keys(deps),stripTypeScriptTypes(routes))(...Object.values(deps));
+ const send=async(handler,email)=>{
+  const res={code:200,status(code){this.code=code;return this;},json(){}};
+  await handler({params:{id:stored?.id},body:{name:'Test shop',...(email===undefined?{}:{email})},authUser:{role:'Store Manager'}},res);
+  return res.code;
+ };
+ for(const email of [undefined,'','  ',null]){
+  assert.equal(await send(add,email),200);assert.equal(stored.email,'');
+  assert.equal(await send(edit,'sales@example.test'),200);assert.equal(stored.email,'sales@example.test');
+  assert.equal(await send(edit,'invalid'),400);
+  assert.equal(await send(edit,email),200);assert.equal(stored.email,'');
+ }
 });

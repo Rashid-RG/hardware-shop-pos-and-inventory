@@ -14,6 +14,17 @@ export function verifiedRecoveryReview(stem,data){
  if(typeof stem!=='string'||stem.length>160||!/^ars-[a-z0-9_-]+-(with-uploads|database-only)$/i.test(stem)||data?.state!=='review-complete'||
     data.operationalRecoveryAuthorized!==false||copy?.stem!==stem||!uuid(copy.id)||
     typeof copy.verifiedAt!=='string'||!Number.isFinite(Date.parse(copy.verifiedAt))||
+    !verifiedRecoveryComparison(copy,drill,review))return false;
+ return true;
+}
+
+// Recheck the same receipt identifiers on a manual re-review as on the
+// guided path. A local dump can have exactly the same name as a Drive copy.
+export function verifiedRecoveryComparison(copy,drill,review){
+ const stem=copy?.stem;
+ if(!uuid(copy?.id)||typeof stem!=='string'||!stem||
+    (drill?.copyId!==undefined&&drill.copyId!==copy.id)||
+    (drill?.stem!==undefined&&drill.stem!==stem)||
     drill?.success!==true||drill.operationalRecoveryAuthorized!==false||!uuid(drill.drillId)||
     drill.isolation!=='separate-postgres-instance'||typeof drill.target!=='string'||
     review?.state!=='preflight-observed'||review.operationalRecoveryAuthorized!==false||
@@ -38,4 +49,27 @@ export function verifiedRecoveryReview(stem,data){
   }
  }
  return true;
+}
+
+export function verifiedTestSource(archive,copy,result){
+ if(result?.success!==true||result.operationalRecoveryAuthorized!==false||
+    typeof result.target!=='string'||!result.target||
+    !['products','customers','sales'].every(k=>count(result.counts?.[k])))return false;
+ if(copy){
+  return !archive&&uuid(copy.id)&&typeof copy.stem==='string'&&!!copy.stem&&
+   result.copyId===copy.id&&result.stem===copy.stem&&uuid(result.drillId)&&
+   result.isolation==='separate-postgres-instance'&&result.archive===undefined&&
+   result.includesUploads===copy.stem.endsWith('-with-uploads')&&result.uploadArchiveChecked===result.includesUploads&&
+   !!result.businessIntegrity?.accounting&&!!result.businessIntegrity?.packaging;
+ }
+ return typeof archive==='string'&&!!archive&&result.archive===archive&&
+  result.includesUploads===archive.endsWith('-with-uploads.dump')&&
+  result.isolation===undefined&&result.copyId===undefined&&result.drillId===undefined&&result.stem===undefined;
+}
+
+export function countComparison(review){
+ if(!review||!recoveryRows.every(([k])=>count(review.currentCounts?.[k])&&count(review.restoredCounts?.[k])))return '';
+ const changes=recoveryRows.filter(([key])=>review.currentCounts[key]!==review.restoredCounts[key]);
+ return changes.length?'Counts differ for '+changes.map(([,label])=>label).join(', ')+'. Check entries made after the backup.':
+  'All eight record counts match. Check amounts and uploaded files separately.';
 }

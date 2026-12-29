@@ -167,3 +167,35 @@ test('HTTP 200 with closed business traffic at final verification stays protecte
  assert.equal(h.applied,1);
  assert.equal(h.states.at(-1),'ready');
 });
+
+test('missed Windows wake notification confirms readiness before fetching shop data',async()=>{
+ for(const drift of [60000,-1000]){
+  const h=fixture();
+  h.responses=[ready,ready,hold];
+  await h.monitor.tick();
+  h.now+=drift;
+  await h.monitor.tick();
+  assert.equal(h.states.at(-1),'recovery-required');
+  assert.equal(h.loads,0);
+  h.responses.push(ready,ready);
+  h.now+=5000;await h.monitor.tick();
+  assert.equal(h.applied,1);
+  assert.equal(h.states.at(-1),'ready');
+ }
+});
+test('a stall during the final check discards the snapshot and recovers without manual input',async()=>{
+ const h=fixture();
+ let finish;
+ const stale=new Promise(resolve=>{finish=resolve;});
+ h.responses=[offline,ready,stale,ready,ready,ready];
+ await h.monitor.tick();
+ h.now+=2000;const old=h.monitor.tick();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.loads,1);
+ h.now+=9000;await h.monitor.tick();
+ assert.equal(h.signals[0].aborted,true);
+ assert.equal(h.applied,1);
+ finish(ready);await old;
+ assert.deepEqual(h.events.slice(-5),['check','check','load','check','apply']);
+ assert.equal(h.applied,1);
+});
