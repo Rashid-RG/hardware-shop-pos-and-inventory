@@ -154,18 +154,22 @@ test('named customers without a mailbox can complete checkout without customer d
 
 test('customer creation and contact edits allow an omitted or blank address and later accept a valid email',async()=>{
  const section=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
- const routes=section("app.post('/api/customers',","// Retain consent revocation")+
+ const routes=section("async function scheduleSavedAddress(","// Retain consent revocation")+
    section("app.put('/api/customers/:id/profile',","// Employees Routes");
- let add,edit,stored;
+ let add,edit,stored,owner=false,fail=false;
+ const queued=[],revision=randomUUID();
  const app={post:(path,guard,handler)=>{add=handler;},put:(path,guard,handler)=>{edit=handler;}};
- const deps={app,requireRole:()=>{},randomUUID,validNotificationEmail,db:{customers:[]},
+ const deps={app,requireRole:()=>{},randomUUID,validNotificationEmail,db:{customers:[]},databaseWriteHealthy:true,
+  testServiceBuild:true,testMailSetup:{signup:()=>true,id:()=>revision},pool:{},
+  ownerEmailAccount:()=>owner?{id:'owner'}:undefined,
+  scheduleInvoiceLink:async(db,args)=>{if(fail)throw Error('simulated optional mail failure');queued.push(args);},
   getActiveShopContext:()=>({activeShopId:'shop'}),retainInstalledCustomerConsentRevocation:()=>{},
   insertCustomer:async value=>{stored=value;},loadStateFromNormalized:async()=>({customers:[stored]}),
   updateCustomerContact:async(id,shop,details)=>{stored={...stored,...details};}};
  Function(...Object.keys(deps),stripTypeScriptTypes(routes))(...Object.values(deps));
  const send=async(handler,email)=>{
   const res={code:200,status(code){this.code=code;return this;},json(){}};
-  await handler({params:{id:stored?.id},body:{name:'Test shop',...(email===undefined?{}:{email})},authUser:{role:'Store Manager'}},res);
+  await handler({params:{id:stored?.id},body:{name:'Test shop',...(email===undefined?{}:{email})},authUser:{role:owner?'Super Admin':'Store Manager'}},res);
   return res.code;
  };
  for(const email of [undefined,'','  ',null]){
@@ -174,4 +178,17 @@ test('customer creation and contact edits allow an omitted or blank address and 
   assert.equal(await send(edit,'invalid'),400);
   assert.equal(await send(edit,email),200);assert.equal(stored.email,'');
  }
+ assert.deepEqual(queued,[]);
+ owner=true;
+ assert.equal(await send(add,''),200);
+ assert.equal(await send(edit,'buyer@example.test'),200);
+ assert.equal(await send(edit,'buyer@example.test'),200);
+ assert.deepEqual(queued,[{shopId:'shop',customerId:stored.id,email:'buyer@example.test',owner:revision,actor:'owner'}]);
+ assert.equal(await send(add,'new@example.test'),200);
+ assert.equal(queued.length,2);
+ fail=true;
+ assert.equal(await send(edit,'corrected@example.test'),200);
+ assert.equal(stored.email,'corrected@example.test');
+ assert.equal(await send(add,'other@example.test'),200);
+ assert.equal(stored.email,'other@example.test');
 });
