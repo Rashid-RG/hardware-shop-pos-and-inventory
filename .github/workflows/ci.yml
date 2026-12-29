@@ -1,3 +1,4 @@
+# Dell TEST 1.1.15: validate a2e6f1a8 customer shortcuts, blank billing and restored invoice selection.
 # Recheck both disposable business servers on distinct loopback ports before encrypted restore.
 # Dell TEST validation for 1d7f50d7: refresh after a fast server replacement and respect protected startup.
 # Dell TEST regression coverage for non-invoice notifications during held recovery.
