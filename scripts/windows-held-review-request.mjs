@@ -1,13 +1,16 @@
 // TEST 1.1.10 held timeout. Match the Dell preparation v2 reference without
-// starting a legacy review. This entry has no mutation or restart operation.
+// starting a legacy review. The public inspection actions remain read-only.
 import {createHash,createPublicKey} from 'node:crypto';
-import {createReadStream} from 'node:fs';
+import {loadDellCase,staging} from './dell-owner-case.mjs';
+import {createAccountBrokerClient} from './account-broker-client.mjs';
+import {startDellDecision} from './dell-owner-decision.mjs';
+import {createReadStream,readdirSync,mkdirSync,openSync,writeFileSync,fsyncSync,closeSync,renameSync} from 'node:fs';
 import {lstat,realpath} from 'node:fs/promises';
-import {join} from 'node:path';
+import {join,basename} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import pg from 'pg';
 import dotenv from 'dotenv';
-import {readDesktopEvidence,parseDesktopEvidence,verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
+import {checkpointName,hasRetainedDesktopCommitIntent,readDesktopEvidence,parseDesktopEvidence,verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
 import {compareHeldDesktopBinding} from './windows-managed-desktop-session-binding.mjs';
 import {installedStartupLocations} from './installed-startup-evidence.mjs';
 import {readWindowsInstalledSelection} from './installed-release-selection.mjs';
@@ -97,7 +100,9 @@ export async function prepareHeldReference(options) {
 // authority or authenticated operator is derived from this query alone.
 export async function compareHeldOwnerReference(options,operatorId,email){
   ensure(typeof operatorId==='string'&&operatorId.length>0&&typeof email==='string'&&!!email.trim(),'OWNER');
-  return inspectReference(options,async({client,prepared,scope,incident})=>{
+  return inspectReference(options,args=>matchOwner(args,operatorId,email));
+}
+async function matchOwner({client,prepared,scope,incident},operatorId,email){
     await scope.assertActive();
     const {rows}=await client.query(`SELECT o.email FROM public.ars_business_email_owner o
       JOIN public.users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email
@@ -107,10 +112,9 @@ export async function compareHeldOwnerReference(options,operatorId,email){
     ensure(rows.length===1&&rows[0].email===email.trim().toLowerCase(),'OWNER');
     await scope.assertActive();
     return prepared;
-  });
 }
 async function inspectReference({ client, expected, incident, snapshot, assertStopped, config, stage = () => {
-} }, probe) {
+} }, probe, finish) {
   const initial = await snapshot();
   const verify = async (scope) => {
     await scope.assertActive();
@@ -148,21 +152,31 @@ async function inspectReference({ client, expected, incident, snapshot, assertSt
     await verify(scope);
     ensure(isDeepStrictEqual(initial,await snapshot())&&isDeepStrictEqual(catalog,await fingerprintRecoveryCatalog(client)),'CHANGED');
     await verify(scope);
-    return observation;
+    return finish?finish({client,scope,initial,prepared,observation}):observation;
   })));
-  ensure(await assertStopped(), "SESSION");
+  if(!finish)ensure(await assertStopped(), "SESSION");
   return result;
 }
 // The caller supplies credentials in memory. No command-line credentials,
 // file exports, network requests to support, or changes to the incident.
 export async function inspectInstalledHeldReview(input,stage=()=>{}) {
+  return installedReview(input,stage);
+}
+// No caller-supplied broker, device, request, release, path or decision.
+// The original inspection API cannot select this operation.
+export async function reviewDellOwner(credential,ui,stage=()=>{}){
+ const local=await loadDellCase();
+ return installedReview({action:'compare-owner',request:local.request,
+  credential:{email:credential.email,password:credential.password}},stage,{local,ui});
+}
+async function installedReview(input,stage,dell){
   const action=input?.action;
   ensure(['prepare-reference','request-review','check-response','probe-writer','compare-owner'].includes(action),'ACTION');
   const reference=input.reference;
   const probing=action==='probe-writer';
   const request=structuredClone(input.request),approval=structuredClone(input.approval);
   const reviewing=action!=='prepare-reference';
-  if(reviewing)ensure(typeof reference==='string'&&/^[a-f0-9]{64}$/.test(reference),'REFERENCE');
+  if(reviewing&&!dell)ensure(typeof reference==='string'&&/^[a-f0-9]{64}$/.test(reference),'REFERENCE');
   ensure(process.platform === "win32" && process.arch === "x64" && !process.env.ARS_RUNTIME_ROOT, "WINDOWS");
   const loc = installedStartupLocations(), project = join(loc.state, "prepared-releases", "1.1.10");
   const selected = await readWindowsInstalledSelection(loc);
@@ -211,6 +225,58 @@ export async function inspectInstalledHeldReview(input,stage=()=>{}) {
     const inventory=reviewing?await backupInventory(loc.runtime,before.receipt):null;
     stage("CHECKPOINT-BACKUP");
     const options={client:db.createClient(),expected:db.expected,incident,snapshot,assertStopped:stopped,config,stage};
+    if(dell){
+      const {local,ui}=dell;
+      ensure(local.incidentAt===Math.floor(Date.parse(incident.recordedAt)/1000)&&
+       request.incidentDigest===incident.incidentDigest&&local.email===input.credential.email.trim().toLowerCase(),'CASE');
+      const compare=async args=>{
+       const prepared=await matchOwner(args,auth.operator.id,local.email);
+       ensure(isDeepStrictEqual(args.initial,before),'CHANGED');
+       const proof=compareOwnerRequest({prepared,reference:prepared.reference,incident,
+        receipt:before.receipt,release:signed,inventory,database:db.expected,auth},request);
+       const {rows}=await args.client.query(`SELECT count(*)::text AS invoices,sum(total)::text AS credit,
+        (SELECT total::text FROM public.sales_transactions ORDER BY created_at DESC LIMIT 1) AS latest
+        FROM public.sales_transactions`);
+       ensure(rows.length===1&&Object.values(rows[0]).every(n=>typeof n==='string'&&/^\d+(?:\.\d+)?$/.test(n)),'TOTALS');
+       return {proof,prepared,summary:rows[0]};
+      };
+      const first=await inspectReference(options,compare);
+      ownerArchive(loc,before,local.requestDigest,first.prepared.reference);
+      const broker=createAccountBrokerClient({origin:staging,store:local.store});
+      stage('OWNER');
+      // No SQL connection or table lock is held while the owner signs in.
+      const decide=await startDellDecision(broker,local,input.credential,first.proof,first.summary,ui);
+      ensure(await db.verifyDatabase()===true&&isDeepStrictEqual(auth,await authenticate()),'OPERATOR');
+      const again={...options,client:db.createClient()};
+      return inspectReference(again,async args=>{
+       ensure(isDeepStrictEqual(await compare(args),first),'CHANGED');
+       const assertCurrent=async()=>await stopped()&&await db.assertConfiguration()===true;
+       stage('WRITER-PROBE');
+       const probe=await probeHeldWriter({...args,createClient:db.createClient,assertCurrent});
+       ensure(probe.state==='held-writer-probe-complete'&&probe.writerReclaimed===true&&
+        probe.businessTrafficAllowed===false,'WRITER-PROBE');
+      },async ({client,scope,initial,prepared})=>{
+       const guard=async archived=>{
+        await scope.assertActive();
+        ensure(await native.assertMutex()===true&&await db.assertConfiguration()===true&&
+         (archived?await native.assertStopped():await stopped())===true,'SESSION');
+        await verifyDesktopSessionDatabase(client,{database:db.expected});
+        await scope.assertActive();
+       };
+       const recheck=async()=>{
+        await guard(false);
+        verifyReviewTools(project);
+        ensure(isDeepStrictEqual(selected,await readWindowsInstalledSelection(loc))&&
+         isDeepStrictEqual(inventory,await backupInventory(loc.runtime,before.receipt))&&
+         isDeepStrictEqual(before,await snapshot()),'CHANGED');
+        ensure(await checkHeldRecords(client,incident,before.receipt)==='no-uncertain-send-observed','CHANGED');
+        await guard(false);
+        return true;
+       };
+       const archive=ownerArchive(loc,initial,local.requestDigest,prepared.reference);
+       return decide(recheck,current=>archive(current,guard));
+      });
+    }
     if(probing){
       let matched;
       const observation=await inspectReference(options,async ({prepared,initial,...args})=>{
@@ -261,3 +327,73 @@ export async function inspectInstalledHeldReview(input,stage=()=>{}) {
   });
 }
 
+
+// Private to the installed coordinator. Archive the original busy session
+// unchanged. The loss marker is the last atomic rename, so a failed step
+// always leaves a real startup blocker. No SQL writes or replay.
+function ownerArchive(loc,initial,requestDigest,reference){
+ const {binding,digests}=initial.evidence;
+ const instance=join(loc.control,'instance.json');
+ const {pipe}=parseDesktopEvidence(readDesktopEvidence(instance));
+ const checkpoint=checkpointName(pipe);
+ const dir=join(loc.runtime,'dell-owner-review-'+digests[0]);
+ const entries=[
+  [loc.runtime,'.ars-writer-loss.json'],
+  [loc.runtime,'writer-loss-observation-'+digests[0]+'.json'],
+  [loc.runtime,'.ars-writer-drain.json'],
+  [loc.control,'instance.json'],
+  [loc.control,checkpoint],
+  [loc.control,checkpoint+'.reserve'],
+  [loc.control,'session-diagnostic-'+pipe.slice(8)+'-writer-cause.json']
+ ];
+ const paths=entries.map(([root,name])=>join(root,name));
+ const moved=new Set();
+ const verify=()=>{
+  ensure(!hasRetainedDesktopCommitIntent(loc.control),'INTENT');
+  ensure(!readdirSync(loc.runtime).some(n=>/^\.ars-(writer-|support-review|recovery-request|reconciliation-evidence|authenticated-review|recovery-review-decision)/i.test(n)&&
+   !entries.slice(0,3).some(([,name])=>name===n)),'MIXED');
+  ensure(!readdirSync(loc.control).some(n=>/^(maintenance|activation|handoff-|installed-update-pending|repair-|cloud-|runtime-|switch-journal|release-selection|journal-history-)/i.test(n)),'MAINTENANCE');
+  for(const [name,key] of [['database-binding.json','databaseBindingDigest'],['installed-selected-release.json','selectionDigest'],
+    ['installed-operational-release.json','operationalReceiptDigest']]){
+   ensure(readDesktopEvidence(join(loc.control,name)).digest===binding[key],'BINDING');
+  }
+  ensure(readDesktopEvidence(join(loc.runtime,'.env.local')).digest===binding.configurationDigest,'CONFIG');
+  for(const [i,p] of paths.entries()){
+   if(moved.has(i))ensure(!readdirSync(entries[i][0]).some(n=>n.toLowerCase()===entries[i][1].toLowerCase()),'REPLACED');
+   ensure(readDesktopEvidence(moved.has(i)?join(dir,entries[i][1]):p).digest===digests[i],'CHANGED');
+  }
+ };
+ verify();
+ ensure(!readdirSync(loc.runtime).some(n=>n.toLowerCase()===basename(dir)),'ARCHIVE');
+ return async (current,guard)=>{
+  current();
+  verify();
+  mkdirSync(dir,{mode:0o700});
+  const retain=(name,raw)=>{
+   const path=join(dir,name);
+   const fd=openSync(path,'wx',0o600);
+   try{writeFileSync(fd,raw);fsyncSync(fd);}finally{closeSync(fd);}
+   ensure(readDesktopEvidence(path).raw.equals(raw),'ARCHIVE');
+  };
+  // Save all seven originals before moving any active record. Keep the
+  // observations and diagnostics in place for subsequent investigation.
+  for(const [i,p] of paths.entries())retain('original-'+i+'.json',readDesktopEvidence(p).raw);
+  const record=Buffer.from(JSON.stringify({schema:1,kind:'dell-test-owner-review',requestDigest,reference,
+   digests,release:binding.releaseDigest,tableSet:initial.receipt.tableSetDigest,
+   time:new Date().toISOString(),action:'reconcile-dell-test-credit-v1',
+   automaticReplayAllowed:false,operationalReady:false})+'\n');
+  retain('decision.json',record);
+  for(const i of [3,2,0]){
+   await guard(moved.has(3));
+   verify();
+   ensure(readDesktopEvidence(join(dir,'decision.json')).raw.equals(record),'ARCHIVE');
+   for(const j of paths.keys())ensure(readDesktopEvidence(join(dir,'original-'+j+'.json')).digest===digests[j],'ARCHIVE');
+   ensure(!readdirSync(dir).some(n=>n.toLowerCase()===entries[i][1].toLowerCase()),'ARCHIVE');
+   current();
+   renameSync(paths[i],join(dir,entries[i][1]));
+   moved.add(i);
+  }
+  verify();
+  return Object.freeze({state:'dell-test-review-archived',automaticReplayAllowed:false,operationalReady:false});
+ };
+}

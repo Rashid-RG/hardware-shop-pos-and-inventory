@@ -141,3 +141,6 @@ test('a phone enrolled after the incident or a revoked original device cannot au
  await assert.rejects(b.confirm(await f.otp()));
  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM registered_recovery_claims').get().n,0);
 });
+
+// Include disposable owner archive acceptance in the Windows TEST job.
+import './dell-owner-resume.mjs';
