@@ -359,7 +359,7 @@ test('suspend, sign-out and a stalled connection discard late success and permit
   if(reason==='logout')stop();
   else if(reason==='timeout')await s.advance(60000);
   else s.host.dispatchEvent(new Event(reason));
-  assert.equal(s.requests.at(-1).opts.signal.aborted,true);
+  assert.equal(s.requests.at(-1).opts.signal?.aborted??false,false);
   resolve(Response.json({renewed:true,connected:true}));await checking;
   assert.deepEqual(s.events,[]);
   s.state.send=null;
@@ -418,4 +418,79 @@ test('the desktop gate and maintenance route recover on a clean relaunch with on
  present=false;assert.equal((await launch()()).value.enabled,false);
  present=true;external=false;assert.equal((await launch()()).value.enabled,false);
  assert.equal(probes,4);
+});
+
+test('device check never abandons a sent POST or overlaps it after UI cleanup',async()=>{
+ for(const reason of ['hide','offline','logout','timeout','ars-system-suspend']){
+  const s=scheduler(),stop=s.start();
+  let resolve;
+  const pending=new Promise(r=>{resolve=r;});
+  let aborted=false;
+  s.state.send=(path,opts)=>{
+   opts.signal?.addEventListener('abort',()=>{aborted=true;});
+   return path.endsWith('/maintain')?pending:Response.json({enabled:true});
+  };
+  const checking=s.advance(2000);
+  await new Promise(r=>setImmediate(r));
+  assert.equal(s.requests.length,2);
+  if(reason==='hide'){
+   s.doc.hidden=true;s.doc.dispatchEvent(new Event('visibilitychange'));
+   s.doc.hidden=false;s.doc.dispatchEvent(new Event('visibilitychange'));
+  }else if(reason==='logout')stop();
+  else if(reason==='timeout')await s.advance(60000);
+  else s.host.dispatchEvent(new Event(reason));
+  const end=['logout','ars-system-suspend'].includes(reason)?s.start():stop;
+  await s.advance(31000);
+  assert.equal(s.requests.length,2);
+  assert.equal(aborted,false);
+  resolve(Response.json({renewed:true,connected:true}));await checking;
+  assert.deepEqual(s.events,[]);
+  s.state.send=null;
+  await s.advance(15000);
+  assert.deepEqual(s.events,['ars-recovery-connected']);
+  end();assert.equal(s.timers.size,0);
+ }
+});
+test('a hidden window cannot start a POST from a late status check',async()=>{
+ const s=scheduler(),stop=s.start();
+ let resolve;
+ const pending=new Promise(r=>{resolve=r;});
+ s.state.send=()=>pending;
+ const checking=s.advance(2000);
+ s.doc.hidden=true;s.doc.dispatchEvent(new Event('visibilitychange'));
+ resolve(Response.json({enabled:true}));await checking;
+ assert.equal(s.requests.length,1);assert.deepEqual(s.events,[]);stop();
+});
+
+test('hiding the desktop during an accepted maintenance POST preserves the response and checkpoint', {timeout:10000},async t=>{
+ const {createServer}=await import('node:http');
+ const {createMutationAdmissionTracker,bindAdmittedDesktopResponse}=await import('../scripts/mutation-admission-evidence.mjs');
+ const tracker=createMutationAdmissionTracker();
+ const s=scheduler();
+ let observe;
+ const observed=new Promise(resolve=>{observe=resolve;});
+ const server=createServer((req,res)=>{
+  if(req.method==='GET')return res.end('{"enabled":true}');
+  req.route={path:'/api/admin/cloud-account/:action'};
+  tracker.queued(res);
+  bindAdmittedDesktopResponse(res,tracker,category=>(ok,evidence)=>observe({category,ok,evidence}));
+  tracker.admitted(res);
+  req.on('end',()=>{
+   s.doc.hidden=true;
+   s.doc.dispatchEvent(new Event('visibilitychange'));
+   // Return on a later turn to expose cancellation of the admitted POST.
+   setTimeout(()=>res.end('{"renewed":false,"connected":true}'),40);
+  });
+  req.resume();
+ });
+ t.after(()=>{server.closeAllConnections();server.close();});
+ await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+ s.state.send=(url,opts)=>fetch('http://127.0.0.1:'+server.address().port+url,opts);
+ const stop=s.start();
+ t.after(stop);
+ await s.advance(2000);
+ assert.deepEqual(await observed,{category:'request',ok:true,evidence:undefined});
+ assert.equal(s.requests.length,2);
+ assert.equal(s.requests.at(-1).path,'/api/admin/cloud-account/maintain');
+ assert.deepEqual(s.events,[]);
 });

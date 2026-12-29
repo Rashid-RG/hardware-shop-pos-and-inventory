@@ -1,3 +1,7 @@
+// Keep an already submitted device request alive across UI cleanup. A new
+// scheduler on this window waits for the old transport to settle.
+const inflight=new WeakSet();
+
 // Runs only during an authenticated local owner's ready session. The
 // desktop readiness monitor recreates this task after each wake, including
 // a missed power event detected from a gap in its own local heartbeat.
@@ -16,21 +20,24 @@ export function scheduleDeviceMaintenance({token,host=window,doc=document,send=f
  function cancel(){
   host.clearTimeout(deadline);
   host.clearTimeout(wakeTimer);
-  request?.abort();
   request=null;
   next=0;
  }
  async function check(){
   if(stopped||doc.hidden||request)return;
+  if(inflight.has(host)){schedule(15000);return;}
   if(host.navigator?.onLine===false){schedule(30000);return;}
-  const active=new AbortController();
+  const active=Symbol();
   request=active;
-  const current=()=>!stopped&&request===active&&!active.signal.aborted&&!doc.hidden;
-  // Ignore late responses even when a transport never settles on abort.
+  const current=()=>!stopped&&request===active&&!doc.hidden;
+  // Expire this observer. A retry waits for the outstanding request.
   deadline=host.setTimeout(()=>{
    if(request===active){cancel();retry();}
   },60000);
-  const opts={cache:'no-store',signal:active.signal,headers};
+  // Cancel the observer only. Aborting transport after request admission
+  // can strand an unfinished response in the server's protected write queue.
+  const opts={cache:'no-store',headers};
+  inflight.add(host);
   try{
    const gate=await send(url+'/maintenance-status',opts);
    if(!gate.ok)throw Error();
@@ -51,6 +58,7 @@ export function scheduleDeviceMaintenance({token,host=window,doc=document,send=f
    if(data.connected)host.dispatchEvent(new Event(data.renewed?'ars-device-renewed':'ars-recovery-connected'));
   }catch{if(current())retry();}
   finally{
+   inflight.delete(host);
    if(request===active){request=null;host.clearTimeout(deadline);}
   }
  }
