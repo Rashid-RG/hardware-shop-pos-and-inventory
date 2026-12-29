@@ -52,6 +52,13 @@ test('one Windows operator, independent approval and retained evidence',async t=
   backup:{state:'archive-integrity-matched',archiveSha256,incidentDigest,uploadsIncluded:true},inventory,release:{digest:releaseDigest}};
  const req=approval.makeSupportRequest({database:expected,incidentDigest,evidenceDigest,archiveSha256,releaseDigest,
   backupInventoryDigest:approval.supportBackupInventoryDigest(inventory),operator});
+ const {verifyDellOperator}=await mod('writer-loss-offline-auth');
+ const {dellOwnerLogin}=await mod('dell-owner-login');
+ const login=await dellOwnerLogin(account.email,{password:async correction=>correction?account.password:'incorrect'},
+  c=>verifyDellOperator(db,expected,{},c,req));
+ assert.deepEqual(login.auth.operator,operator);
+ assert.equal(login.auth.recoveryAllowed,false);
+ await assert.rejects(verifyDellOperator(db,expected,{},account,{...req,operatorRevisionDigest:hash('changed')}),{reviewCode:'ADMIN-REQUEST'});
  const dir=at('writer-loss-evidence',incidentDigest);fs.mkdirSync(dir,{recursive:true});
  const file=path.join(dir,'support-request-'+req.requestId+'.json'),digest=approval.supportRequestDigest(req);
  const raw=JSON.stringify(req)+'\n';

@@ -146,3 +146,4 @@ test('a phone enrolled after the incident or a revoked original device cannot au
 import './dell-owner-resume.mjs';
 import './dell-owner-dialog.mjs';
 import './dell-owner-input.mjs';
+import './dell-owner-login.mjs';

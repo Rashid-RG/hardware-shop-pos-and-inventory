@@ -17,16 +17,17 @@ async function main(){
  if(sid?.length!==1)throw Error();
  process.env.ARS_REVIEW_SID=sid[0];
  console.log('Dell TEST 1.1.10 only. Keep ARS closed and Docker running.');
- console.log('Use your local ARS administrator login. Never send passwords or codes in chat.');
- console.log('R3 | Enter each answer here and press Enter. Press Esc to cancel.');
- step='EMAIL';
- const email=await ownerInput('EMAIL');
- step='PASSWORD';
- const password=await ownerInput('PASSWORD');
- const credential={email,password};
+ console.log('R4 | Wait for the ARS password prompt here. Esc cancels at a prompt.');
+ console.log('Your registered email is selected privately. Never send passwords or codes in chat.');
  step='CASE-CHECK';
  console.log('Checking case and registered device');
- const result=await reviewDellOwner(credential,{
+ const result=await reviewDellOwner({
+  async password(correction){
+   step='PASSWORD';
+   if(correction)console.log('Local login was not accepted. Check Caps Lock and keyboard layout. One entry remains.');
+   console.log('Use the local ARS administrator password you used for the original review.');
+   return ownerInput('PASSWORD');
+  },
   async review(summary){
    step='REVIEW';
    console.log('Credit invoices',summary.invoices,'| Total Rs.',summary.credit,'| Latest Rs.',summary.latest);

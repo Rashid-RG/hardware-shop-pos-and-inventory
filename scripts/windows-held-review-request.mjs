@@ -24,7 +24,8 @@ import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
 import {fingerprintRecoveryCatalog,fingerprintRecoveryUploads} from './uninstall-table-fingerprints.mjs';
 import {inspectProtectedStructuralCounts} from './writer-loss-business-reconciliation.mjs';
 import {supportRecoveryKeyFingerprint,supportRecoveryPublicKey} from './writer-loss-support-trust.mjs';
-import {globalRecoveryPolicy,verifyOfflineRecoveryOperator} from './writer-loss-offline-auth.mjs';
+import {dellOwnerLogin} from './dell-owner-login.mjs';
+import {globalRecoveryPolicy,verifyOfflineRecoveryOperator,verifyDellOperator} from './writer-loss-offline-auth.mjs';
 import {backupInventory} from './writer-loss-authenticated-handoff.mjs';
 import {readTimeoutEvidence,checkHeldRecords} from './windows-held-timeout-review.mjs';
 import {probeHeldWriter} from './windows-held-writer-probe.mjs';
@@ -164,10 +165,9 @@ export async function inspectInstalledHeldReview(input,stage=()=>{}) {
 }
 // No caller-supplied broker, device, request, release, path or decision.
 // The original inspection API cannot select this operation.
-export async function reviewDellOwner(credential,ui,stage=()=>{}){
+export async function reviewDellOwner(ui,stage=()=>{}){
  const local=await loadDellCase();
- return installedReview({action:'compare-owner',request:local.request,
-  credential:{email:credential.email,password:credential.password}},stage,{local,ui});
+ return installedReview({action:'compare-owner',request:local.request},stage,{local,ui});
 }
 async function installedReview(input,stage,dell){
   const action=input?.action;
@@ -209,18 +209,21 @@ async function installedReview(input,stage,dell){
       return view;
     };
     const config=dotenv.parse(cfg.raw);
-    const authenticate=async()=>{
+    const authenticate=async(credential=input.credential)=>{
+      if(dell)stage('ADMIN-CHECK');
       ensure(await stopped() && await db.assertConfiguration()===true,'SESSION');
       const client=db.createClient();
       client.on('error',()=>{});
       try {
         await client.connect();
-        const auth=await verifyOfflineRecoveryOperator(client,db.expected,config,input.credential);
+        const auth=dell?await verifyDellOperator(client,db.expected,config,credential,request):
+          await verifyOfflineRecoveryOperator(client,db.expected,config,credential);
         ensure(auth.state==='single-admin-credential-verified'&&auth.credentialsVerified===true,'OPERATOR');
         return auth;
       } finally {await client.end();}
     };
-    const auth=reviewing?await authenticate():null;
+    const login=dell?await dellOwnerLogin(dell.local.email,dell.ui,authenticate):null;
+    const auth=dell?login.auth:reviewing?await authenticate():null;
     const before=reviewing?await snapshot():null;
     const inventory=reviewing?await backupInventory(loc.runtime,before.receipt):null;
     stage("CHECKPOINT-BACKUP");
@@ -228,7 +231,7 @@ async function installedReview(input,stage,dell){
     if(dell){
       const {local,ui}=dell;
       ensure(local.incidentAt===Math.floor(Date.parse(incident.recordedAt)/1000)&&
-       request.incidentDigest===incident.incidentDigest&&local.email===input.credential.email.trim().toLowerCase(),'CASE');
+       request.incidentDigest===incident.incidentDigest&&local.email===login.credential.email.trim().toLowerCase(),'CASE');
       const compare=async args=>{
        const prepared=await matchOwner(args,auth.operator.id,local.email);
        ensure(isDeepStrictEqual(args.initial,before),'CHANGED');
@@ -245,8 +248,8 @@ async function installedReview(input,stage,dell){
       const broker=createAccountBrokerClient({origin:staging,store:local.store});
       stage('OWNER');
       // No SQL connection or table lock is held while the owner signs in.
-      const decide=await startDellDecision(broker,local,input.credential,first.proof,first.summary,ui);
-      ensure(await db.verifyDatabase()===true&&isDeepStrictEqual(auth,await authenticate()),'OPERATOR');
+      const decide=await startDellDecision(broker,local,login.credential,first.proof,first.summary,ui);
+      ensure(await db.verifyDatabase()===true&&isDeepStrictEqual(auth,await authenticate(login.credential)),'ADMIN-RECHECK');
       const again={...options,client:db.createClient()};
       return inspectReference(again,async args=>{
        ensure(isDeepStrictEqual(await compare(args),first),'CHANGED');
