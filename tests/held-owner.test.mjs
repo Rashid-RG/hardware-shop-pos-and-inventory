@@ -163,11 +163,13 @@ async function builtInFixture(t){
 }
 test('1.1.12 requires a separate explicit device opt-in, then authorizes one case without keys or device grants',async t=>{
  const f=await builtInFixture(t);
+ await assert.rejects(f.first.client.checkOwner112(f.input),{reviewCode:'SERVICE-DISABLED'});
  await assert.rejects(f.begin(),{reviewCode:'SERVICE-DISABLED'});
  f.env.OWNER_112_TEST_DEVICE=f.env.DELL_RESUME_TEST;
  await assert.rejects(f.begin(),{reviewCode:'SERVICE-DISABLED'});
  delete f.env.DELL_RESUME_TEST;
  await f.enable();
+ assert.deepEqual(await f.first.client.checkOwner112(f.input),{available:true,operationalReady:false});
  const a=await f.start(),b=await f.start({requestDigest:'8'.repeat(64)});
  const code=await f.otp();
  const outcomes=await Promise.allSettled([a.confirm(code),b.confirm(code)]);

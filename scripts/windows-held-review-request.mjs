@@ -222,6 +222,10 @@ async function installedReview(input,stage,dell){
     };
     const config=dotenv.parse(cfg.raw);
     if(builtIn){
+      stage('HELD-RELEASE');
+      ensure(saved.binding.releaseDigest===selected.digest&&saved.binding.serverDigest===selected.serverDigest&&
+        isDeepStrictEqual(saved.binding.database,db.expected)&&
+        await compareHeldDesktopBinding(loc,saved.binding,()=>native.assertMutex())===true,'HELD-RELEASE');
       stage('DEVICE');
       const at=Math.floor(Date.parse(incident.recordedAt)/1000);
       ensure(Number.isSafeInteger(at)&&at>0&&at<Math.floor(Date.now()/1000)&&Date.now()/1000<at+604800,'INCIDENT-TIME');
@@ -243,8 +247,11 @@ async function installedReview(input,stage,dell){
     };
     const login=dell?await dellOwnerLogin(dell.local.email,dell.ui,authenticate):null;
     const auth=dell?login.auth:reviewing?await authenticate():null;
+    const ownerBroker=dell?createAccountBrokerClient({origin:staging,store:dell.local.store}):null;
     if(builtIn){
       ensure(auth.credentialsVerified===true&&await stopped()&&await db.assertConfiguration()===true,'SESSION');
+      stage('OWNER-SERVICE');
+      await ownerBroker.checkOwner112({deviceId:dell.local.deviceId,expectedEmail:dell.local.email});
       stage('VERIFY-BACKUP');
       if(await needsOwnerBackup(loc.runtime,incident)){
         ensure(await dell.ui.confirmBackup()===true,'CANCELLED');
@@ -289,11 +296,10 @@ async function installedReview(input,stage,dell){
       };
       const first=await inspectReference(options,compare);
       ownerArchive(loc,before,local.requestDigest,first.prepared.reference);
-      const broker=createAccountBrokerClient({origin:staging,store:local.store});
       stage('OWNER');
       // No SQL connection or table lock is held while the owner signs in.
       const begin=builtIn?startOwner112Decision:startDellDecision;
-      const decide=await begin(broker,local,login.credential,first.proof,first.summary,ui);
+      const decide=await begin(ownerBroker,local,login.credential,first.proof,first.summary,ui);
       ensure(await db.verifyDatabase()===true&&isDeepStrictEqual(auth,await authenticate(login.credential)),'ADMIN-RECHECK');
       const again={...options,client:db.createClient()};
       return inspectReference(again,async args=>{

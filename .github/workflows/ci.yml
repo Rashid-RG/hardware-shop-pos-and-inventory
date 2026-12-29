@@ -913,6 +913,9 @@ jobs:
         run: node --test tests/transaction-fence-pool.test.mjs tests/ars-write-and-entry-autosave.test.mjs tests/ars-invoice-metadata-cash-shift-guards.test.mjs
       - name: Reject restart confirmation during incomplete wake checks
         run: node --test --test-name-pattern="restart confirmation" tests/recovery-guidance.test.mjs
+      - name: Verify selected owner review and registered maintenance boundaries
+        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        run: node --test tests/windows-maintenance-bridge.test.mjs tests/windows-managed-desktop-session-binding.test.mjs tests/windows-recovery-center.test.mjs
       - name: Check recovery routing in Windows PowerShell 5.1
         shell: powershell
         run: ./tests/credit-review-routing.ps1
@@ -1053,6 +1056,11 @@ jobs:
             --private-key "$tmp/fixture.pem" --public-key "$tmp/fixture.pub" --output "$tmp/rehearsal"
           cd "$tmp/rehearsal/windows"
           if openssl dgst -sha256 -verify "$GITHUB_WORKSPACE/release-trust/release-signing-public.pem" -signature manifest.sig manifest.json; then exit 1; fi
+          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1112-single-owner-recovery-test" ]]; then
+            for file in open-windows-registered-maintenance.ps1 show-windows-recovery-center.ps1 windows-owner-review.ps1 windows-owner-entry.mjs windows-held-review-request.mjs dell-owner-decision.mjs; do
+              unzip -p release.zip "scripts/$file" | cmp - "$GITHUB_WORKSPACE/scripts/$file"
+            done
+          fi
           mkdir "$GITHUB_WORKSPACE/unsigned"
           cp release.zip manifest.json "$GITHUB_WORKSPACE/unsigned/"
           cd "$GITHUB_WORKSPACE/unsigned"

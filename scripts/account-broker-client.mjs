@@ -246,6 +246,12 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
   },
   // Direct single-use TEST decision, never returned to an IPC caller.
   beginDellResume(input){return beginDecision(input,false);},
+  async checkOwner112({deviceId,expectedEmail}){
+   if(!['https://ars-account-broker-staging.e2145286.workers.dev','https://ars-fixture.example'].includes(origin))throw Error('Owner TEST unavailable.');
+   const {c}=await boundDevice(deviceId,expectedEmail);
+   if(!c.phoneActivity||c.owner112!==true)throw Object.assign(Error('Owner TEST disabled.'),{reviewCode:'SERVICE-DISABLED'});
+   return Object.freeze({available:true,operationalReady:false});
+  },
   beginOwner112(input){return beginDecision(input,true);},
   async recoverRegistered({requestId,expectedEmail,otp}){
    const p=await read('pending',requestId);

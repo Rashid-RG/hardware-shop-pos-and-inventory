@@ -57,7 +57,46 @@ try {
  $launchEntry=$entry
  $launchArguments=''
  $bridgeProject=Split-Path -Parent $PSScriptRoot
- if ($bridgeProject -ine $original) {
+ # The ordinary launch resolver must reject writer-loss markers. For a
+ # held session use the independent original publisher verifier instead.
+ # This entry cannot start the POS or install a release. The owner worker
+ # rechecks the complete held terminal binding under its native mutex.
+ $held112=(-not $InstallPreparedVersion -and $bridgeProject -ine $original -and
+   $bridgeProject -ieq (Join-Path $state 'prepared-releases\1.1.12') -and
+   (Test-Path -LiteralPath (Join-Path $runtime '.ars-writer-loss.json') -PathType Leaf))
+ if ($OwnerReview -and -not $held112) {throw 'Owner review unavailable.'}
+ if ($held112 -and ($OwnerReview -or [Windows.Forms.MessageBox]::Show($form,'Billing is paused. Open the owner recovery check? Choose No to continue to Maintenance Center.','ARS Distributors | TEST','YesNo','Question','Button2') -eq 'Yes')) {
+  $label.Text='Checking the signed owner recovery tools. Keep ARS closed.'
+  $form.Refresh()
+  $proof112=@{}
+  $files112=@('scripts\windows-owner-review.ps1','scripts\windows-owner-entry.mjs','scripts\windows-held-review-request.mjs')
+  foreach ($name in $files112) {
+   $path=Join-Path $bridgeProject $name
+   Assert-ArsPlainPath $path
+   $proof112[$path]=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+  }
+  foreach ($name in @('installed-selected-release.json','installed-operational-release.json')) {
+   $path=Join-Path (Join-Path $state 'desktop-control') $name
+   Assert-ArsPlainPath $path
+   $recordFile=Get-Item -LiteralPath $path -Force
+   if ($recordFile.PSIsContainer -or $recordFile.Length -lt 1 -or $recordFile.Length -gt 65536) {throw 'Invalid selection.'}
+   $proof112[$path]=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+  }
+  $pointer=Get-Content -LiteralPath (Join-Path $state 'desktop-control\installed-selected-release.json') -Raw|ConvertFrom-Json
+  $terminal=Get-Content -LiteralPath (Join-Path $state 'desktop-control\installed-operational-release.json') -Raw|ConvertFrom-Json
+  if ($pointer.schema -ne 1 -or $pointer.kind -cne 'installed-release-pointer' -or $pointer.activationAllowed -isnot [bool] -or $pointer.activationAllowed -or $terminal.journal.phase -cne 'completed') {throw 'Held owner selection required.'}
+  . (Join-Path $original 'scripts\windows-installed-release-review.ps1')
+  $ownerProof=Get-ArsInstalledReleaseReview $bridgeProject '1.1.12' 'candidate' $state
+  if ($ownerProof.schema -ne 1 -or $ownerProof.activationAllowed -isnot [bool] -or $ownerProof.activationAllowed -or $ownerProof.provenance -cne 'signed-source-and-local-build' -or $ownerProof.digest -cnotmatch '^[a-f0-9]{64}$' -or $ownerProof.serverDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Owner tools unavailable.'}
+  foreach ($record in @($pointer,$terminal.release,$ownerProof)) {
+   if ($record.project -ine $bridgeProject -or $record.version -cne '1.1.12' -or $record.digest -cne $ownerProof.digest -or $record.serverDigest -cne $ownerProof.serverDigest) {throw 'Held release mismatch.'}
+  }
+  foreach ($path in $proof112.Keys) {
+   Assert-ArsPlainPath $path
+   if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $proof112[$path]) {throw 'Owner review changed.'}
+  }
+  $launchEntry=Join-Path $bridgeProject 'scripts\windows-owner-review.ps1'
+ } elseif ($bridgeProject -ine $original) {
   try {
    $label.Text='Verifying updated Maintenance Center. Original recovery tools remain protected.'
    $form.Refresh()
@@ -94,13 +133,6 @@ try {
     $file=Join-Path (Join-Path $selected.project 'scripts') $name
     Assert-ArsPlainPath $file
     $presentationProof[$name]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
-   }
-   if ($selected.version -ceq '1.1.12') {
-    foreach ($name in @('windows-owner-review.ps1','windows-owner-entry.mjs')) {
-     $file=Join-Path (Join-Path $selected.project 'scripts') $name
-     Assert-ArsPlainPath $file
-     $presentationProof[$name]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
-    }
    }
    # The independent original reviewer authenticates the candidate, including
    # its signed source, prepared build and exact authorized digest.
@@ -143,20 +175,6 @@ try {
  }
  # No selected-release or recovery markers are removed.
  if ((Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash -cne $registrationDigest -or (Get-ArsRegisteredPermanentRuntime $original $state) -ine $runtime -or (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -ine $entryProof.Value.sha256) {throw 'Original maintenance binding changed.'}
- # An owner review can only open from the signed, selected TEST build.
- # The original maintenance toolkit remains available if this is declined.
- $ownerAvailable=(-not $InstallPreparedVersion -and $launchEntry -ine $entry -and $selected.version -ceq '1.1.12' -and
-   (Test-Path -LiteralPath (Join-Path $runtime '.ars-writer-loss.json') -PathType Leaf))
- if ($OwnerReview -and -not $ownerAvailable) {throw 'Owner review unavailable.'}
- if ($ownerAvailable -and ($OwnerReview -or [Windows.Forms.MessageBox]::Show($form,'Billing is paused. Open the owner recovery check? Choose No to continue to Maintenance Center.','ARS Distributors | TEST','YesNo','Question','Button2') -eq 'Yes')) {
-  foreach ($name in @('windows-owner-review.ps1','windows-owner-entry.mjs')) {
-   $path=Join-Path (Join-Path $selected.project 'scripts') $name
-   Assert-ArsPlainPath $path
-   if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $presentationProof[$name]) {throw 'Owner review changed.'}
-  }
-  $launchEntry=Join-Path (Join-Path $selected.project 'scripts') 'windows-owner-review.ps1'
-  $launchArguments=''
- }
  if ($InstallPreparedVersion) {
   # Reuse the verified original/selected graphical installer, not a new
   # activation path. The signed offer and operator confirmation are repeated.

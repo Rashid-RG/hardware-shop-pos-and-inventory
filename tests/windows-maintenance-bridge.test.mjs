@@ -74,12 +74,7 @@ test('compatibility initialization is inside the maintenance window guard and al
  const bridge=read('scripts/open-windows-registered-maintenance.ps1');
  assert.match(bridge,/@\('windows-maintenance-center\.ps1','windows-setup-ui\.ps1','windows-maintenance-viewport\.ps1','windows-fresh-permanent-runtime\.ps1','windows-runtime-paths\.ps1','windows-setup-destination\.ps1','show-windows-installed-update\.ps1'\)/);
  assert.equal((bridge.match(/foreach \(\$name in \$presentationProof\.Keys\)/g)||[]).length,2);
- assert.equal((bridge.match(/-cne \$presentationProof\[\$name\]/g)||[]).length,3);
- const ownerFiles="foreach ($name in @('windows-owner-review.ps1','windows-owner-entry.mjs'))";
- assert.ok(bridge.indexOf(ownerFiles)>0&&bridge.indexOf(ownerFiles)<bridge.indexOf('Get-ArsInstalledReleaseReview $selected.project'));
- assert.ok(bridge.lastIndexOf(ownerFiles)>bridge.indexOf('$ownerAvailable='));
- assert.ok(bridge.indexOf('Owner review changed.')<bridge.indexOf("[Diagnostics.Process]::Start($info)"));
- assert.match(bridge,/\$launchEntry -ine \$entry -and \$selected.version -ceq '1\.1\.12'/);
+ assert.equal((bridge.match(/-cne \$presentationProof\[\$name\]/g)||[]).length,2);
 });
 
 test('updated update dialog retains original verified status, preparation and coordinator',()=>{
@@ -95,4 +90,21 @@ test('updated update dialog retains original verified status, preparation and co
  }
  assert.match(update,/\$cap\.installationEnabled -ne \$true/);
  assert.match(update,/--confirmation "INSTALL VERIFIED UPDATE"/);
+});
+
+test('1.1.12 owner dialog requires a held session and independent original verifier without using the normal launcher',()=>{
+ const bridge=read('scripts/open-windows-registered-maintenance.ps1');
+ const route=bridge.slice(bridge.indexOf('$held112='),bridge.indexOf('} elseif ($bridgeProject -ine $original)'));
+ assert.match(route,/\$OwnerReview -and -not \$held112/);
+ assert.match(route,/prepared-releases\\1\.1\.12/);
+ assert.match(route,/\.ars-writer-loss\.json/);
+ assert.match(route,/Join-Path \$original 'scripts\\windows-installed-release-review\.ps1'/);
+ assert.match(route,/\$terminal\.journal\.phase -cne 'completed'/);
+ assert.match(route,/\$pointer,\$terminal\.release,\$ownerProof/);
+ const files=route.indexOf("scripts\\windows-owner-review.ps1','scripts\\windows-owner-entry.mjs");
+ const verify=route.indexOf("Get-ArsInstalledReleaseReview $bridgeProject '1.1.12' 'candidate'");
+ const again=route.indexOf('Owner review changed.');
+ const launch=route.indexOf('$launchEntry=Join-Path $bridgeProject');
+ assert.ok(files>0&&verify>files&&again>verify&&launch>again);
+ assert.doesNotMatch(route,/resolve-installed-operational-release|start-local|retry-normal-start|Start-Process/);
 });
