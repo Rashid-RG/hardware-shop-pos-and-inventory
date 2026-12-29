@@ -12,7 +12,7 @@ const valid=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 
 // Use a separate evidence purpose. Never claim an ordinary reconciliation
 // snapshot exists, and never create its folder to make legacy checks pass.
-function inputs({prepared,reference,incident,receipt,release,inventory,database,auth}){
+function inputs({prepared,reference,incident,receipt,release,inventory,database,auth},version='1.1.10'){
  check(prepared?.schema===1&&prepared.kind==='held-timeout-review-reference'&&
   prepared.route==='SUPPORT-REVIEW'&&valid(reference)&&prepared.reference===reference&&
   ['approvalGranted','startupAllowed','recoveryAllowed','automaticReplayAllowed'].every(k=>prepared[k]===false),'REFERENCE');
@@ -28,10 +28,10 @@ function inputs({prepared,reference,incident,receipt,release,inventory,database,
  const names=[receipt.archive,stem+'-uploads.zip',...(stem.includes('-v2-')?[stem+'.manifest.json']:[])];
  check(inventory?.[receipt.archive]===receipt.archiveSha256&&
   same(Object.keys(inventory).sort(),names.flatMap(n=>[n,n+'.sha256']).sort()),'INVENTORY');
- check(release?.version==='1.1.10'&&release.provenance==='signed-source-and-local-build'&&
+ check(release?.version===version&&release.provenance==='signed-source-and-local-build'&&
   release.activationAllowed===false&&valid(release.digest)&&valid(release.serverDigest),'RELEASE');
  return {incidentDigest:incident.incidentDigest,archiveSha256:receipt.archiveSha256,
-  evidenceDigest:digest(['ARS protected Windows timeout review v1',reference,receipt.tableSetDigest,release.serverDigest]),
+  evidenceDigest:digest([version==='1.1.12'?'ARS Windows owner timeout 1.1.12':'ARS protected Windows timeout review v1',reference,receipt.tableSetDigest,release.serverDigest]),
   releaseDigest:release.digest,backupInventoryDigest:supportBackupInventoryDigest(inventory),database,operator:auth.operator};
 }
 
@@ -66,4 +66,15 @@ export function compareOwnerRequest(context,request){
    Date.parse(context.receipt.recordedAt)<=Date.parse(request.createdAt)&&Date.parse(request.createdAt)<=Date.now(),'REQUEST');
  return Object.freeze({state:'held-owner-request-matched',requestDigest:supportRequestDigest(request),
    independenceVerified:false,businessTrafficAllowed:false,...blocked});
+}
+
+// Only a local comparison. Build in memory, never accept a saved decision.
+export function compareOwner112(context,previous){
+ const fresh=makeSupportRequest(inputs(context,'1.1.12'));
+ const request=previous??fresh;
+ check(same(request,{...fresh,requestId:request.requestId,createdAt:request.createdAt})&&
+  Date.parse(context.receipt.recordedAt)<=Date.parse(request.createdAt)&&Date.parse(request.createdAt)<=Date.now(),'REQUEST');
+ const proof=Object.freeze({state:'held-owner-request-matched',requestDigest:supportRequestDigest(request),
+  independenceVerified:false,businessTrafficAllowed:false,...blocked});
+ return {request,proof};
 }

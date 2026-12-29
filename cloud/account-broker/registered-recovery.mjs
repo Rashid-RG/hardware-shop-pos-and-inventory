@@ -1,4 +1,4 @@
-import {heldChallenge,resumeChallenge} from './held-challenge.mjs';
+import {heldChallenge,resumeChallenge,owner112Challenge,owner112Device} from './held-challenge.mjs';
 import {b64url,secretValid,sha256,normalizedEmail} from './google-identity.mjs';
 import {openRecoveryKeys} from './recovery-envelope.mjs';
 
@@ -54,18 +54,22 @@ export const registeredTestEnabled=env=>env.REGISTERED_RECOVERY_TEST==='true'&&
 // Failure of this optional TEST query must leave manual recovery available.
 export async function phoneActivity(env,one,deviceId,credential,at){
  if(!registeredTestEnabled(env))return {};
- const result=await one(env,`SELECT a.last_attempt,
+ const result=await one(env,`SELECT d.authorized_at,a.last_attempt,
   (SELECT MAX(claimed_at) FROM registered_recovery_claims c WHERE c.owner_id=a.owner_id AND c.owner_revision=a.owner_revision) AS last_claim
   FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision
   JOIN registered_recovery a ON a.owner_id=o.owner_id AND a.owner_revision=o.revision AND a.email=o.email AND a.subject=o.google_subject
   WHERE d.device_id=? AND d.credential_hash=? AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1`,deviceId,credential,at);
- return result?{phoneActivity:{lastAttempt:result.last_attempt,lastClaim:result.last_claim}}:{};
+ if(!result)return {};
+ const enabled=env.HELD_OWNER_TEST==='true'&&secretValid(env.OWNER_112_TEST_DEVICE)&&
+  env.OWNER_112_TEST_DEVICE===await owner112Device(deviceId,result.authorized_at);
+ return {phoneActivity:{lastAttempt:result.last_attempt,lastClaim:result.last_claim},...(enabled?{owner112:true}:{})};
 }
 
 export async function registeredRecovery(action,b,{env,one,now,idOk}){
  const secret=env.REGISTERED_RECOVERY_KEY;
  requireValid(registeredTestEnabled(env)&&secretValid(secret)&&secret!==env.GOOGLE_CLIENT_SECRET);
- const resume=action==='dell-resume',held=resume||action==='held-owner';
+ const builtIn=action==='owner-112';
+ const resume=builtIn||action==='dell-resume',held=resume||action==='held-owner';
  if(held)requireValid(env.HELD_OWNER_TEST==='true'&&
   ['https://ars-account-broker-staging.e2145286.workers.dev','https://ars-fixture.example'].includes(env.PUBLIC_ORIGIN));
  const fields=held?['requestId','otp','originalId','originalVerifier','requestDigest','incidentAt']:action==='enroll'?['deviceId','otp','seed','envelope','recoveryCode']:action==='recover'?['requestId','otp']:['requestId'];
@@ -98,18 +102,24 @@ export async function registeredRecovery(action,b,{env,one,now,idOk}){
   requireValid(idOk(b.originalId)&&secretValid(b.originalVerifier)&&b.incidentAt<now());
   challenge=await heldChallenge(b.originalId,b.requestDigest,b.incidentAt,b.deviceVerifier);
   if(resume){
-   // Pin a single request and original approval, never a whole account.
-   // Authorization can be used only during the week after request creation.
+   // Separate opt-in for a single original TEST device. Never reuse the
+   // old Dell request setting. The new path expires a week after the incident.
    const at=now();
-   requireValid(secretValid(env.DELL_RESUME_TEST)&&Number.isSafeInteger(b.caseAt)&&
-    b.incidentAt<b.caseAt&&b.caseAt+90<at&&at<b.caseAt+604800);
+   requireValid(Number.isSafeInteger(b.caseAt)&&b.incidentAt<b.caseAt);
+   if(builtIn)requireValid(secretValid(env.OWNER_112_TEST_DEVICE)&&b.caseAt<at&&at<b.incidentAt+604800);
+   else requireValid(secretValid(env.DELL_RESUME_TEST)&&b.caseAt+90<at&&at<b.caseAt+604800);
    const original=await one(env,`SELECT authorized_at FROM authorized_devices d
     WHERE device_id=? AND credential_hash=? AND revoked_at IS NULL AND expires_at>?
     AND authorized_at<? AND (SELECT COUNT(*) FROM authorized_devices a WHERE a.authorized_at=d.authorized_at)=1`,
     b.originalId,await sha256(b.originalVerifier),at,b.incidentAt);
-   requireValid(original&&env.DELL_RESUME_TEST===await sha256(JSON.stringify(
+   if(builtIn){
+    requireValid(original&&env.OWNER_112_TEST_DEVICE===await owner112Device(b.originalId,original.authorized_at));
+    challenge=await owner112Challenge(b.originalId,b.requestDigest,b.incidentAt,b.deviceVerifier,b.caseAt);
+   }else{
+    requireValid(original&&env.DELL_RESUME_TEST===await sha256(JSON.stringify(
     ['ars-dell-test-1.1.10',b.requestDigest,b.caseAt,original.authorized_at])));
    challenge=await resumeChallenge(b.originalId,b.requestDigest,b.incidentAt,b.deviceVerifier,b.caseAt);
+   }
    // The pre-incident authenticator watermark is tested inside BOTH the
    // attempt reservation and the final D1 claim. The consume trigger advances
    // last_step past the fixed request time, even for concurrent sessions.
@@ -140,14 +150,14 @@ export async function registeredRecovery(action,b,{env,one,now,idOk}){
  requireValid(row);
  const record=await protect(secret,row);
  const step=await match(record.seed,b.otp,now());
- requireValid(step>row.last_step&&(!resume||(step*30>b.caseAt&&now()<b.caseAt+604800)));
+ requireValid(step>row.last_step&&(!resume||(step*30>b.caseAt&&now()<(builtIn?b.incidentAt:b.caseAt)+604800)));
  // Recheck all bindings and atomically burn both the sign-in and phone step.
  const claimed=await one(env,`INSERT INTO registered_recovery_claims(request_id,owner_id,owner_revision,step,claimed_at)
   SELECT ?,owner_id,owner_revision,?,? FROM registered_recovery WHERE wrapped=? AND last_step<? AND EXISTS(${binding})
   ON CONFLICT DO NOTHING RETURNING owner_id`,b.requestId,step,now(),row.wrapped,step,...args('pending-approval'));
  requireValid(claimed);
  if(resume)return {...result,ownerId:claimed.owner_id,requestDigest:b.requestDigest,
-  requestId:b.requestId,action:'reconcile-dell-test-credit-v1',expiresAt:now()+90};
+  requestId:b.requestId,action:builtIn?'reconcile-windows-test-112':'reconcile-dell-test-credit-v1',expiresAt:now()+90};
  if(held)return {...result,ownerId:claimed.owner_id,requestDigest:b.requestDigest,
   ownerVerified:true,operationalRecoveryAuthorized:false};
  return {...result,ownerId:claimed.owner_id,envelope:record.envelope,recoveryCode:record.recoveryCode};

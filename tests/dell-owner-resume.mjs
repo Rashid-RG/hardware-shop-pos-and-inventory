@@ -80,7 +80,7 @@ const testModule=new URL('test-'+randomUUID()+'.mjs',source);
 writeFileSync(testModule,readFileSync(source,'utf8')+'\nexport {ownerArchive};\n',{flag:'wx'});
 let archive;
 try{archive=(await import(testModule.href)).ownerArchive;}finally{rmSync(testModule);}
-function fixture(t){
+function fixture(t,version='1.1.10'){
  const root=realpathSync(mkdtempSync(join(tmpdir(),'ars-dell-isolated-')));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const runtime=join(root,'runtime'),control=join(root,'control');
@@ -89,7 +89,7 @@ function fixture(t){
   writeFileSync(join(root,name),s);
   return createHash('sha256').update(s).digest('hex');
  };
- const binding={configurationDigest:write(runtime,'.env.local','test'),databaseBindingDigest:write(control,'database-binding.json','{}'),
+ const binding={version,configurationDigest:write(runtime,'.env.local','test'),databaseBindingDigest:write(control,'database-binding.json','{}'),
   selectionDigest:write(control,'installed-selected-release.json','{}'),operationalReceiptDigest:write(control,'installed-operational-release.json','{}'),releaseDigest:hex};
  const id='b'.repeat(32),checkpoint='session-checkpoint-'+id+'.json';
  const marker='.ars-writer-loss.json',drain='.ars-writer-drain.json';
@@ -97,8 +97,8 @@ function fixture(t){
  const digests=[sha,write(runtime,'writer-loss-observation-'+sha+'.json','{}'),write(runtime,drain,'{}'),
   write(control,'instance.json',JSON.stringify({pipe:'ars-pos-'+id})),write(control,checkpoint,'{"phase":"busy"}'),
   write(control,checkpoint+'.reserve','{"phase":"busy"}'),write(control,'session-diagnostic-'+id+'-writer-cause.json','{}')];
- return {control,runtime,marker,drain,checkpoint,dir:join(runtime,'dell-owner-review-'+sha),
-  start:()=>archive({control,runtime},{evidence:{binding,digests},receipt:{tableSetDigest:hex}},hex,hex)};
+ return {control,runtime,marker,drain,checkpoint,dir:join(runtime,(version==='1.1.12'?'windows-owner-review-':'dell-owner-review-')+sha),
+  start:(requestDigest=hex)=>archive({control,runtime},{evidence:{binding,digests},receipt:{tableSetDigest:hex}},requestDigest,hex)};
 }
 for(const fault of ['none','before','after-instance','after-drain','lost-time','changed','intent','tamper']){
  test('original loss marker blocks an interrupted owner archive: '+fault,async t=>{
@@ -152,5 +152,40 @@ test('Dell 1.1.10 accepts both verified credential readers and rejects any other
    put(acl,original+' ');
    assert.throws(()=>checkDellAccountTools(project),{reviewCode:'ACCOUNT-ACL'});
   }
+ }
+});
+
+import {startOwner112Decision} from '../scripts/dell-owner-decision.mjs';
+import {owner112Device} from '../cloud/account-broker/held-challenge.mjs';
+test('1.1.12 disposable owner review uses a fresh Google login and phone and retains all seven originals',async t=>{
+ let now=Math.floor(Date.now()/30000)*30000;
+ t.mock.method(Date,'now',()=>now);
+ const f=await registeredFixture(t),disk=fixture(t,'1.1.12');
+ await f.enroll({password:'a'.repeat(64),salt:'b'.repeat(64),driveAccountId:'fixture-drive'});
+ f.env.HELD_OWNER_TEST='true';
+ f.env.OWNER_112_TEST_DEVICE=await owner112Device(f.deviceId,now/1000);
+ const incidentAt=now/1000+90,caseAt=incidentAt+90;
+ now+=360000;
+ const r=request(),local={request:r,deviceId:f.deviceId,email:f.expectedEmail,requestDigest:supportRequestDigest(r),caseAt,incidentAt};
+ const ui={review:async()=>true,signIn:authorizationUrl=>f.first.complete({authorizationUrl}),phone:()=>f.otp()};
+ const decision=await startOwner112Decision(f.first.client,local,{email:f.expectedEmail},proof(r),{},ui);
+ let checks=0;
+ const result=await decision(async()=>++checks<=2,current=>disk.start(local.requestDigest)(current,async()=>{}));
+ assert.deepEqual(result,{state:'windows-owner-112-archived',operationalReady:false,automaticReplayAllowed:false});
+ assert.equal(checks,2);
+ for(let i=0;i<7;i++)assert.ok(existsSync(join(disk.dir,'original-'+i+'.json')));
+ const retained=JSON.parse(readFileSync(join(disk.dir,'decision.json'),'utf8'));
+ assert.equal(retained.action,'reconcile-windows-test-112');
+ assert.equal(retained.requestDigest,local.requestDigest);
+ await assert.rejects(decision(async()=>true,assert.fail));
+});
+test('1.1.12 refuses the previous Dell decision and identity-only responses',async()=>{
+ for(const action of ['reconcile-dell-test-credit-v1','owner-identity-observed']){
+  const r=request(),local={request:r,email:'test@example.invalid',requestDigest:supportRequestDigest(r),caseAt:Math.floor(Date.now()/1000)-120};
+  const expiresAt=Math.floor(Date.now()/1000)+80;
+  const broker={beginOwner112:async()=>({expiresAt,confirm:async()=>({action,expiresAt,requestDigest:local.requestDigest})})};
+  const ui={review:async()=>true,signIn:async()=>{},phone:async()=>'000000'};
+  const confirm=await startOwner112Decision(broker,local,{email:local.email},proof(r),{},ui);
+  await assert.rejects(confirm(async()=>true,assert.fail),{reviewCode:'DECISION'});
  }
 });

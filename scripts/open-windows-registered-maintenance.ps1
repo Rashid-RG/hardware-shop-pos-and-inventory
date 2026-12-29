@@ -1,6 +1,7 @@
 # Graphical access to the registered original maintenance toolkit from a
 # selected signed POS release. Does not replace shortcuts, scripts or receipts.
-param([string]$InstallPreparedVersion='')
+param([string]$InstallPreparedVersion='',[switch]$OwnerReview)
+if ($OwnerReview -and $InstallPreparedVersion) {exit 1}
 $ErrorActionPreference='Stop'
 if ($InstallPreparedVersion -and $InstallPreparedVersion -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') {exit 1}
 $title='RS Nextward | ARS Distributors Maintenance Center'
@@ -94,6 +95,13 @@ try {
     Assert-ArsPlainPath $file
     $presentationProof[$name]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
    }
+   if ($selected.version -ceq '1.1.12') {
+    foreach ($name in @('windows-owner-review.ps1','windows-owner-entry.mjs')) {
+     $file=Join-Path (Join-Path $selected.project 'scripts') $name
+     Assert-ArsPlainPath $file
+     $presentationProof[$name]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+    }
+   }
    # The independent original reviewer authenticates the candidate, including
    # its signed source, prepared build and exact authorized digest.
    . (Join-Path $original 'scripts\windows-installed-release-review.ps1')
@@ -135,6 +143,20 @@ try {
  }
  # No selected-release or recovery markers are removed.
  if ((Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash -cne $registrationDigest -or (Get-ArsRegisteredPermanentRuntime $original $state) -ine $runtime -or (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -ine $entryProof.Value.sha256) {throw 'Original maintenance binding changed.'}
+ # An owner review can only open from the signed, selected TEST build.
+ # The original maintenance toolkit remains available if this is declined.
+ $ownerAvailable=(-not $InstallPreparedVersion -and $launchEntry -ine $entry -and $selected.version -ceq '1.1.12' -and
+   (Test-Path -LiteralPath (Join-Path $runtime '.ars-writer-loss.json') -PathType Leaf))
+ if ($OwnerReview -and -not $ownerAvailable) {throw 'Owner review unavailable.'}
+ if ($ownerAvailable -and ($OwnerReview -or [Windows.Forms.MessageBox]::Show($form,'Billing is paused. Open the owner recovery check? Choose No to continue to Maintenance Center.','ARS Distributors | TEST','YesNo','Question','Button2') -eq 'Yes')) {
+  foreach ($name in @('windows-owner-review.ps1','windows-owner-entry.mjs')) {
+   $path=Join-Path (Join-Path $selected.project 'scripts') $name
+   Assert-ArsPlainPath $path
+   if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $presentationProof[$name]) {throw 'Owner review changed.'}
+  }
+  $launchEntry=Join-Path (Join-Path $selected.project 'scripts') 'windows-owner-review.ps1'
+  $launchArguments=''
+ }
  if ($InstallPreparedVersion) {
   # Reuse the verified original/selected graphical installer, not a new
   # activation path. The signed offer and operator confirmation are repeated.

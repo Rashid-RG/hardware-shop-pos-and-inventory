@@ -12,3 +12,12 @@ export async function resumeChallenge(deviceId,digest,incidentAt,verifier,caseAt
  if(!Number.isSafeInteger(caseAt)||caseAt<=incidentAt)throw Error('Invalid case time.');
  return sha256(JSON.stringify(['ars-dell-credit-resume-v1',caseAt,await heldChallenge(deviceId,digest,incidentAt,verifier)]));
 }
+
+// Domain-separated from the one-off 1.1.10 case and identity-only sign-ins.
+export async function owner112Challenge(deviceId,digest,incidentAt,verifier,caseAt){
+ if(!Number.isSafeInteger(caseAt)||caseAt<=incidentAt)throw Error('Invalid backup time.');
+ return sha256(JSON.stringify(['ars-windows-owner-1.1.12',caseAt,await heldChallenge(deviceId,digest,incidentAt,verifier)]));
+}
+export async function owner112Device(deviceId,approvedAt){
+ return sha256(JSON.stringify(['ars-windows-test-1.1.12',deviceId,approvedAt]));
+}

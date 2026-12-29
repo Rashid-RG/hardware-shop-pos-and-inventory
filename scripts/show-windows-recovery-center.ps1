@@ -754,11 +754,35 @@ if ($FromBillingHold) {
  $otherTools.Add_Click({$form.Tag='maintenance-menu';$form.Close()})
  $form.Controls.Add($otherTools)
 }
+# Routes only to the separate registered verification bridge. Never infer
+# an owner decision, grant normal startup or send credentials from this form.
+$ownerReview=New-Object Windows.Forms.Button
+$ownerReview.Text='Recover as owner'
+$ownerReview.SetBounds(26,534,245,42)
+$ownerReview.Visible=$false
+$form.Controls.Add($ownerReview)
+$ownerReview.Add_Click({
+ if ($advancedRecovery.Checked -or -not $ownerReview.Visible -or -not $refresh.Enabled) {return}
+ $ownerReview.Enabled=$false
+ try {
+  $bridge=Join-Path $PSScriptRoot 'open-windows-registered-maintenance.ps1'
+  $info=New-Object Diagnostics.ProcessStartInfo
+  $info.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+  $info.Arguments='-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$bridge+'" -OwnerReview'
+  $info.UseShellExecute=$false;$info.CreateNoWindow=$true
+  foreach ($key in @('NODE_OPTIONS','NODE_PATH','NODE_CHANNEL_FD','NODE_UNIQUE_ID','ARS_RUNTIME_ROOT')) {$info.EnvironmentVariables.Remove($key)}
+  $child=[Diagnostics.Process]::Start($info)
+  if (-not $child) {throw 'Review unavailable.'}
+  $child.Dispose()
+  $form.Close()
+ } catch {$status.Text='Owner review could not open. Keep billing paused.'}
+})
 $recoveryActions=[ordered]@{activation=$activation;backupTest=$backupTest;freshBackup=$freshBackup;review=$review;verifyReview=$verifyReview;continuationImport=$continuationImport;approval=$approval;drain=$drain}
 $recoveryActionBounds=@{}
 foreach ($key in $recoveryActions.Keys) {$recoveryActionBounds[$key]=$recoveryActions[$key].Bounds}
 $script:recommendedRecoveryAction=''
 function Update-ArsRecoveryPresentation {
+ $ownerReview.Visible=$false
  foreach ($key in $recoveryActions.Keys) {
   $button=$recoveryActions[$key]
   $button.Bounds=$recoveryActionBounds[$key]
@@ -1391,6 +1415,12 @@ $refresh.Add_Click({
     }
     else {$notice.Text='Copying does not send a message or change your records.'}
     $form.ActiveControl=$copySummary
+    $testState=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
+    if ($PSScriptRoot -ieq (Join-Path $testState 'prepared-releases\1.1.12\scripts') -and
+        (Test-Path -LiteralPath (Join-Path $testState 'runtime\.ars-writer-loss.json') -PathType Leaf)) {
+     $ownerReview.Visible=$true
+     $notice.Text='Sole administrator? Select Recover as owner to check whether this interruption is eligible.'
+    }
    }
   }
   $advancedRecovery.Enabled=$true

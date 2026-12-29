@@ -104,6 +104,14 @@ async function record(path){
  return JSON.parse(data);
 }
 export async function retainedPackedReceipt(root,incident){
+ return readReceipt(root,incident,false);
+}
+// Only absence permits backup creation. A corrupt or duplicate receipt
+// is never replaced or silently ignored.
+export async function needsOwnerBackup(root,incident){
+ return (await readReceipt(root,incident,true))===null;
+}
+async function readReceipt(root,incident,allowMissing){
  await plain(root,true);
  const marker=await inspectWriterLoss(root);
  check(marker.state==='reconciliation-required' && marker.incidentDigest===incident.incidentDigest &&
@@ -115,6 +123,9 @@ export async function retainedPackedReceipt(root,incident){
        d.pid===marker.pid && d.poolDrained===true && d.writerSessionClosed===true && d.ordinaryShutdownVerified===false &&
        d.startupAllowed===false && d.recoveryAllowed===false);
  const dir=join(root,'recovery-backup-tests');
+ if(allowMissing){
+  try{await lstat(dir);}catch(error){if(error.code==='ENOENT')return null;throw error;}
+ }
  await plain(dir,true);
  const entries=await readdir(dir);
  check(entries.length<=512);
@@ -124,6 +135,7 @@ export async function retainedPackedReceipt(root,incident){
   const r=await record(join(dir,name));
   if(r.incidentDigest===marker.incidentDigest && r.state==='fresh-incident-backup-verified')matches.push(r);
  }
+ if(allowMissing&&matches.length===0&&entries.length<512)return null;
  check(matches.length===1);
  const r=matches[0];
  check(r.schema===1 && r.observationOnly===true && r.liveRestorePerformed===false && r.accountingVerified===false &&

@@ -1,4 +1,4 @@
-import {heldChallenge,resumeChallenge} from '../cloud/account-broker/held-challenge.mjs';
+import {heldChallenge,resumeChallenge,owner112Challenge} from '../cloud/account-broker/held-challenge.mjs';
 // Internal desktop-side client. No browser-facing secrets or POS session grants.
 import {randomSecret,secretValid,sha256,normalizedEmail} from '../cloud/account-broker/google-identity.mjs';
 import {validateRecoveryEnvelope,openRecoveryKeys,sealRecoveryKeys} from '../cloud/account-broker/recovery-envelope.mjs';
@@ -15,6 +15,37 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
   if(allowed()!==true)throw Error('Recovery service changed.');
   if(await stillCurrent()!==true)throw Error('Recovery owner changed.');
   if(allowed()!==true)throw Error('Recovery service changed.');
+ }
+ async function beginDecision({deviceId,expectedEmail,requestDigest,incidentAt,caseAt},builtIn){
+   if(!['https://ars-account-broker-staging.e2145286.workers.dev','https://ars-fixture.example'].includes(origin)||
+      (builtIn?(caseAt>=now()||now()>=incidentAt+604800):(caseAt+90>=now()||now()>=caseAt+604800)))throw Error('Held owner TEST unavailable.');
+   const {d,c}=await boundDevice(deviceId,expectedEmail);
+   if(builtIn&&c.owner112!==true)throw Object.assign(Error('Owner TEST disabled.'),{reviewCode:'SERVICE-DISABLED'});
+   if(!c.phoneActivity)throw Error('Original phone enrollment required.');
+   const verifier=randomSecret();
+   const deviceChallenge=await (builtIn?owner112Challenge:resumeChallenge)(deviceId,requestDigest,incidentAt,verifier,caseAt);
+   const r=await post('/v1/device/start',{deviceChallenge});
+   const url=new URL(r.authorizationUrl);
+   if(!accountIdValid(r.requestId)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=now()||r.expiresAt>now()+660||
+      url.origin!==origin||url.pathname!=='/v1/google/authorize'||url.hash||url.username||url.password||
+      [...url.searchParams.keys()].join(',')!=='state'||!secretValid(url.searchParams.get('state')))throw Error('Invalid sign-in.');
+   await confirmOwner();
+   let used=false;
+   return Object.freeze({authorizationUrl:url.href,expiresAt:r.expiresAt,async confirm(otp){
+    if(used||r.expiresAt<=now()||typeof otp!=='string'||!/^\d{6}$/.test(otp))throw Error('Fresh sign-in required.');
+    used=true;
+    const current=await boundDevice(deviceId,expectedEmail);
+    if(current.c.ownerId!==c.ownerId||current.d.deviceVerifier!==d.deviceVerifier)throw Error('Device changed.');
+    const reply=await post(builtIn?'/v1/registered/owner-112':'/v1/registered/dell-resume',{caseAt,requestId:r.requestId,deviceVerifier:verifier,
+     email:c.email,otp,requestDigest,incidentAt,originalId:deviceId,originalVerifier:d.deviceVerifier});
+    await confirmOwner();
+    if(r.expiresAt<=now()||reply.ownerId!==c.ownerId||reply.email!==c.email||reply.requestId!==r.requestId||
+     reply.action!==(builtIn?'reconcile-windows-test-112':'reconcile-dell-test-credit-v1')||reply.requestDigest!==requestDigest||reply.deviceAuthorized!==false||
+     !Number.isSafeInteger(reply.expiresAt)||reply.expiresAt<=now()||reply.expiresAt>now()+120||
+     Object.keys(reply).sort().join(',')!=='action,deviceAuthorized,email,expiresAt,ownerId,recoveryAuthorized,requestDigest,requestId')
+     throw Error('Bound decision unavailable.');
+    return Object.freeze({action:reply.action,requestDigest,expiresAt:Math.min(reply.expiresAt,r.expiresAt)});
+   }});
  }
  async function post(route,data){
   await confirmOwner();
@@ -214,36 +245,8 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
    }});
   },
   // Direct single-use TEST decision, never returned to an IPC caller.
-  async beginDellResume({deviceId,expectedEmail,requestDigest,incidentAt,caseAt}){
-   if(!['https://ars-account-broker-staging.e2145286.workers.dev','https://ars-fixture.example'].includes(origin)||
-      caseAt+90>=now()||now()>=caseAt+604800)throw Error('Held owner TEST unavailable.');
-   const {d,c}=await boundDevice(deviceId,expectedEmail);
-   if(!c.phoneActivity)throw Error('Original phone enrollment required.');
-   const verifier=randomSecret();
-   const deviceChallenge=await resumeChallenge(deviceId,requestDigest,incidentAt,verifier,caseAt);
-   const r=await post('/v1/device/start',{deviceChallenge});
-   const url=new URL(r.authorizationUrl);
-   if(!accountIdValid(r.requestId)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=now()||r.expiresAt>now()+660||
-      url.origin!==origin||url.pathname!=='/v1/google/authorize'||url.hash||url.username||url.password||
-      [...url.searchParams.keys()].join(',')!=='state'||!secretValid(url.searchParams.get('state')))throw Error('Invalid sign-in.');
-   await confirmOwner();
-   let used=false;
-   return Object.freeze({authorizationUrl:url.href,expiresAt:r.expiresAt,async confirm(otp){
-    if(used||r.expiresAt<=now()||typeof otp!=='string'||!/^\d{6}$/.test(otp))throw Error('Fresh sign-in required.');
-    used=true;
-    const current=await boundDevice(deviceId,expectedEmail);
-    if(current.c.ownerId!==c.ownerId||current.d.deviceVerifier!==d.deviceVerifier)throw Error('Device changed.');
-    const reply=await post('/v1/registered/dell-resume',{caseAt,requestId:r.requestId,deviceVerifier:verifier,
-     email:c.email,otp,requestDigest,incidentAt,originalId:deviceId,originalVerifier:d.deviceVerifier});
-    await confirmOwner();
-    if(r.expiresAt<=now()||reply.ownerId!==c.ownerId||reply.email!==c.email||reply.requestId!==r.requestId||
-     reply.action!=='reconcile-dell-test-credit-v1'||reply.requestDigest!==requestDigest||reply.deviceAuthorized!==false||
-     !Number.isSafeInteger(reply.expiresAt)||reply.expiresAt<=now()||reply.expiresAt>now()+120||
-     Object.keys(reply).sort().join(',')!=='action,deviceAuthorized,email,expiresAt,ownerId,recoveryAuthorized,requestDigest,requestId')
-     throw Error('Bound decision unavailable.');
-    return Object.freeze({action:reply.action,requestDigest,expiresAt:Math.min(reply.expiresAt,r.expiresAt)});
-   }});
-  },
+  beginDellResume(input){return beginDecision(input,false);},
+  beginOwner112(input){return beginDecision(input,true);},
   async recoverRegistered({requestId,expectedEmail,otp}){
    const p=await read('pending',requestId);
    const auth={requestId,deviceVerifier:p.deviceVerifier,email:normalizedEmail(expectedEmail)};

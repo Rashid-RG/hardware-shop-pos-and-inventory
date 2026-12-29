@@ -22,7 +22,8 @@ const requireMatch=value=>{if(value!==true)throw Error('Held timeout comparison 
 const blocked=Object.freeze({startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false,
  operationalReady:false,accountingVerified:false,independenceVerified:false,approvalGranted:false});
 
-export function readTimeoutEvidence(loc,incident,project){
+export function readTimeoutEvidence(loc,incident,project,version='1.1.10'){
+ requireMatch(version==='1.1.10'||version==='1.1.12');
  const digests=[];
  const read=(dir,name)=>{
   const saved=readDesktopEvidence(join(dir,name));
@@ -52,7 +53,7 @@ export function readTimeoutEvidence(loc,incident,project){
  requireMatch(digests.at(-1)===digest&&schema===1&&kind==='windows-desktop-session-checkpoint'&&
    owner===pid&&pipe===instance.pipe&&phase==='busy'&&activationAllowed===false&&
    Number.isSafeInteger(sequence)&&sequence>=2&&!Object.hasOwn(binding,'checkout')&&
-   binding.project===project&&binding.runtime===loc.runtime&&binding.version==='1.1.10');
+   binding.project===project&&binding.runtime===loc.runtime&&binding.version===version);
  const cause=read(loc.control,'session-diagnostic-'+pipe.slice(8)+'-writer-cause.json');
  const delta=Date.parse(cause.recordedAt)-Date.parse(recordedAt);
  requireMatch(cause.schema===1&&cause.kind==='windows-writer-failure-diagnostic'&&cause.pid===pid&&

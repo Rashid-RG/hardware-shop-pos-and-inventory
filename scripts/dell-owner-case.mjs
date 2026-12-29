@@ -66,10 +66,14 @@ export async function loadDellCase(){
  check(matches.length===1,'CASE');
  const request=matches[0];
  supportRequestDigest(request);
+ const owner=await readOriginalOwner(project,Math.floor(Date.parse(incident.recordedAt)/1000));
+ return {...owner,...caseSelector(request,owner.incidentAt,owner.original),request};
+}
+export async function readOriginalOwner(project,incidentAt){
  checkDellAccountTools(project);
  const raw=createWindowsAccountCredentialStore(project);
  const store=withDeviceReceipts(raw);
- const incidentAt=Math.floor(Date.parse(incident.recordedAt)/1000);
+
  const devices=(await store.listDevices()).filter(d=>d.origin===staging&&d.expiresAt>seconds());
  const eligible=[];
  for(const d of devices){
@@ -78,5 +82,7 @@ export async function loadDellCase(){
  }
  check(eligible.length===1,'DEVICE');
  const device=eligible[0];
- return {request,store,deviceId:device.id,email:device.email,...caseSelector(request,incidentAt,device)};
+ check(device.origin===staging&&Number.isSafeInteger(device.expiresAt)&&device.expiresAt>2592000,'DEVICE');
+ return {store,deviceId:device.id,email:device.email,incidentAt,
+  original:{origin:device.origin,expiresAt:device.expiresAt}};
 }

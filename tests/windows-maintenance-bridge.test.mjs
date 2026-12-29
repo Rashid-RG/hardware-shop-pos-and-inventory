@@ -74,7 +74,12 @@ test('compatibility initialization is inside the maintenance window guard and al
  const bridge=read('scripts/open-windows-registered-maintenance.ps1');
  assert.match(bridge,/@\('windows-maintenance-center\.ps1','windows-setup-ui\.ps1','windows-maintenance-viewport\.ps1','windows-fresh-permanent-runtime\.ps1','windows-runtime-paths\.ps1','windows-setup-destination\.ps1','show-windows-installed-update\.ps1'\)/);
  assert.equal((bridge.match(/foreach \(\$name in \$presentationProof\.Keys\)/g)||[]).length,2);
- assert.equal((bridge.match(/-cne \$presentationProof\[\$name\]/g)||[]).length,2);
+ assert.equal((bridge.match(/-cne \$presentationProof\[\$name\]/g)||[]).length,3);
+ const ownerFiles="foreach ($name in @('windows-owner-review.ps1','windows-owner-entry.mjs'))";
+ assert.ok(bridge.indexOf(ownerFiles)>0&&bridge.indexOf(ownerFiles)<bridge.indexOf('Get-ArsInstalledReleaseReview $selected.project'));
+ assert.ok(bridge.lastIndexOf(ownerFiles)>bridge.indexOf('$ownerAvailable='));
+ assert.ok(bridge.indexOf('Owner review changed.')<bridge.indexOf("[Diagnostics.Process]::Start($info)"));
+ assert.match(bridge,/\$launchEntry -ine \$entry -and \$selected.version -ceq '1\.1\.12'/);
 });
 
 test('updated update dialog retains original verified status, preparation and coordinator',()=>{

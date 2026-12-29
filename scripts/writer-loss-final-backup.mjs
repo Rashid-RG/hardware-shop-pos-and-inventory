@@ -5,6 +5,7 @@ import {resolve,join,dirname,basename,isAbsolute} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import pg from 'pg';
+import {readWindowsInstalledSelection} from './installed-release-selection.mjs';
 import {installedStartupLocations} from './installed-startup-evidence.mjs';
 import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
@@ -51,8 +52,19 @@ async function retainReport(root,result){
  if(process.platform!=='win32'){const d=await open(folder,'r');try{await d.sync();}finally{await d.close();}}
 }
 export async function createVerifiedIncidentBackup(root,expected,confirmation){
+ return verifiedBackup(root,expected,confirmation,null);
+}
+// A signed, selected v1.1.12 Windows review may request the existing
+// backup operation. The native supervisor remains the original installation.
+export async function createOwner112Backup(root,expected,confirmation,selected){
+ if(process.platform!=='win32'||selected?.version!=='1.1.12')throw Error('Selected Windows release required.');
+ return verifiedBackup(root,expected,confirmation,selected);
+}
+async function verifiedBackup(root,expected,confirmation,selected){
  if(confirmation!=='CREATE VERIFIED INCIDENT BACKUP'||typeof root!=='string'||!isAbsolute(root)||expected?.database!=='hardware_pos_ars'||typeof expected.systemIdentifier!=='string'||!/^\d{1,20}$/.test(expected.systemIdentifier)||typeof expected.databaseOid!=='string'||!/^\d{1,10}$/.test(expected.databaseOid))throw Error('Explicit registered backup request required.');
- const loc=installedStartupLocations(),project=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ const loc=installedStartupLocations(),entryProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ let project=entryProject;
+ let checkSelection=async()=>{};
  root=resolve(root);
  if(!same(root,loc.runtime))throw Error('Permanent registered runtime required.');
  for(const p of [root,loc.state,loc.control,join(root,'backups'),join(root,'uploads')])await plain(p,true);
@@ -61,6 +73,18 @@ export async function createVerifiedIncidentBackup(root,expected,confirmation){
  if(dbKeys.some(k=>registered[k]!==expected[k]))throw Error('Registered database mismatch.');
  if(loc.platform==='win32'){
   const registration=await record(join(loc.state,'runtime-registration.json'));
+  if(selected){
+   const check=async()=>{
+    const actual=await readWindowsInstalledSelection(loc);
+    if(!same(entryProject,join(loc.state,'prepared-releases','1.1.12'))||!same(actual.project,entryProject)||
+     actual.version!=='1.1.12'||actual.digest!==selected.digest||actual.serverDigest!==selected.serverDigest||
+     (await record(join(loc.state,'runtime-registration.json'))).digest!==registration.digest)throw Error('Owner backup selection changed.');
+   };
+   checkSelection=check;
+   await check();
+   project=registration.value.project;
+   if(!isAbsolute(project)||!same(await realpath(project),project))throw Error('Original installation required.');
+  }
   if(!same(registration.value.project,project)||!same(registration.value.runtime,root)||registration.value.activationAllowed!==false||registration.value.databaseBindingDigest!==binding.digest)throw Error('Runtime registration mismatch.');
  }else{
   if(!same(await realpath(join(loc.state,'project')),project))throw Error('Mint project binding mismatch.');
@@ -70,6 +94,7 @@ export async function createVerifiedIncidentBackup(root,expected,confirmation){
  if(!validDrain(drain.value,incident)||config.options.database!==expected.database)throw Error('Verified incident session drain required.');
  const client=new pg.Client({...config.options,query_timeout:60000,options:'-c statement_timeout=60000'});
  const checkEvidence=async()=>{
+  await checkSelection();
   if((await inspectWriterLoss(root)).incidentDigest!==incident.incidentDigest||(await record(drainPath)).digest!==drain.digest||(await record(bindingPath)).digest!==binding.digest||(await configSnapshot(root)).digest!==config.digest)throw Error('Incident or database binding changed.');
   // Separate maintenance workflows must not be mixed into this incident.
   for(const n of ['installed-update-pending.json','maintenance.json','maintenance-shutdown.json','maintenance-hold.json','handoff-pending.json','runtime-activation-interrupted.json','runtime-switch-intent.json','repair-interrupted.json']){

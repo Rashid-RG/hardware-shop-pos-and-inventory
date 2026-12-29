@@ -1,9 +1,12 @@
-// TEST 1.1.10 held timeout. Match the Dell preparation v2 reference without
-// starting a legacy review. The public inspection actions remain read-only.
+// Separate TEST routes for the original Dell case and the installed 1.1.12
+// owner workflow. Public inspection actions remain read-only.
+import {fileURLToPath} from 'node:url';
+import {getWindowsProcessSid} from './windows-maintenance-current-identity.mjs';
+import {createOwner112Backup} from './writer-loss-final-backup.mjs';
 import {createHash,createPublicKey} from 'node:crypto';
-import {loadDellCase,staging} from './dell-owner-case.mjs';
+import {loadDellCase,staging,readOriginalOwner} from './dell-owner-case.mjs';
 import {createAccountBrokerClient} from './account-broker-client.mjs';
-import {startDellDecision} from './dell-owner-decision.mjs';
+import {startDellDecision,startOwner112Decision} from './dell-owner-decision.mjs';
 import {createReadStream,readdirSync,mkdirSync,openSync,writeFileSync,fsyncSync,closeSync,renameSync} from 'node:fs';
 import {lstat,realpath} from 'node:fs/promises';
 import {join,basename} from 'node:path';
@@ -17,7 +20,7 @@ import {readWindowsInstalledSelection} from './installed-release-selection.mjs';
 import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
 import {createInstalledDatabaseHost} from './installed-database-host.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
-import {retainedPackedReceipt} from './writer-loss-packed-review.mjs';
+import {retainedPackedReceipt,needsOwnerBackup} from './writer-loss-packed-review.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
@@ -25,11 +28,11 @@ import {fingerprintRecoveryCatalog,fingerprintRecoveryUploads} from './uninstall
 import {inspectProtectedStructuralCounts} from './writer-loss-business-reconciliation.mjs';
 import {supportRecoveryKeyFingerprint,supportRecoveryPublicKey} from './writer-loss-support-trust.mjs';
 import {dellOwnerLogin} from './dell-owner-login.mjs';
-import {globalRecoveryPolicy,verifyOfflineRecoveryOperator,verifyDellOperator} from './writer-loss-offline-auth.mjs';
+import {globalRecoveryPolicy,verifyOfflineRecoveryOperator,verifyDellOperator,verifyOwner112Login} from './writer-loss-offline-auth.mjs';
 import {backupInventory} from './writer-loss-authenticated-handoff.mjs';
 import {readTimeoutEvidence,checkHeldRecords} from './windows-held-timeout-review.mjs';
 import {probeHeldWriter} from './windows-held-writer-probe.mjs';
-import {prepareHeldSupport,checkHeldSupport,compareOwnerRequest} from './windows-held-support.mjs';
+import {prepareHeldSupport,checkHeldSupport,compareOwnerRequest,compareOwner112} from './windows-held-support.mjs';
 
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
 const digest = (value) => sha256(JSON.stringify(value));
@@ -81,7 +84,7 @@ async function fileDigest(p) {
   return h.digest("hex");
 }
 async function readHeldRequestSnapshot(loc, incident, selected, db, native) {
-  const evidence = readTimeoutEvidence(loc, incident, selected.project);
+  const evidence = readTimeoutEvidence(loc, incident, selected.project,selected.version);
   const b = evidence.binding;
   ensure(b.releaseDigest === selected.digest && b.serverDigest === selected.serverDigest && isDeepStrictEqual(b.database, db.expected), "BINDING");
   await compareHeldDesktopBinding(loc, b, () => native.assertMutex());
@@ -91,7 +94,7 @@ async function readHeldRequestSnapshot(loc, incident, selected, db, native) {
   const zipDigest = await fileDigest(join(loc.runtime, "backups", receipt.archive.slice(0, -5) + "-uploads.zip"));
   const publisher = keyDigest(readDesktopEvidence(join(loc.state, "release-signing-public.pem")).raw);
   ensure(publisher === publisherPin && publisher !== supportRecoveryKeyFingerprint && keyDigest(supportRecoveryPublicKey) === supportRecoveryKeyFingerprint, "RECOVERY-TRUST");
-  ensure(isDeepStrictEqual(evidence, readTimeoutEvidence(loc, incident, selected.project)) && await db.assertConfiguration() === true, "CHANGED");
+  ensure(isDeepStrictEqual(evidence, readTimeoutEvidence(loc, incident, selected.project,selected.version)) && await db.assertConfiguration() === true, "CHANGED");
   return { evidence, receipt, uploads, zipDigest, publisher };
 }
 export async function prepareHeldReference(options) {
@@ -169,7 +172,14 @@ export async function reviewDellOwner(ui,stage=()=>{}){
  const local=await loadDellCase();
  return installedReview({action:'compare-owner',request:local.request},stage,{local,ui});
 }
+// No caller-supplied identity, paths, target version or authority.
+export async function reviewInstalledOwner112(ui,stage=()=>{}){
+ ensure(process.platform==='win32'&&process.arch==='x64'&&!process.env.ARS_RUNTIME_ROOT,'WINDOWS');
+ return installedReview({action:'compare-owner'},stage,{ui,builtIn:true});
+}
 async function installedReview(input,stage,dell){
+  const builtIn=dell?.builtIn===true;
+  const version=builtIn?'1.1.12':'1.1.10';
   const action=input?.action;
   ensure(['prepare-reference','request-review','check-response','probe-writer','compare-owner'].includes(action),'ACTION');
   const reference=input.reference;
@@ -178,14 +188,16 @@ async function installedReview(input,stage,dell){
   const reviewing=action!=='prepare-reference';
   if(reviewing&&!dell)ensure(typeof reference==='string'&&/^[a-f0-9]{64}$/.test(reference),'REFERENCE');
   ensure(process.platform === "win32" && process.arch === "x64" && !process.env.ARS_RUNTIME_ROOT, "WINDOWS");
-  const loc = installedStartupLocations(), project = join(loc.state, "prepared-releases", "1.1.10");
+  const loc = installedStartupLocations(), project = join(loc.state, "prepared-releases", version);
   const selected = await readWindowsInstalledSelection(loc);
-  ensure(selected.version === "1.1.10" && selected.project === project, "VERSION");
+  ensure(selected.version === version && selected.project === project, "VERSION");
+  if(builtIn)ensure((await realpath(fileURLToPath(new URL('../',import.meta.url)))).toLowerCase()===project.toLowerCase(),'TOOLKIT');
   const incident = await inspectWriterLoss(loc.runtime);
   ensure(incident.state === "reconciliation-required", "INCIDENT");
-  const saved = readTimeoutEvidence(loc, incident, project);
+  if(builtIn)stage('INCIDENT');
+  const saved = readTimeoutEvidence(loc, incident, project,version);
   const reg = readRecord(join(loc.state, "runtime-registration.json"));
-  ensure(reg.runtime === loc.runtime && reg.desktopSid === process.env.ARS_REVIEW_SID, "ACCOUNT");
+  ensure(reg.runtime === loc.runtime && reg.desktopSid === (builtIn?await getWindowsProcessSid():process.env.ARS_REVIEW_SID), "ACCOUNT");
   ensure(keyDigest(readDesktopEvidence(join(loc.state, "release-signing-public.pem")).raw) === publisherPin, "PUBLISHER");
   verifyReviewTools(project);
   const native = createWindowsNativeHost({ loc, toolProject: project });
@@ -195,7 +207,7 @@ async function installedReview(input,stage,dell){
     stage("SESSION");
     ensure(await stopped(), "SESSION");
     stage("SIGNED-BUILD");
-    const signed = await native.reviewNativeRelease(project, "1.1.10", "candidate");
+    const signed = await native.reviewNativeRelease(project, version, "candidate");
     ensure(signed.schema === 1 && signed.provenance === "signed-source-and-local-build" && signed.activationAllowed === false && Object.keys(selected).every((k) => signed[k] === selected[k]), "SIGNED-BUILD");
     verifyReviewTools(project);
     stage("DOCKER");
@@ -209,6 +221,12 @@ async function installedReview(input,stage,dell){
       return view;
     };
     const config=dotenv.parse(cfg.raw);
+    if(builtIn){
+      stage('DEVICE');
+      const at=Math.floor(Date.parse(incident.recordedAt)/1000);
+      ensure(Number.isSafeInteger(at)&&at>0&&at<Math.floor(Date.now()/1000)&&Date.now()/1000<at+604800,'INCIDENT-TIME');
+      dell.local=await readOriginalOwner(project,at);
+    }
     const authenticate=async(credential=input.credential)=>{
       if(dell)stage('ADMIN-CHECK');
       ensure(await stopped() && await db.assertConfiguration()===true,'SESSION');
@@ -216,7 +234,8 @@ async function installedReview(input,stage,dell){
       client.on('error',()=>{});
       try {
         await client.connect();
-        const auth=dell?await verifyDellOperator(client,db.expected,config,credential,request):
+        const auth=builtIn?await verifyOwner112Login(client,db.expected,config,credential):
+          dell?await verifyDellOperator(client,db.expected,config,credential,request):
           await verifyOfflineRecoveryOperator(client,db.expected,config,credential);
         ensure(auth.state==='single-admin-credential-verified'&&auth.credentialsVerified===true,'OPERATOR');
         return auth;
@@ -224,6 +243,19 @@ async function installedReview(input,stage,dell){
     };
     const login=dell?await dellOwnerLogin(dell.local.email,dell.ui,authenticate):null;
     const auth=dell?login.auth:reviewing?await authenticate():null;
+    if(builtIn){
+      ensure(auth.credentialsVerified===true&&await stopped()&&await db.assertConfiguration()===true,'SESSION');
+      stage('VERIFY-BACKUP');
+      if(await needsOwnerBackup(loc.runtime,incident)){
+        ensure(await dell.ui.confirmBackup()===true,'CANCELLED');
+        ensure(await stopped()&&await db.verifyDatabase()===true&&
+          isDeepStrictEqual(saved,readTimeoutEvidence(loc,incident,project,version))&&
+          await needsOwnerBackup(loc.runtime,incident),'CHANGED');
+        stage('CREATE-BACKUP');
+        await createOwner112Backup(loc.runtime,db.expected,'CREATE VERIFIED INCIDENT BACKUP',signed);
+      }
+      ensure(await stopped()&&await db.assertConfiguration()===true,'SESSION');
+    }
     const before=reviewing?await snapshot():null;
     const inventory=reviewing?await backupInventory(loc.runtime,before.receipt):null;
     stage("CHECKPOINT-BACKUP");
@@ -231,12 +263,24 @@ async function installedReview(input,stage,dell){
     if(dell){
       const {local,ui}=dell;
       ensure(local.incidentAt===Math.floor(Date.parse(incident.recordedAt)/1000)&&
-       request.incidentDigest===incident.incidentDigest&&local.email===login.credential.email.trim().toLowerCase(),'CASE');
+       (builtIn||request.incidentDigest===incident.incidentDigest)&&local.email===login.credential.email.trim().toLowerCase(),'CASE');
       const compare=async args=>{
        const prepared=await matchOwner(args,auth.operator.id,local.email);
        ensure(isDeepStrictEqual(args.initial,before),'CHANGED');
-       const proof=compareOwnerRequest({prepared,reference:prepared.reference,incident,
-        receipt:before.receipt,release:signed,inventory,database:db.expected,auth},request);
+       const context={prepared,reference:prepared.reference,incident,
+        receipt:before.receipt,release:signed,inventory,database:db.expected,auth};
+       let proof;
+       if(builtIn){
+        const accounts=await args.client.query(`SELECT id,updated_at<$1::timestamptz AS unchanged
+          FROM public.users WHERE role='Super Admin' LIMIT 2`,[incident.recordedAt]);
+        ensure(accounts.rows.length===1&&accounts.rows[0].id===auth.operator.id&&accounts.rows[0].unchanged===true,'ACCOUNT-SCOPE');
+        const bound=compareOwner112(context,local.request);
+        proof=bound.proof;
+        local.request=bound.request;
+        local.requestDigest=proof.requestDigest;
+        local.caseAt=Math.floor(Date.parse(before.receipt.recordedAt)/1000);
+        ensure(local.caseAt>local.incidentAt,'BACKUP-TIME');
+       }else proof=compareOwnerRequest(context,request);
        const {rows}=await args.client.query(`SELECT count(*)::text AS invoices,sum(total)::text AS credit,
         (SELECT total::text FROM public.sales_transactions ORDER BY created_at DESC LIMIT 1) AS latest
         FROM public.sales_transactions`);
@@ -248,7 +292,8 @@ async function installedReview(input,stage,dell){
       const broker=createAccountBrokerClient({origin:staging,store:local.store});
       stage('OWNER');
       // No SQL connection or table lock is held while the owner signs in.
-      const decide=await startDellDecision(broker,local,login.credential,first.proof,first.summary,ui);
+      const begin=builtIn?startOwner112Decision:startDellDecision;
+      const decide=await begin(broker,local,login.credential,first.proof,first.summary,ui);
       ensure(await db.verifyDatabase()===true&&isDeepStrictEqual(auth,await authenticate(login.credential)),'ADMIN-RECHECK');
       const again={...options,client:db.createClient()};
       return inspectReference(again,async args=>{
@@ -339,7 +384,8 @@ function ownerArchive(loc,initial,requestDigest,reference){
  const instance=join(loc.control,'instance.json');
  const {pipe}=parseDesktopEvidence(readDesktopEvidence(instance));
  const checkpoint=checkpointName(pipe);
- const dir=join(loc.runtime,'dell-owner-review-'+digests[0]);
+ const builtIn=binding.version==='1.1.12';
+ const dir=join(loc.runtime,(builtIn?'windows-owner-review-':'dell-owner-review-')+digests[0]);
  const entries=[
   [loc.runtime,'.ars-writer-loss.json'],
   [loc.runtime,'writer-loss-observation-'+digests[0]+'.json'],
@@ -381,9 +427,9 @@ function ownerArchive(loc,initial,requestDigest,reference){
   // Save all seven originals before moving any active record. Keep the
   // observations and diagnostics in place for subsequent investigation.
   for(const [i,p] of paths.entries())retain('original-'+i+'.json',readDesktopEvidence(p).raw);
-  const record=Buffer.from(JSON.stringify({schema:1,kind:'dell-test-owner-review',requestDigest,reference,
+  const record=Buffer.from(JSON.stringify({schema:1,kind:builtIn?'windows-test-owner-review-112':'dell-test-owner-review',requestDigest,reference,
    digests,release:binding.releaseDigest,tableSet:initial.receipt.tableSetDigest,
-   time:new Date().toISOString(),action:'reconcile-dell-test-credit-v1',
+   time:new Date().toISOString(),action:builtIn?'reconcile-windows-test-112':'reconcile-dell-test-credit-v1',
    automaticReplayAllowed:false,operationalReady:false})+'\n');
   retain('decision.json',record);
   for(const i of [3,2,0]){
@@ -397,6 +443,6 @@ function ownerArchive(loc,initial,requestDigest,reference){
    moved.add(i);
   }
   verify();
-  return Object.freeze({state:'dell-test-review-archived',automaticReplayAllowed:false,operationalReady:false});
+  return Object.freeze({state:builtIn?'windows-owner-112-archived':'dell-test-review-archived',automaticReplayAllowed:false,operationalReady:false});
  };
 }

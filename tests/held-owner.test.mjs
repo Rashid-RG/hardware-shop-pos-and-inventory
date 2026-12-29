@@ -147,3 +147,57 @@ import './dell-owner-resume.mjs';
 import './dell-owner-dialog.mjs';
 import './dell-owner-input.mjs';
 import './dell-owner-login.mjs';
+
+import {owner112Device} from '../cloud/account-broker/held-challenge.mjs';
+async function builtInFixture(t){
+ const f=await resumeFixture(t);
+ const {authorized_at}=f.db.prepare('SELECT authorized_at FROM authorized_devices').get();
+ const enable=async()=>{f.env.OWNER_112_TEST_DEVICE=await owner112Device(f.deviceId,authorized_at);};
+ const begin=(extra={})=>f.first.client.beginOwner112({...f.input,...extra});
+ const start=async extra=>{
+  const flight=await begin(extra);
+  await f.first.complete(flight);
+  return flight;
+ };
+ return {...f,enable,begin,start};
+}
+test('1.1.12 requires a separate explicit device opt-in, then authorizes one case without keys or device grants',async t=>{
+ const f=await builtInFixture(t);
+ await assert.rejects(f.begin(),{reviewCode:'SERVICE-DISABLED'});
+ f.env.OWNER_112_TEST_DEVICE=f.env.DELL_RESUME_TEST;
+ await assert.rejects(f.begin(),{reviewCode:'SERVICE-DISABLED'});
+ delete f.env.DELL_RESUME_TEST;
+ await f.enable();
+ const a=await f.start(),b=await f.start({requestDigest:'8'.repeat(64)});
+ const code=await f.otp();
+ const outcomes=await Promise.allSettled([a.confirm(code),b.confirm(code)]);
+ assert.equal(outcomes.filter(r=>r.status==='fulfilled').length,1);
+ const i=outcomes.findIndex(r=>r.status==='fulfilled');
+ assert.deepEqual(outcomes[i].value,{action:'reconcile-windows-test-112',requestDigest:i?'8'.repeat(64):requestDigest,expiresAt:Date.now()/1000+90});
+ f.advance();
+ await assert.rejects((await f.start()).confirm(await f.otp()));
+ assert.equal(f.db.prepare('SELECT count(*) n FROM registered_recovery_claims').get().n,1);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM authorized_devices').get().n,1);
+});
+test('1.1.12 refuses stale sign-ins, missing Google, disabled service, changed or revoked devices and post-incident phone',async t=>{
+ const f=await builtInFixture(t);
+ await f.enable();
+ await assert.rejects((await f.begin()).confirm(await f.otp()));
+ const pending=await f.start();
+ delete f.env.OWNER_112_TEST_DEVICE;
+ await assert.rejects(pending.confirm(await f.otp()));
+ await f.enable();
+ const stale=await f.start();
+ f.advance(700);
+ await assert.rejects(stale.confirm(await f.otp()));
+ const a=await f.start(),b=await f.start(),c=await f.start();
+ f.db.exec('UPDATE authorized_devices SET authorized_at=authorized_at-1');
+ await assert.rejects(a.confirm(await f.otp()));
+ f.db.exec('UPDATE authorized_devices SET authorized_at=authorized_at+1');
+ f.db.prepare('UPDATE registered_recovery SET last_step=?').run(Math.floor(f.input.incidentAt/30)+1);
+ await assert.rejects(b.confirm(await f.otp()));
+ f.db.exec('UPDATE authorized_devices SET revoked_at=authorized_at');
+ await assert.rejects(c.confirm(await f.otp()));
+ assert.equal(f.db.prepare('SELECT count(*) n FROM registered_recovery_claims').get().n,0);
+});
+import './windows-owner-ui.mjs';

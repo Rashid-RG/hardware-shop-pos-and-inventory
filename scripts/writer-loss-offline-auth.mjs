@@ -61,6 +61,10 @@ export async function verifyOfflineRecoveryPair(client,expected,config,operator,
 // Only for generating a support request; does not satisfy dual-account approval.
 export async function verifyOfflineRecoveryOperator(client,expected,config,operator){return verifyAccounts(client,expected,config,[operator]);}
 
+// A new 1.1.12 request does not exist until after the fenced comparison.
+export async function verifyOwner112Login(client,expected,config,operator){
+ return verifyAccounts(client,expected,config,[operator],true);
+}
 // Same read-only policy. Also require the account from the original request.
 export async function verifyDellOperator(client,expected,config,operator,request){
  const auth=await verifyAccounts(client,expected,config,[operator],true);

@@ -140,13 +140,13 @@ test('live selected release needs this process startup proof and unchanged termi
  assert.throws(()=>observe(binding),/changed/);
 });
 
-test('a held managed timeout can be checked against its own release without granting restart',async t=>{
+for(const version of ['1.1.10','1.1.12'])test(version+' held managed timeout is checked against its own release without granting restart',async t=>{
  const {readTimeoutEvidence}=await import('../scripts/windows-held-timeout-review.mjs');
  const {compareHeldDesktopBinding}=await import('../scripts/windows-managed-desktop-session-binding.mjs');
  const {inspectWriterLoss}=await import('../scripts/writer-loss-inspection.mjs');
  const {retainWriterLossObservation}=await import('../scripts/writer-loss-activity-observation.mjs');
  const {drainIncidentSession}=await import('../scripts/writer-loss-drain.mjs');
- const f=await managedSession(t,'1.1.10'),{loc,binding}=f;
+ const f=await managedSession(t,version),{loc,binding}=f;
  const checkpoint=f.create();
  checkpoint.startupFinished();
  checkpoint.enter('background');
@@ -163,10 +163,11 @@ test('a held managed timeout can be checked against its own release without gran
   origin:'commit',classification:'query-read-timeout',recordedAt,startupGateHeld:false,
   startupAllowed:false,recoveryAllowed:false};
  write(cause,report);
- const read=()=>readTimeoutEvidence(loc,incident,binding.project);
+ const read=()=>readTimeoutEvidence(loc,incident,binding.project,version);
  assert.throws(read);
  await drainIncidentSession(loc.runtime,pid,incident.incidentDigest,{drainPool:async()=>{},closeWriter:async()=>{}});
  assert.deepEqual(read().binding,binding);
+ assert.throws(()=>readTimeoutEvidence(loc,incident,binding.project,version==='1.1.10'?'1.1.12':'1.1.10'));
  const compare=()=>compareHeldDesktopBinding(loc,read().binding,async()=>true);
  assert.equal(await compare(),true);
  await assert.rejects(f.inspect,/incident/);
