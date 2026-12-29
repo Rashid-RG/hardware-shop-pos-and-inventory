@@ -4,7 +4,7 @@ import {EditorDialogFrame} from './EditorDialogFrame';
 import {UnsavedEditorDialog,type UnsavedEditorDecision} from './UnsavedEditorDialog';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 const options=[['registration','Registration confirmation'],['invoice','Invoice PDF'],['quotation','Quotation PDF'],['payment-receipt','Payment receipts'],['cheque-status','Cheque status'],['upcoming-reminder','Upcoming payment reminders'],['due-reminder','Payment due reminders'],['overdue-reminder','Overdue payment reminders'],['settled-account','Fully settled account'],['monthly-statement','Monthly account statement'],['sales-return','Sales return notifications (including recorded refunds)']] as const;
-type Status={email:string;enabled:boolean;kinds:string[];overdueDays:number;reviewStatus:string;deliveryAvailable:boolean;revision:string|null;invoiceTest?:boolean;verificationAvailable?:boolean};
+type Status={invoiceLink?:'queued'|'waiting'|'expired'|'confirmed';email:string;enabled:boolean;kinds:string[];overdueDays:number;reviewStatus:string;deliveryAvailable:boolean;revision:string|null;invoiceTest?:boolean;verificationAvailable?:boolean};
 type ConsentReview={state:'review';revision:string;localVerified:boolean;mailbox:'verified'|'awaiting-verification'|'not-confirmed';kind:string|null;permission:'authorized'|'not-confirmed'|'not-checked';reviewRequest:{schema:number;reviewed:boolean;ownerId:string;shopId:string;customerId:string;preferenceRevision:string;email:string;requestedKinds:string[];overdueDays:number}};
 const hostedLabels:Record<string,string>={'customer-registration':'Registration','customer-invoice':'Invoice PDF','customer-quotation':'Quotation PDF','customer-payment-receipt':'Payment receipt','customer-fifo-receipt':'Combined collection receipt','customer-cheque-status':'Cheque status','customer-upcoming-reminder':'Upcoming reminder','customer-due-reminder':'Due today reminder','customer-overdue-reminder':'Overdue reminder','customer-settled-account':'Settled account','customer-monthly-statement':'Monthly statement','customer-invoice-cancellation':'Invoice cancellation','customer-partial-return':'Partial return','customer-refund-payment':'Recorded refund'};
 const validReview=(v:any,revision:string,shopId:string,customerId:string,email:string):v is ConsentReview=>v?.state==='review'&&v.revision===revision&&typeof v.localVerified==='boolean'&&['verified','awaiting-verification','not-confirmed'].includes(v.mailbox)&&['authorized','not-confirmed','not-checked'].includes(v.permission)&&(v.kind===null||Object.hasOwn(hostedLabels,v.kind))&&v.reviewRequest?.schema===1&&v.reviewRequest.reviewed===false&&v.reviewRequest.shopId===shopId&&v.reviewRequest.customerId===customerId&&v.reviewRequest.preferenceRevision===revision&&v.reviewRequest.email===email&&typeof v.reviewRequest.ownerId==='string'&&Array.isArray(v.reviewRequest.requestedKinds)&&v.reviewRequest.requestedKinds.length<=14&&v.reviewRequest.requestedKinds.every((k:string)=>Object.hasOwn(hostedLabels,k))&&[3,7,14,30].includes(v.reviewRequest.overdueDays);
@@ -115,6 +115,17 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
   }catch{if(!controller.signal.aborted)setReviewMessage('Hosted review unavailable. No permission has been confirmed.');}
   finally{lock.current=false;if(!controller.signal.aborted)setBusy(false);}
  }
+ async function resendLink(){
+  if(lock.current||busy||stale||!canEdit||status?.invoiceLink!=='expired')return;
+  lock.current=true;setBusy(true);setError('');
+  try{
+   const response=await fetch('/api/customers/'+encodeURIComponent(customerId)+'/invoice-link',{
+    method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({revision:status.revision})});
+   if(!response.ok)throw Error();
+   setReload(n=>n+1);
+  }catch{setError('Could not request a new link. Refresh the status and try again.');}
+  finally{lock.current=false;setBusy(false);}
+ }
  async function copyReviewRequest(){
   if(!review||!status||dirty||stale||busy||lock.current||review.revision!==status.revision)return;
   try{await navigator.clipboard.writeText(JSON.stringify(review.reviewRequest,null,2));setReviewMessage('Review handoff copied. Share only with the trusted consent operator through a private channel.');}
@@ -129,7 +140,17 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
      {saved&&<p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-800">{status?.invoiceTest?'Preferences saved. Check invoice permission above the notification settings.':'Preferences saved. Delivery remains unavailable until independently authorized.'}</p>}
      {status&&draft&&<><section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
       <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Saved customer address</p>
-      {canEdit&&status.invoiceTest&&<div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-3" role="status">
+      {status.invoiceLink&&<div role="status" className="my-3 rounded-lg bg-blue-50 p-3 text-slate-800">
+       <h3 className="font-semibold">Invoice emails</h3>
+       <p>{status.invoiceLink==='confirmed'?'Email confirmed. Future eligible invoices will be sent automatically.':
+        status.invoiceLink==='expired'?'The confirmation link expired. Ask the customer before sending a new one.':
+        status.invoiceLink==='waiting'?'Waiting for the customer to confirm by email. The link is valid for 10 minutes.':
+        'Confirmation is queued. This PC will try when the email service is available.'}</p>
+       <p className="my-2 text-xs">Billing and printing work without email confirmation.</p>
+       <button type="button" className="rounded-lg border bg-white px-3 py-2" disabled={dirty||busy||stale} onClick={()=>setReload(n=>n+1)}>Refresh status</button>
+       {canEdit&&status.invoiceLink==='expired'&&<button type="button" className="ml-2 rounded-lg bg-slate-800 px-3 py-2 text-white" disabled={busy||stale} onClick={()=>void resendLink()}>Send new link</button>}
+      </div>}
+      {canEdit&&!status.invoiceLink&&status.invoiceTest&&<div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-3" role="status">
        <h3 className="font-semibold">Invoice PDF setup</h3>
        <p className="mt-1 text-sm">{stale?'Reopen this customer to review the updated address.':
         !status.email?'Add the customer’s email address in their customer file first.':
@@ -145,10 +166,11 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
         'Invoice permission confirmed. The app checks each completed sale before sending. See delivery history below.'}</p>
       </div>}
       <p className="mt-1 break-all text-base font-bold">{status.email||'No email address saved'}</p>
-      <p className="mt-2 text-xs text-slate-600">{status.reviewStatus==='administrator-reviewed'?'Administrator-reviewed consent recorded':'Customer consent review required'} · {status.invoiceTest?'Check mailbox and invoice permission below.':'Mailbox ownership not independently verified.'}</p>
+      {!status.invoiceLink&&<><p className="mt-2 text-xs text-slate-600">{status.reviewStatus==='administrator-reviewed'?'Administrator-reviewed consent recorded':'Customer consent review required'} · {status.invoiceTest?'Check mailbox and invoice permission below.':'Mailbox ownership not independently verified.'}</p>
       <p role="status" className="mt-2 font-semibold text-amber-800">{status.invoiceTest?'TEST checks consent and permission before sending an invoice PDF for a new completed sale.':'Automatic delivery unavailable — settings only.'}</p>
+      </>}
       {stale&&<p role="alert" className="mt-2 text-rose-800">Customer address changed. Close and reopen the customer file before saving.</p>}
-      {canEdit&&status.enabled&&status.verificationAvailable&&<div className="mt-3 space-y-2 border-t pt-3">
+      {canEdit&&!status.invoiceLink&&status.enabled&&status.verificationAvailable&&<div className="mt-3 space-y-2 border-t pt-3">
        <p className="font-semibold">Managed mailbox verification (staging)</p>
        <p className="text-xs text-slate-600">{status.invoiceTest?'Confirm the customer agrees to invoice PDFs. The six-digit code is valid for 10 minutes.':'Save permission first. A reviewed hosted recipient approval is required.'}</p>
        <button type="button" disabled={busy||dirty||stale||!!challenge||(!!status.invoiceTest&&!status.kinds.includes('invoice'))||review?.mailbox==='verified'} onClick={()=>void verifyMailbox('request')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Send verification code</button>
@@ -157,7 +179,7 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
       </div>}
       {canEdit&&status.enabled&&status.verificationAvailable&&<div className="mt-3 space-y-3 border-t pt-3">
        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Hosted consent and permissions</h3><button type="button" disabled={busy||dirty||stale} onClick={()=>{setReviewKind('');void refreshConsentReview(null);}} className="rounded-lg border px-3 py-2 disabled:opacity-40">Refresh approval status</button></div>
-       <p className="text-xs text-slate-600">{status.invoiceTest?'The service checks invoice permission automatically after code confirmation. Refreshing status sends no email.':'Local preferences are not hosted approval. Status checks never send email or change permission. Independent operator review remains required.'}</p>
+       <p className="text-xs text-slate-600">{status.invoiceTest?'The service checks invoice permission automatically after confirmation. Refreshing status sends no email.':'Local preferences are not hosted approval. Status checks never send email or change permission. Independent operator review remains required.'}</p>
        {review&&!dirty&&!stale&&review.revision===status.revision&&<div className="space-y-2 rounded-lg border bg-white p-3">
         <p>Mailbox: <strong>{review.mailbox==='verified'?'Hosted verified':review.mailbox==='awaiting-verification'?'Approved address — code verification required':'Not confirmed'}</strong></p>
         <p>Independent local evidence: <strong>{review.localVerified?'Retained':'Not confirmed'}</strong></p>
@@ -177,7 +199,7 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
       {history!==null&&!historyError&&<p className="mt-2 text-xs text-slate-500">Showing {visibleHistory.length} of {history.length} recent events. Uncertain deliveries must be reviewed, not automatically resent.</p>}
       {historyError?<p role="status" className="mt-2 text-amber-800">History unavailable. Refresh to retry.</p>:history===null?<p role="status" className="mt-2 text-slate-600">Loading history…</p>:history.length===0?<p className="mt-2 text-slate-600">No event notifications recorded.</p>:visibleHistory.length===0?<p className="mt-2 text-slate-600">No recent events match this filter.</p>:<div className="mt-2 max-h-64 overflow-auto divide-y">{visibleHistory.map((entry,i)=><div key={entry.createdAt+'-'+i} className="py-3 flex flex-wrap justify-between gap-2"><div><p className="font-medium">{entry.kind.replace(/-/g,' ')}</p><p className="text-xs text-slate-500">Recorded: {displayTime(entry.createdAt)}</p>{entry.finishedAt&&<p className="text-xs text-slate-500">Finished: {displayTime(entry.finishedAt)}</p>}{entry.status==='retry'&&entry.nextAttemptAt&&<p className="text-xs text-slate-500">Next automatic check from {displayTime(entry.nextAttemptAt)}. Leave the app running. No manual resend needed.</p>}</div><span className={'h-fit rounded-full px-2 py-1 text-xs font-semibold '+(entry.status==='accepted'?'bg-emerald-50 text-emerald-800':['uncertain','review-required'].includes(entry.status)?'bg-amber-50 text-amber-800':'bg-slate-100 text-slate-700')}>{deliveryLabels[entry.status]}</span></div>)}</div>}
      </section>
-     <fieldset disabled={!canEdit||busy||stale} className="space-y-4">
+     {(!status.invoiceLink||status.enabled)&&<fieldset disabled={!canEdit||busy||stale} className="space-y-4">
       {!canEdit&&<p className="text-slate-600">Read only. A Super Admin must review and save consent.</p>}
       <label className="flex items-center gap-3 rounded-xl border p-3 font-bold"><input type="checkbox" checked={draft.enabled} onChange={e=>setDraft({...draft,enabled:e.target.checked,reviewed:false,evidence:status.invoiceTest?'':draft.evidence})}/>Record permission for automatic customer emails</label>
       <fieldset disabled={!draft.enabled} className="grid gap-2 sm:grid-cols-2">
@@ -189,13 +211,13 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
       {draft.enabled&&<label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3"><input type="checkbox" checked={draft.reviewed} onChange={e=>setDraft({...draft,reviewed:e.target.checked})}/><span>I reviewed this exact address and confirmed the customer's permission for the selected communications. This does not verify mailbox ownership.</span></label>}
       <label className="block font-semibold">Consent or withdrawal evidence<textarea maxLength={500} rows={3} value={draft.evidence} onChange={e=>setDraft({...draft,evidence:e.target.value})} placeholder="Record how and when the customer confirmed or withdrew permission. Do not enter passwords or codes." className="mt-1 block w-full rounded-lg border p-3 font-normal"/><span className="text-xs font-normal text-slate-500">{draft.evidence.length}/500</span></label>
       </>}
-     </fieldset></>}
+     </fieldset>}</>}
      {!loading&&!status&&<button type="button" onClick={()=>setReload(x=>x+1)} className="rounded-lg border px-4 py-2">Retry loading</button>}
     </div>
     <footer className="shrink-0 border-t bg-white p-4 flex flex-wrap items-center justify-end gap-2">
      <p role="status" className="mr-auto text-xs text-slate-600">{dirty?'Unsaved changes':'No unsaved changes'}</p>
      <button type="button" disabled={busy} onClick={requestClose} className="rounded-lg border px-4 py-2">Close</button>
-     {canEdit&&<button type="submit" disabled={!ready} className="rounded-lg bg-[#182a45] px-4 py-2 font-semibold text-white disabled:opacity-40">{busy?'Saving…':'Save preferences'}</button>}
+     {canEdit&&(!status?.invoiceLink||status.enabled)&&<button type="submit" disabled={!ready} className="rounded-lg bg-[#182a45] px-4 py-2 font-semibold text-white disabled:opacity-40">{busy?'Saving…':'Save preferences'}</button>}
     </footer>
    </form>
   </EditorDialogFrame></div>,document.body)}

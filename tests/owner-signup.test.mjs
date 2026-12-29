@@ -496,3 +496,71 @@ test('rollback and reapply do not revive old devices or bypass a pending decisio
  assert.equal((await f.check()).state,'pending');
  assert.equal((await f.call('status',{},f.bearer)).status,409);
 });
+
+async function linkFixture(t){
+ const f=await invoiceFixture(t);
+ f.env.MAIL_INVOICE_LINKS_ENABLED='true';
+ const challengeId=randomUUID();
+ const invite=()=>f.verify('invite',{challengeId});
+ const url=()=>new URL(f.sends.at(-1).textContent.match(/https:\/\/[^\s]+/)[0]);
+ const visit=(method='GET',value=url().hash.slice(1),origin=url().origin)=>handleManagedMail(new Request(url().origin+url().pathname,{
+  method,headers:{'cf-connecting-ip':'192.0.2.10',origin,'content-type':'application/json'},
+  ...(method==='POST'?{body:JSON.stringify({value})}:{})
+ }),f.env);
+ return {...f,challengeId,invite,url,visit};
+}
+test('invoice link has no OTP or attachment, requires a deliberate confirmation and survives a lost reply',async t=>{
+ const f=await linkFixture(t);
+ assert.equal((await f.invite()).state,'waiting');
+ assert.equal((await f.invite()).state,'waiting');
+ assert.equal(f.sends.length,2);
+ assert.equal(f.sends.at(-1).attachment,undefined);
+ assert.doesNotMatch(f.sends.at(-1).textContent,/Verification code|buyer|customer@example/);
+ const preview=await f.visit();
+ assert.equal(preview.status,200);
+ assert.match(preview.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+ assert.match(await preview.text(),/Confirm invoice emails/);
+ assert.equal((await f.visit('POST',undefined,'https://example.org')).status,403);
+ const value=f.url().hash.slice(1);
+ assert.notEqual((await f.visit('POST',value.slice(0,-1)+(value.endsWith('a')?'b':'a'))).status,204);
+ assert.deepEqual(f.grants(),[]);
+ assert.equal((await f.visit('POST')).status,204);
+ assert.deepEqual(f.grants(),['customer-invoice']);
+ assert.equal((await f.visit('POST')).status,409);
+ assert.equal((await f.verify('check-link',{challengeId:f.challengeId})).state,'verified');
+ for(const change of [{challengeId:randomUUID()},{customerEmail:'other@example.com'},{preferenceRevision:randomUUID()}]){
+  assert.notEqual((await f.verify('check-link',{challengeId:f.challengeId,...change})).state,'verified');
+ }
+ assert.equal((await f.inspect()).state,'authorized');
+});
+for(const change of ['off','withdrawn','expired','owner','device','changed address','missing trigger'])test('invoice link refuses '+change,async t=>{
+ const f=await linkFixture(t);
+ assert.equal((await f.invite()).state,'waiting');
+ if(change==='off')f.env.MAIL_INVOICE_LINKS_ENABLED='false';
+ if(change==='withdrawn')f.sql.exec('INSERT INTO mail_customer_revocations SELECT owner_id,consent_key,unixepoch() FROM mail_invoice_mailbox_requests');
+ if(change==='expired')f.sql.exec('UPDATE mail_customer_approvals SET expires_at=1');
+ if(change==='owner')f.sql.exec('UPDATE mail_owners SET enabled=0');
+ if(change==='device')f.sql.exec('UPDATE mail_invoice_review SET revoked=1');
+ if(change==='changed address')f.sql.exec("UPDATE mail_customer_approvals SET email='changed@example.com'");
+ if(change==='missing trigger')f.sql.exec('DROP TRIGGER mail_invoice_mailbox_confirm');
+ assert.notEqual((await f.visit('POST')).status,204);
+ assert.deepEqual(f.grants(),[]);
+});
+test('corrected address needs fresh confirmation and cannot replace a live grant',async t=>{
+ const f=await linkFixture(t);
+ await f.invite();
+ const old=f.url().hash.slice(1);
+ assert.equal((await f.visit('POST')).status,204);
+ const change={preferenceRevision:randomUUID(),challengeId:randomUUID(),customerEmail:'new@example.com'};
+ assert.notEqual((await f.verify('invite',change)).state,'waiting');
+ assert.deepEqual(f.grants(),['customer-invoice']);
+ const {customerConsentKey}=await import('../cloud/mail-relay/customer-revocation.mjs');
+ assert.equal((await f.client.revokeCustomerConsent({...f.common,consentKey:await customerConsentKey(f.scope)})).state,'revoked');
+ f.sql.exec('UPDATE mail_invoice_mailbox_requests SET requested_at=requested_at-301');
+ assert.equal((await f.verify('invite',change)).state,'waiting');
+ assert.deepEqual(f.grants(),[]);
+ assert.notEqual((await f.visit('POST',old)).status,204);
+ assert.equal((await f.visit('POST')).status,204);
+ assert.deepEqual(f.grants(),['customer-invoice']);
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM mail_customer_revocations').get().n,1);
+});

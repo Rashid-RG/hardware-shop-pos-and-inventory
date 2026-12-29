@@ -1,4 +1,4 @@
-// Separate TEST routes for the original Dell case and the installed 1.1.13
+// Separate TEST routes for the original Dell case and the installed 1.1.14
 // owner workflow. Public inspection actions remain read-only.
 import {fileURLToPath} from 'node:url';
 import {getWindowsProcessSid} from './windows-maintenance-current-identity.mjs';
@@ -179,7 +179,7 @@ export async function reviewInstalledOwner112(ui,stage=()=>{}){
 }
 async function installedReview(input,stage,dell){
   const builtIn=dell?.builtIn===true;
-  const version=builtIn?'1.1.13':'1.1.10';
+  const version=builtIn?'1.1.14':'1.1.10';
   const action=input?.action;
   ensure(['prepare-reference','request-review','check-response','probe-writer','compare-owner'].includes(action),'ACTION');
   const reference=input.reference;
@@ -390,7 +390,7 @@ function ownerArchive(loc,initial,requestDigest,reference){
  const instance=join(loc.control,'instance.json');
  const {pipe}=parseDesktopEvidence(readDesktopEvidence(instance));
  const checkpoint=checkpointName(pipe);
- const builtIn=binding.version==='1.1.13';
+ const builtIn=binding.version==='1.1.14';
  const dir=join(loc.runtime,(builtIn?'windows-owner-review-':'dell-owner-review-')+digests[0]);
  const entries=[
   [loc.runtime,'.ars-writer-loss.json'],

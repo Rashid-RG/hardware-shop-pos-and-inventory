@@ -97,7 +97,7 @@ function fixture(t,version='1.1.10'){
  const digests=[sha,write(runtime,'writer-loss-observation-'+sha+'.json','{}'),write(runtime,drain,'{}'),
   write(control,'instance.json',JSON.stringify({pipe:'ars-pos-'+id})),write(control,checkpoint,'{"phase":"busy"}'),
   write(control,checkpoint+'.reserve','{"phase":"busy"}'),write(control,'session-diagnostic-'+id+'-writer-cause.json','{}')];
- return {control,runtime,marker,drain,checkpoint,dir:join(runtime,(version==='1.1.13'?'windows-owner-review-':'dell-owner-review-')+sha),
+ return {control,runtime,marker,drain,checkpoint,dir:join(runtime,(version==='1.1.14'?'windows-owner-review-':'dell-owner-review-')+sha),
   start:(requestDigest=hex)=>archive({control,runtime},{evidence:{binding,digests},receipt:{tableSetDigest:hex}},requestDigest,hex)};
 }
 for(const fault of ['none','before','after-instance','after-drain','lost-time','changed','intent','tamper']){
@@ -157,10 +157,10 @@ test('Dell 1.1.10 accepts both verified credential readers and rejects any other
 
 import {startOwner112Decision} from '../scripts/dell-owner-decision.mjs';
 import {owner112Device} from '../cloud/account-broker/held-challenge.mjs';
-test('1.1.13 disposable owner review uses a fresh Google login and phone and retains all seven originals',async t=>{
+test('1.1.14 disposable owner review uses a fresh Google login and phone and retains all seven originals',async t=>{
  let now=Math.floor(Date.now()/30000)*30000;
  t.mock.method(Date,'now',()=>now);
- const f=await registeredFixture(t),disk=fixture(t,'1.1.13');
+ const f=await registeredFixture(t),disk=fixture(t,'1.1.14');
  await f.enroll({password:'a'.repeat(64),salt:'b'.repeat(64),driveAccountId:'fixture-drive'});
  f.env.HELD_OWNER_TEST='true';
  f.env.OWNER_112_TEST_DEVICE=await owner112Device(f.deviceId,now/1000);
@@ -179,7 +179,7 @@ test('1.1.13 disposable owner review uses a fresh Google login and phone and ret
  assert.equal(retained.requestDigest,local.requestDigest);
  await assert.rejects(decision(async()=>true,assert.fail));
 });
-test('1.1.13 refuses the previous Dell decision and identity-only responses',async()=>{
+test('1.1.14 refuses the previous Dell decision and identity-only responses',async()=>{
  for(const action of ['reconcile-dell-test-credit-v1','owner-identity-observed']){
   const r=request(),local={request:r,email:'test@example.invalid',requestDigest:supportRequestDigest(r),caseAt:Math.floor(Date.now()/1000)-120};
   const expiresAt=Math.floor(Date.now()/1000)+80;

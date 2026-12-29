@@ -1,4 +1,4 @@
-name: ARS 1.1.13 owner recovery TEST
+name: ARS 1.1.14 owner recovery TEST
 on:
   push:
     branches: [codex/ars-1112-single-owner-recovery-test]
@@ -17,7 +17,7 @@ jobs:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Test owner identity, registered recovery and desktop safeguards
-        run: node --test tests/held-owner.test.mjs tests/registered-recovery.test.mjs tests/cloud-account-broker.test.mjs tests/one-click-reconnect.test.mjs tests/desktop-connection-presentation.test.mjs tests/desktop-wake-116.test.mjs tests/wake-background.test.mjs tests/windows-desktop-resume.test.mjs tests/writer-loss-support-approval.test.mjs
+        run: node --test tests/dell-owner-resume.mjs tests/held-owner.test.mjs tests/registered-recovery.test.mjs tests/cloud-account-broker.test.mjs tests/one-click-reconnect.test.mjs tests/desktop-connection-presentation.test.mjs tests/desktop-wake-116.test.mjs tests/wake-background.test.mjs tests/windows-desktop-resume.test.mjs tests/writer-loss-support-approval.test.mjs
       - name: One global administrator with independent offline review on a fresh Windows cluster
         shell: pwsh
         run: |

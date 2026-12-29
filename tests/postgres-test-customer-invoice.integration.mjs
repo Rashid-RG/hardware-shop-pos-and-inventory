@@ -136,3 +136,69 @@ test('installed TEST mail schema survives restart and rechecks ledger, sale and 
   try{await pool.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');}finally{await pool.end();}
  }
 });
+
+test('offline TEST contact save, link confirmation and contact change stay separate from billing',async t=>{
+ const {initCustomerEmailPreferences,readCustomerEmailPreferences,invalidateChangedCustomerEmail}=await import('../backend/services/customerEmailPreferences.mjs');
+ const {scheduleInvoiceLink,processInvoiceLink,retryInvoiceLink}=await import('../backend/services/invoiceEmailLinks.mjs');
+ const url=new URL(process.env.DATABASE_URL);
+ assert.equal(url.hostname,'127.0.0.1');
+ assert.equal(url.pathname,'/hardware_pos_ci');
+ const db=new pg.Pool({connectionString:url.href,max:1});
+ t.after(()=>db.end());
+ const input={shopId:'shop',customerId:'customer',email:'buyer@example.org',owner:randomUUID(),actor:'owner'};
+ await db.query(`SET search_path=pg_temp;
+  CREATE TEMP TABLE customers(id text,shop_id text,created_at timestamptz DEFAULT NOW(),email text);
+  CREATE TEMP TABLE ars_business_email_owner(id text,revision uuid,enabled boolean,transport text,user_id text,verified_at timestamptz);
+  CREATE TEMP TABLE ars_customer_email_verification(shop_id text,customer_id text,customer_created_at timestamptz,email text,preference_revision uuid,
+   challenge_id uuid,digest text,expires_at timestamptz,attempts integer,requested_at timestamptz,verified_at timestamptz,PRIMARY KEY(shop_id,customer_id));
+  INSERT INTO customers(id,shop_id,email) VALUES('customer','shop','buyer@example.org')`);
+ await db.query("INSERT INTO ars_business_email_owner VALUES('owner',$1,true,'managed','owner',NOW())",[input.owner]);
+ await initCustomerEmailPreferences(db);
+ await initCustomerEmailPreferences(db);
+ for(const patch of [{email:''},{customerId:'cust-walkin'},{email:'other@example.com'},{actor:'other'},{shopId:'foreign'}]){
+  assert.equal(await scheduleInvoiceLink(db,{...input,...patch}),false);
+ }
+ assert.equal(await scheduleInvoiceLink(db,input),true);
+ assert.equal(await scheduleInvoiceLink(db,input),false);
+ const read=()=>readCustomerEmailPreferences(db,input.shopId,input.customerId);
+ const first=await read();
+ assert.equal(first.enabled,false);
+ assert.equal(first.invoiceLink,'queued');
+ let retained=null,verified=false,offline=true,confirmed=false;
+ const guard={installationRevision:input.owner,retainChallenge:async(s,id)=>{retained=id;return true;},
+  authorizeChallenge:async(s,id)=>id===retained,attestVerifiedChallenge:async(s,id)=>{verified=id===retained;return verified;},authorizeConsent:async()=>verified};
+ const context={guard,current:async()=>true,binding:{},client:{customerVerification:async args=>{
+  assert.ok(await args.stillCurrent());
+  assert.equal(args.customerEmail,input.email);
+  if(offline)return {state:'held-for-review'};
+  return {state:confirmed?'verified':'waiting',challengeId:args.challengeId};
+ }}};
+ const run=async()=>{
+  await db.query('UPDATE ars_customer_email_preferences SET link_next=NOW()');
+  return processInvoiceLink({db,shopId:'shop',context,allowed:()=>true});
+ };
+ assert.equal(await run(),'deferred');
+ const id=retained;
+ assert.equal((await read()).enabled,false);
+ offline=false;
+ assert.equal(await run(),'waiting');
+ assert.equal(retained,id);
+ await db.query("UPDATE ars_customer_email_preferences SET link_started=NOW()-interval '12 minutes'");
+ assert.equal(await run(),'expired');
+ assert.equal(await retryInvoiceLink(db,{...input,revision:first.revision}),true);
+ assert.equal(await run(),'waiting');
+ assert.notEqual(retained,id);
+ confirmed=true;
+ assert.equal(await run(),'confirmed');
+ assert.equal(await run(),'idle');
+ assert.deepEqual((await read()).kinds,['invoice']);
+ assert.equal((await db.query('SELECT * FROM ars_customer_email_preference_events')).rowCount,1);
+ assert.equal((await db.query('SELECT * FROM ars_customer_email_verification WHERE verified_at IS NOT NULL')).rowCount,1);
+ const next='new@example.org';
+ await db.query('UPDATE customers SET email=$1',[next]);
+ await invalidateChangedCustomerEmail(db,'shop','customer',next,'owner');
+ assert.equal((await read()).enabled,false);
+ assert.ok(await scheduleInvoiceLink(db,{...input,email:next}));
+ assert.notEqual((await read()).revision,first.revision);
+ assert.equal((await read()).enabled,false);
+});

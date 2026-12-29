@@ -1006,6 +1006,7 @@ export default function CustomerEmployeeView({
                   onChange={(e) => setEditDetails((d) => ({ ...d, phone: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 p-3 text-sm" /></div>
               <div><label htmlFor="customer-edit-email" className="mb-1 block text-sm font-semibold">Email (optional)</label>
+                {currentRole==='Super Admin'&&<p className="mb-1 text-xs text-slate-600">With invoice email setup, a new address receives a confirmation link. Leave blank to skip email.</p>}
                 <input id="customer-edit-email" type="email" maxLength={254} value={editDetails.email}
                   onChange={(e) => setEditDetails((d) => ({ ...d, email: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 p-3 text-sm" /></div>
@@ -1195,6 +1196,7 @@ export default function CustomerEmployeeView({
 
               <div>
                 <label htmlFor="input-cust-email" className="block text-slate-700 font-semibold mb-1">Email address (optional)</label>
+                {currentRole==='Super Admin'&&<p className="mb-1 text-xs text-slate-600">With invoice email setup, a new address receives a confirmation link. Leave blank to skip email.</p>}
                 <input
                   id="input-cust-email"
                   type="email"

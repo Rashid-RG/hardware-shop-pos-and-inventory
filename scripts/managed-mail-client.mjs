@@ -192,9 +192,11 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
    return {state:'authorized',ownerId:record.ownerId,installationId:record.installationId};
   },
   // Only the reviewed invoice device may submit a saved customer address
-  // for OTP enrollment. Existing notification paths accept address proofs only.
+  // for invoice enrollment. Existing notification paths accept address proofs only.
   async customerVerification({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,shopId,customerId,preferenceRevision,customerEmail,operation,challengeId,code,stillCurrent,invoiceConsent=false}){
-   if(!['request','confirm','inspect'].includes(operation)||!accountIdValid(preferenceRevision)||!['shopId','customerId'].every(k=>typeof ({shopId,customerId})[k]==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(({shopId,customerId})[k]))||customerId==='cust-walkin'||typeof customerEmail!=='string'||!customerEmail||typeof stillCurrent!=='function'||(operation==='confirm'&&(!accountIdValid(challengeId)||typeof code!=='string'||!/^[0-9]{6}$/.test(code))))return {state:'held-for-review'};
+   const link=operation==='invite'||operation==='check-link';
+   if(link&&(!invoiceConsent||!accountIdValid(challengeId)))return {state:'held-for-review'};
+   if(!link&&!['request','confirm','inspect'].includes(operation)||!accountIdValid(preferenceRevision)||!['shopId','customerId'].every(k=>typeof ({shopId,customerId})[k]==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(({shopId,customerId})[k]))||customerId==='cust-walkin'||typeof customerEmail!=='string'||!customerEmail||typeof stillCurrent!=='function'||(operation==='confirm'&&(!accountIdValid(challengeId)||typeof code!=='string'||!/^[0-9]{6}$/.test(code))))return {state:'held-for-review'};
    return exclusively(credentialId,async()=>{
     try{
      const record=await read('mailnext',credentialId);
@@ -206,6 +208,18 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
       const r=await post('/v1/customer-verification/status',active,body),d=r.data;
       return r.status===200&&d?.state==='authorized'&&Object.keys(body).every(k=>d[k]===body[k])&&typeof d.verified==='boolean'?d:null;
      };
+     if(link){
+      if(!selfService(record))return {state:'held-for-review'};
+      // Recover a lost request response using the same device-generated ID.
+      const prior=await inspect();
+      if(!await stillCurrent()||!renewalAllowed())return {state:'held-for-review'};
+      if(prior?.challengeId===challengeId)return {state:prior.verified?'verified':'waiting',challengeId};
+      if(operation==='check-link'||prior?.verified)return {state:'held-for-review'};
+      const result=await post('/v1/invoice-mailbox/request',active,{...body,purpose:'customer-invoice',email:customerEmail,linkId:challengeId});
+      if(!await stillCurrent()||!renewalAllowed()||result.data?.challengeId!==challengeId)return {state:'held-for-review'};
+      return result.status===200&&result.data.state==='accepted'||result.status===202&&result.data.state==='uncertain'
+       ?{state:'waiting',challengeId}:{state:'held-for-review'};
+     }
      if(invoiceConsent&&selfService(record)&&operation!=='inspect'){
       if(!await stillCurrent()||!renewalAllowed())return {state:'held-for-review'};
       const data={...body,purpose:'customer-invoice',...(operation==='request'?{email:customerEmail}:{challengeId,code})};

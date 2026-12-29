@@ -1,3 +1,4 @@
+import {invitation} from './invoice-confirmation.mjs';
 // Staging mailbox verification. Only reviewed invoice devices may enroll
 // an invoice recipient. Existing operator approvals remain separate.
 import {authorizeMailInstallation,settleMailDelivery} from './delivery-ledger.mjs';
@@ -23,7 +24,7 @@ async function approval(db,auth,b){
 }
 async function proof(secret,auth,b,recipient,challenge,code,invoice=false){
  const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
- return hex(await crypto.subtle.sign('HMAC',k,encode([invoice?'ARS invoice permission OTP v1':'ARS relay customer OTP v1',auth.ownerId,auth.installationId,auth.revision,b.shopId,b.customerId,b.preferenceRevision,recipient,challenge,code])));
+ return hex(await crypto.subtle.sign('HMAC',k,encode([code.length===64?'ARS invoice permission link v1':invoice?'ARS invoice permission OTP v1':'ARS relay customer OTP v1',auth.ownerId,auth.installationId,auth.revision,b.shopId,b.customerId,b.preferenceRevision,recipient,challenge,code])));
 }
 // Both customer and owner sends consume the existing shared ledger quota.
 async function reserve(db,auth,b,recipient,challenge,globalLimit){
@@ -34,6 +35,26 @@ async function reserve(db,auth,b,recipient,challenge,globalLimit){
  return row?.attempt_id===attemptId?{ownerId:auth.ownerId,eventKey,attemptId}:null;
 }
 const live="EXISTS(SELECT 1 FROM mail_installations i JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision WHERE i.installation_id=? AND i.credential_hash=? AND i.owner_id=mail_customer_approvals.owner_id AND i.owner_revision=mail_customer_approvals.owner_revision AND i.scope='notifications' AND i.revoked=0 AND i.expires_at>? AND o.enabled=1 AND o.verified=1)";
+// An address change is eligible only after the relay has independently
+// recorded withdrawal of the old, device-issued invoice permission. Keep the
+// revocation, challenge history and delivery ledger. Never touch operator
+// approvals, a different device or other notification grants.
+async function retireWithdrawnInvoice(db,auth,b){
+ const args=[auth.ownerId,auth.revision,auth.installationId,b.shopId,b.customerId,b.preferenceRevision];
+ const withdrawn=`SELECT m.preference_revision FROM mail_invoice_mailbox_requests m
+ JOIN mail_customer_revocations v ON v.owner_id=m.owner_id AND v.consent_key=m.consent_key
+ JOIN mail_customer_approvals a ON a.owner_id=m.owner_id AND a.owner_revision=m.owner_revision
+ AND a.shop_id=m.shop_id AND a.customer_id=m.customer_id AND a.preference_revision=m.preference_revision
+ AND a.challenge_id=m.challenge_id AND a.challenge_installation_id=m.device_id
+ WHERE m.owner_id=? AND m.owner_revision=? AND m.device_id=? AND m.shop_id=? AND m.customer_id=?
+ AND m.preference_revision<>? AND a.enabled=1 AND NOT EXISTS(SELECT 1 FROM mail_customer_financial_grants g
+ WHERE g.owner_id=a.owner_id AND g.shop_id=a.shop_id AND g.customer_id=a.customer_id
+ AND (g.kind<>'customer-invoice' OR g.preference_revision<>a.preference_revision OR g.owner_revision<>a.owner_revision))`;
+ const scope=[auth.ownerId,auth.revision,b.shopId,b.customerId,...args];
+ const where=`owner_id=? AND owner_revision=? AND shop_id=? AND customer_id=? AND preference_revision IN (${withdrawn})`;
+ await db.prepare("DELETE FROM mail_customer_financial_grants WHERE kind='customer-invoice' AND "+where+" RETURNING preference_revision").bind(...scope).first();
+ await db.prepare("DELETE FROM mail_customer_approvals WHERE "+where+" RETURNING preference_revision").bind(...scope).first();
+}
 async function enrollInvoice(db,auth,b,recipient,challengeId,now){
  if(!email(recipient)||await sha(['ARS customer address v1',recipient])!==b.addressProof)return false;
  const key=await customerConsentKey(b),address=await sha(['invoice cooldown',recipient.toLowerCase()]);
@@ -61,19 +82,22 @@ async function enrollInvoice(db,auth,b,recipient,challengeId,now){
  .bind(auth.ownerId,auth.revision,b.shopId,b.customerId,b.preferenceRevision,recipient).first();
  return true;
 }
-export async function requestCustomerVerification({db,token,body,secret,apiKey,sender,globalDailyLimit,fetchImpl,invoice=false,invoiceEmail}){
+export async function requestCustomerVerification({db,token,body,secret,apiKey,sender,globalDailyLimit,fetchImpl,invoice=false,invoiceEmail,linkId}){
  if(!secretValid(secret)||!validCustomerVerificationInput(body))return {state:'not-submitted'};
  const auth=await authorizeMailInstallation(db,token,'invoice');
  if(!auth)return {state:'unauthorized'};
  try{
-  const now=nowSeconds(),challengeId=crypto.randomUUID(),code=code6();
+  if(linkId!==undefined&&(!invoice||!uuid(linkId)))return {state:'not-submitted'};
+  const now=nowSeconds(),challengeId=linkId??crypto.randomUUID();
+  const code=linkId?hex(crypto.getRandomValues(new Uint8Array(32))):code6();
+  if(linkId&&email(invoiceEmail)&&await sha(['ARS customer address v1',invoiceEmail])===body.addressProof)await retireWithdrawnInvoice(db,auth,body);
   if(invoice&&!await enrollInvoice(db,auth,body,invoiceEmail,challengeId,now))return {state:'held-for-review'};
   const a=await approval(db,auth,body);if(!a)return {state:'held-for-review'};
   const digest=await proof(secret,auth,body,a.email,challengeId,code,invoice);
   const row=await db.prepare("UPDATE mail_customer_approvals SET challenge_id=?,challenge_installation_id=?,digest=?,requested_at=?,expires_at=?,attempts=0 WHERE owner_id=? AND owner_revision=? AND shop_id=? AND customer_id=? AND preference_revision=? AND email=? AND enabled=1 AND verified_at IS NULL AND (requested_at IS NULL OR requested_at<=?) AND NOT EXISTS(SELECT 1 FROM mail_customer_revocations r WHERE r.owner_id=mail_customer_approvals.owner_id AND r.consent_key=?) AND "+live+" RETURNING challenge_id").bind(challengeId,auth.installationId,digest,now,now+600,auth.ownerId,auth.revision,body.shopId,body.customerId,body.preferenceRevision,a.email,now-300,await customerConsentKey(body),auth.installationId,auth.credentialHash,now).first();
   if(row?.challenge_id!==challengeId)return {state:'held-for-review'};
   let reservation=null;
-  const result=await submitManagedProviderMail({apiKey,sender,authorizedRecipient:a.email,kind:'customer-mailbox-verification',rendered:customerMailboxVerificationEmail(code,invoice),fetchImpl,reserve:async()=>{
+  const result=await submitManagedProviderMail({apiKey,sender,authorizedRecipient:a.email,kind:'customer-mailbox-verification',rendered:linkId?invitation(challengeId,code):customerMailboxVerificationEmail(code,invoice),fetchImpl,reserve:async()=>{
    reservation=await reserve(db,auth,body,a.email,challengeId,globalDailyLimit);return !!reservation;
   }});
   if(!reservation)return {state:'held-for-review'};
@@ -103,4 +127,31 @@ export async function inspectCustomerVerification({db,token,body}){
   if(!a)return {state:'held-for-review'};
   return {state:'authorized',shopId:body.shopId,customerId:body.customerId,preferenceRevision:body.preferenceRevision,addressProof:body.addressProof,verified:a.verified_at!==null&&a.verified_at!==undefined,challengeId:a.challenge_installation_id===auth.installationId?a.challenge_id:null};
  }catch{return {state:'held-for-review'};}
+}
+
+// The browser supplies only a random challenge and a single-use capability.
+// Recompute the address-bound digest and consume it atomically. The existing
+// invoice trigger independently checks the source device and inserts the grant.
+export async function confirmInvoiceLink(db,secret,value){
+ if(!secretValid(secret)||typeof value!=='string'||value.length!==101)return false;
+ const [challenge,key]=value.split('.');
+ if(!uuid(challenge)||!/^[a-f0-9]{64}$/.test(key))return false;
+ const a=await db.prepare(`SELECT owner_id,owner_revision,challenge_installation_id,shop_id,customer_id,preference_revision,email
+ FROM mail_customer_approvals WHERE challenge_id=? AND verified_at IS NULL AND enabled=1 AND expires_at>unixepoch()`).bind(challenge).first();
+ if(!a)return false;
+ const auth={ownerId:a.owner_id,revision:a.owner_revision,installationId:a.challenge_installation_id};
+ const scope={shopId:a.shop_id,customerId:a.customer_id,preferenceRevision:a.preference_revision};
+ const digest=await proof(secret,auth,scope,a.email,challenge,key,true);
+ const result=await db.prepare(`UPDATE mail_customer_approvals SET verified_at=unixepoch(),digest=NULL,attempts=attempts+1
+ WHERE challenge_id=? AND digest=? AND owner_id=? AND owner_revision=? AND challenge_installation_id=?
+ AND shop_id=? AND customer_id=? AND preference_revision=? AND email=? AND enabled=1 AND attempts<5
+ AND verified_at IS NULL AND expires_at>unixepoch() AND requested_at<=unixepoch()
+ AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='mail_invoice_mailbox_confirm')
+ AND EXISTS(SELECT 1 FROM mail_invoice_mailbox_requests m WHERE m.challenge_id=mail_customer_approvals.challenge_id AND m.consent_key=?)
+ AND EXISTS(SELECT 1 FROM mail_installations i JOIN mail_owners o ON o.owner_id=i.owner_id AND i.owner_revision=o.revision
+ WHERE i.installation_id=mail_customer_approvals.challenge_installation_id AND i.owner_id=mail_customer_approvals.owner_id
+ AND i.owner_revision=mail_customer_approvals.owner_revision AND i.revoked=0 AND i.scope='notifications'
+ AND i.expires_at>unixepoch() AND o.enabled=1 AND o.verified=1)
+ RETURNING challenge_id`).bind(challenge,digest,auth.ownerId,auth.revision,auth.installationId,scope.shopId,scope.customerId,scope.preferenceRevision,a.email,await customerConsentKey(scope)).first();
+ return result?.challenge_id===challenge;
 }

@@ -1,9 +1,10 @@
+import {confirmationPage,confirmationPath,linkEnabled} from './invoice-confirmation.mjs';
 import {ownerSignup} from './owner-signup.mjs';
 // The server derives the recipient, renders approved templates and reserves
 // the event before invoking the provider. Never log request bodies or tokens.
 import {hashInstallationCredential,authorizeMailInstallation,reserveMailDelivery,settleMailDelivery} from './delivery-ledger.mjs';
 import {requestMailVerification,confirmMailVerification} from './verification.mjs';
-import {requestCustomerVerification,confirmCustomerVerification,validCustomerVerificationInput,inspectCustomerVerification} from './customer-verification.mjs';
+import {confirmInvoiceLink,requestCustomerVerification,confirmCustomerVerification,validCustomerVerificationInput,inspectCustomerVerification} from './customer-verification.mjs';
 import {submitCustomerFinancialNotification,inspectCustomerFinancialGrant} from './customer-financial-delivery.mjs';
 import {customerNotificationRoute,customerNotificationEnabled,customerNotificationBodyLimit} from './customer-notification-policy.mjs';
 import {revokeCustomerConsent,validCustomerRevocation} from './customer-revocation.mjs';
@@ -80,6 +81,7 @@ async function readBoundedJson(request,limit){
 // Authentication and reservation are local to the relay; no POS DB calls.
 export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}={}){
  if(env?.MAIL_RELAY_MODE!=='staging')return response(503,'unavailable');
+ if(new URL(request.url).pathname===confirmationPath)return confirmationPage(request,env,readBoundedJson,confirmInvoiceLink);
  return dispatch(request,env,fetchImpl,null);
 }
 // Called only by the dedicated invoice entry point with its exact route list.
@@ -193,19 +195,24 @@ async function dispatch(request,env,fetchImpl,admit){
  if(customerVerification){
   if(env.MAIL_CUSTOMER_VERIFICATION_ENABLED!=='true')return response(503,'unavailable');
   let body;try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-submitted');}
-  let invoiceEmail;
+  let invoiceEmail,linkId;
   if(invoiceOtp){
    if(!invoiceDevice||env.MAIL_INVOICE_MAILBOX_ENABLED!=='true'||!enabled('customer-invoice'))return response(403,'unavailable');
    if(!body||body.purpose!=='customer-invoice')return response(400,'not-submitted');
    delete body.purpose;
    if(invoiceOtp==='request'){
+    if(Object.hasOwn(body,'linkId')){
+     if(admit||!linkEnabled(env)||typeof body.linkId!=='string')return response(403,'unavailable');
+     linkId=body.linkId;
+     delete body.linkId;
+    }
     invoiceEmail=body.email;
     if(typeof invoiceEmail!=='string')return response(400,'not-submitted');
     delete body.email;
    }
   }
   if(!validCustomerVerificationInput(body,customerVerification==='confirm')||typeof body.addressProof!=='string')return response(400,'not-submitted');
-  const args={db:env.DB,token,body,invoiceEmail,invoice:!!invoiceOtp,secret:env.MAIL_CUSTOMER_VERIFICATION_SECRET,apiKey:env.BREVO_API_KEY,sender,globalDailyLimit:Number(env.MAIL_GLOBAL_DAILY_LIMIT),fetchImpl};
+  const args={db:env.DB,token,body,invoiceEmail,linkId,invoice:!!invoiceOtp,secret:env.MAIL_CUSTOMER_VERIFICATION_SECRET,apiKey:env.BREVO_API_KEY,sender,globalDailyLimit:Number(env.MAIL_GLOBAL_DAILY_LIMIT),fetchImpl};
   const result=customerVerification==='status'?await inspectCustomerVerification(args):customerVerification==='request'?await requestCustomerVerification(args):await confirmCustomerVerification(args);
   return new Response(JSON.stringify(result),{status:['accepted','verified','authorized'].includes(result.state)?200:result.state==='uncertain'?202:409,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
  }

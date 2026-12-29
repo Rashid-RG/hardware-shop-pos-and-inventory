@@ -443,6 +443,9 @@ jobs:
           # Recovery fixtures use real time for strict IndexedDB disk commits.
       - name: Check cross-module desktop refusals, interrupted writes and restart evidence
         run: node --test tests/installed-cloud-quota.test.mjs tests/windows-desktop-restart-checkpoint.test.mjs tests/backup-health-ui.test.mjs tests/mutation-admission-evidence.test.mjs tests/workspace-resume.test.mjs tests/operational-background-guard.test.mjs tests/windows-desktop-commit-evidence.test.mjs
+      - name: Check invoice links, customer consent and offline delivery
+        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        run: node --test tests/owner-signup.test.mjs tests/managed-customer-challenge-evidence.test.mjs tests/customer-email-preferences.test.mjs tests/customer-email-preferences-ui.test.mjs tests/test-customer-invoice.test.mjs
       - name: Check owner signup, proof renewal, reviewed moves, invoice OTP consent and all 25 staging migrations
         if: (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test')
         run: node --test tests/writer-heartbeat-recheck.test.mjs tests/desktop-update-monitor.test.mjs tests/installed-cloud-backup-policy.test.mjs tests/local-recovery-runtime-policy.test.mjs tests/owner-signup.test.mjs tests/managed-email-provider.test.mjs tests/managed-email-verification.test.mjs tests/mail-setup-reissue.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-customer-mail-migration-chain.test.mjs
@@ -691,12 +694,19 @@ jobs:
           ref: dd574afeb8d9cf42e74ea6b429cf418b596615de
           path: .ars-previous-1110
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.12 source for the 1.1.13 rehearsal
+      - name: Check out the signed Dell TEST 1.1.12 source for the 1.1.14 rehearsal
         if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
         uses: actions/checkout@v4
         with:
           ref: 6bb669c64b1c08c2398fe14524803c376e22bcd9
           path: .ars-previous-1112
+          persist-credentials: false
+      - name: Check out the signed Dell TEST 1.1.13 source for the 1.1.14 rehearsal
+        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        uses: actions/checkout@v4
+        with:
+          ref: 43dcbbf704ef13e48dc29ebe30b89a00d682962d
+          path: .ars-previous-1113
           persist-credentials: false
       - name: Rehearse database upgrades to the recovery build with rollback and encrypted restore
         if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'))))
@@ -709,7 +719,7 @@ jobs:
           bases=(1.0.52 1.1.5)
           if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1110-registered-recovery-test" ]]; then bases+=(1.1.9); fi
           if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1111-awake-timeout-test" || "$GITHUB_REF" == "refs/heads/codex/ars-1111-packed-credit-review-test" || "$GITHUB_REF" == "refs/heads/codex/ars-1112-single-owner-recovery-test" ]]; then bases+=(1.1.9 1.1.10); fi
-          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1112-single-owner-recovery-test" ]]; then bases+=(1.1.12); fi
+          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1112-single-owner-recovery-test" ]]; then bases+=(1.1.12 1.1.13); fi
           for base in "${bases[@]}"; do
             ARS_UPGRADE_FROM="$base" node --import tsx --test tests/upgrade-052-053.integration.mjs
           done

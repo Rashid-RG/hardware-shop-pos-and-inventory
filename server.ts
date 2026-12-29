@@ -7,6 +7,7 @@ import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {initCustomerEmailStatements} from './backend/services/customerEmailStatements.mjs';
 import {initCustomerEmailPreferences,readCustomerEmailPreferences,saveCustomerEmailPreferences} from './backend/services/customerEmailPreferences.mjs';
+import {scheduleInvoiceLink,processInvoiceLink,retryInvoiceLink} from './backend/services/invoiceEmailLinks.mjs';
 import {runManagedCustomerVerification} from './backend/services/managedCustomerVerification.mjs';
 import {inspectCustomerConsentReview,validConsentReviewKind} from './backend/services/customerConsentReview.mjs';
 import {readCustomerDeliveryHistory,createCustomerRecoveryStage} from './backend/services/customerEmailStatus.mjs';
@@ -8250,6 +8251,15 @@ app.put('/api/suppliers/:id/profile', requireRole(['Super Admin', 'Store Manager
 });
 
 // Customers Routes
+// Queue locally even when the approved TEST installation is offline.
+// Keep imported contacts, walk-ins and existing consent out of this path.
+async function scheduleSavedAddress(req:express.Request,shopId:string,customerId:string,email:string){
+ try{
+  if(!testServiceBuild||!testMailSetup?.signup()||!validNotificationEmail(email))return;
+  const actor=ownerEmailAccount(req);
+  if(actor)await scheduleInvoiceLink(pool,{shopId,customerId,email,owner:testMailSetup.id(),actor:actor.id});
+ }catch{console.warn('Customer saved. Invoice email setup could not be queued.');}
+}
 app.post('/api/customers', requireRole(['Super Admin', 'Store Manager', 'Cashier']), async (req, res) => {
   const { activeShopId } = getActiveShopContext(db, req);
   const name = String(req.body?.name || '').trim();
@@ -8286,6 +8296,7 @@ app.post('/api/customers', requireRole(['Super Admin', 'Store Manager', 'Cashier
     databaseWriteHealthy = false;
     console.error('Customer saved but cache refresh failed; writes disabled', error);
   }
+  if(databaseWriteHealthy)await scheduleSavedAddress(req,activeShopId,customer.id,customer.email||'');
   res.json(customer);
 });
 
@@ -8372,6 +8383,7 @@ app.put('/api/customers/:id/profile', requireRole(['Super Admin', 'Store Manager
     await updateCustomerContact(customer.id, activeShopId, details,
       (req as AppRequest).authUser?.name || 'Manager',
       (req as AppRequest).authUser?.role || 'Store Manager',retainInstalledCustomerConsentRevocation);
+    if(details.email!==customer.email)await scheduleSavedAddress(req,activeShopId,customer.id,details.email);
   } catch (error) {
     console.error('Unable to update customer profile:', error);
     return res.status(409).json({ error: (error as Error).message });
@@ -8998,6 +9010,15 @@ app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super 
   const result=await runManagedCustomerVerification({db:pool,shopId:scope.shopId,customerId,revision:body.revision,operation,challengeId:body.challengeId,code:body.code,client,binding:selected.binding,allowed,guard,invoiceOnly:!!invoiceProfile||signupInvoiceApproved()});
   return res.status(['accepted','verified'].includes(result.state)?200:result.state==='uncertain'?202:409).json(result);
  }catch{return res.status(503).json({state:'held-for-review'});}
+});
+app.post('/api/customers/:id/invoice-link',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope||!testMailSetup?.signup()||!databaseWriteHealthy||!customerVerificationAvailable(req)||
+    !signupInvoiceApproved()||!req.body?.revision||typeof req.body.revision!=='string')return res.sendStatus(403);
+ try{
+  const queued=await retryInvoiceLink(pool,{shopId:scope.shopId,customerId:req.params.id,revision:req.body.revision,owner:testMailSetup.id()});
+  return res.sendStatus(queued?202:409);
+ }catch{return res.sendStatus(503);}
 });
 app.get('/api/customers/:id/email-preferences',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Customer email preferences access denied.'});
@@ -11651,7 +11672,10 @@ async function startServer() {
     if(!profile||!allowed())return 'paused';
     const snapshot=JSON.stringify(profile),profileCurrent=()=>allowed()&&JSON.stringify((db.settings.shopProfiles||[]).find(s=>s.id===shop.id))===snapshot;
     const adapter=createCustomerFinancialAdapter({client:context.client,binding:context.binding,shop:profile});
-    return runCustomerEmailWorker({invoiceOnly:invoiceTest(),db:pool,shop:profile,allowed:profileCurrent,guard,prepare:(job:any)=>prepareCustomerInvoiceOrReceipt(pool,job.id,profile,resolvePrintableLogoBuffer(profile.logoUrl||''),invoiceTest()),inspect:adapter.inspect,submit:adapter.submit});
+    const delivery=await runCustomerEmailWorker({invoiceOnly:invoiceTest(),db:pool,shop:profile,allowed:profileCurrent,guard,prepare:(job:any)=>prepareCustomerInvoiceOrReceipt(pool,job.id,profile,resolvePrintableLogoBuffer(profile.logoUrl||''),invoiceTest()),inspect:adapter.inspect,submit:adapter.submit});
+    const linksAllowed=()=>profileCurrent()&&signupInvoiceApproved()&&context.guard.installationRevision===testMailSetup?.id();
+    if(linksAllowed())await processInvoiceLink({db:pool,shopId:shop.id,context,allowed:linksAllowed}).catch(()=>undefined);
+    return delivery;
    }
   });
   let lastDigestAttempt=0;

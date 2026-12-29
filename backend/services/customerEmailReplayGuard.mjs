@@ -99,7 +99,7 @@ export async function openCustomerDeliveryGuard(root,installationRevision,databa
   if(!uuid(challengeId)||typeof scope.incarnation!=='string'||!scope.incarnation||scope.incarnation.length>100)throw Error('Invalid customer challenge.');
   return join(dir,createHash('sha256').update(JSON.stringify(['ars-managed-customer-challenge-v1',consentKey(scope),challengeId])).digest('hex')+'.challenge');
  };
- const checkChallenge=async(scope,challengeId)=>{
+ const checkChallenge=async(scope,challengeId,link=false)=>{
   try{
    const dir=await binding(root,installationRevision,database);
    if(!dir||await exists(join(dir,consentKey(scope)+'.revoked')))return false;
@@ -107,7 +107,7 @@ export async function openCustomerDeliveryGuard(root,installationRevision,databa
    if(!info.isFile()||info.isSymbolicLink()||info.size<1||info.size>4096||!samePath(await realpath(path),path))return false;
    const p=JSON.parse(await readFile(path,'utf8'));
    const now=Date.now();
-   return p.schema===1&&p.installationRevision===installationRevision&&p.proof===consentProof(scope)&&p.incarnation===scope.incarnation&&p.challengeId===challengeId&&Number.isSafeInteger(p.retainedAt)&&p.retainedAt<=now&&now-p.retainedAt<600000&&!await exists(join(dir,consentKey(scope)+'.revoked'));
+   return p.schema===1&&p.installationRevision===installationRevision&&p.proof===consentProof(scope)&&p.incarnation===scope.incarnation&&p.challengeId===challengeId&&Number.isSafeInteger(p.retainedAt)&&p.retainedAt<=now&&(link?p.invoiceLink===true&&now-p.retainedAt<7*86400000:!p.invoiceLink&&now-p.retainedAt<600000)&&!await exists(join(dir,consentKey(scope)+'.revoked'));
   }catch{return false;}
  };
  const ackPath=(dir,ownerId,key)=>{
@@ -138,15 +138,15 @@ export async function openCustomerDeliveryGuard(root,installationRevision,databa
   if(!await exists(join(dir,key+'.revoked')))return false;
   try{await exclusive(path,{schema:1,key,ownerId});}catch(e){if(e.code!=='EEXIST')throw e;}
   return hasAck(dir,ownerId,key);
- },async retainChallenge(scope,challengeId){
+ },async retainChallenge(scope,challengeId,link=false){
   const dir=await binding(root,installationRevision,database);
   if(!dir||await exists(join(dir,consentKey(scope)+'.revoked')))return false;
   const path=challengePath(dir,scope,challengeId);
-  try{await exclusive(path,{schema:1,installationRevision,proof:consentProof(scope),incarnation:scope.incarnation,challengeId,retainedAt:Date.now()});}
+  try{await exclusive(path,{schema:1,installationRevision,proof:consentProof(scope),incarnation:scope.incarnation,challengeId,invoiceLink:link,retainedAt:Date.now()});}
   catch(e){if(e.code!=='EEXIST')throw e;}
-  return checkChallenge(scope,challengeId);
- },authorizeChallenge:checkChallenge,async attestVerifiedChallenge(scope,challengeId){
-  if(!await checkChallenge(scope,challengeId))return false;
+  return checkChallenge(scope,challengeId,link);
+ },authorizeChallenge:checkChallenge,async attestVerifiedChallenge(scope,challengeId,link=false){
+  if(!await checkChallenge(scope,challengeId,link))return false;
   return attestCustomerConsent(root,installationRevision,database,scope);
  },async authorizeConsent(job){
   const dir=await binding(root,installationRevision,database);
