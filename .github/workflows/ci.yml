@@ -906,9 +906,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Validate the isolated Dell cloud incident review on Windows
+        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [void][scriptblock]::Create((Get-Content -Raw -LiteralPath '.github/dell-112-cloud/Review.ps1'))
+          node --test .github/dell-112-cloud/incident.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Dell incident tests failed.' }
       - name: Exercise writer checks and scheduler in temporary folders
         run: node --test tests/recovery-117.test.mjs tests/desktop-wake-116.test.mjs tests/desktop-connection-presentation.test.mjs tests/wake-background.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/writer-observation.test.mjs tests/wake-scheduler.test.mjs tests/desktop-idle-rearm.test.mjs tests/operational-background-guard.test.mjs tests/server-writer-lease-loss.test.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check account device maintenance across interruption and remount
+        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        run: node --test tests/cloud-account-automation.test.mjs
       - name: Verify autosave and draft retirement after a confirmed invoice
         run: node --test tests/transaction-fence-pool.test.mjs tests/ars-write-and-entry-autosave.test.mjs tests/ars-invoice-metadata-cash-shift-guards.test.mjs
       - name: Reject restart confirmation during incomplete wake checks
