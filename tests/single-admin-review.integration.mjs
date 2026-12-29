@@ -81,7 +81,7 @@ test('one Windows operator, independent approval and retained evidence',async t=
  assert.equal((await verify(context,account,{...response,reviewReference:'changed'})).state,'support-review-unavailable');
  for(let i=0;i<2;i++)assert.equal((await review.retainSupportApproval(root,context.incident,response,good)).startupAllowed,false);
  await assert.rejects(review.retainSupportClosureReview(root,context,account,response,async()=>true));
- await t.test('held request protects the prepared reference without changing the original incident',async()=>{
+ await t.test('held request protects the prepared reference without changing the original incident',async t=>{
   const held=await mod('windows-held-support');
   const local=await import('../scripts/windows-held-support.mjs');
   const authResult=await auth.verifySupportOperator(root,expected,account);
@@ -113,6 +113,52 @@ test('one Windows operator, independent approval and retained evidence',async t=
   const match=held.checkHeldSupport(snapshot,r.request,reply);
   assert.equal(match.state,'held-independent-review-matched');
   for(const result of [r,match])for(const field of ['approvalGranted','startupAllowed','recoveryAllowed','automaticReplayAllowed','operationalReady','accountingVerified'])assert.equal(result[field],false);
+  await t.test('fresh owner and signed review permit only a bounded writer rehearsal',async()=>{
+   const flow=await mod('held-restart-review');
+   const calls=[];
+   let fault='';
+   const options={request:r.request,approval:reply,reference,credential:account,deviceId:randomUUID(),
+    broker:{async beginHeldOwnerReview(args){
+     calls.push('sign-in');
+     assert.equal(args.requestDigest,r.requestDigest);
+     return {authorizationUrl:'https://ars-fixture.example/',expiresAt:Math.floor(Date.now()/1000)+360,
+      async confirm(){
+       calls.push('phone');
+       return {ownerVerified:true,requestDigest:r.requestDigest,operationalRecoveryAuthorized:false};
+      }};
+    }}};
+   const blocked={startupAllowed:false,recoveryAllowed:false,approvalGranted:false,automaticReplayAllowed:false,
+    operationalReady:false,businessTrafficAllowed:false,accountingVerified:false};
+   const inspect=async input=>{
+    calls.push(input.action);
+    assert.deepEqual(input.request,r.request);
+    if(input.action==='compare-owner'){
+     assert.equal(input.approval,undefined);
+     return {...held.compareOwnerRequest(snapshot,input.request),incidentAt:1700000000};
+    }
+    assert.equal(input.action,'probe-writer');
+    assert.deepEqual(held.checkHeldSupport(snapshot,input.request,input.approval),match);
+    return {...blocked,state:'held-writer-probe-complete',writerReclaimed:fault!=='lost',
+     startupAllowed:fault==='launch'};
+   };
+   const begin=(delta={})=>flow.beginRestartReview({...options,...delta},inspect);
+   assert.deepEqual(await begin({approval:null}),{...blocked,state:'independent-review-required'});
+   await assert.rejects(begin({approval:owner}));
+   await assert.rejects(begin({reference:hash('wrong')}));
+   await assert.rejects(begin({approval:{...reply,signature:''}}));
+   const installed=await import('../scripts/held-restart-review.mjs');
+   await assert.rejects(installed.beginRestartReview(options,inspect));
+   assert.deepEqual(calls,[]);
+   for(fault of ['lost','launch','none']){
+    calls.length=0;
+    const attempt=await begin();
+    const result=attempt.confirm('fixture',account);
+    if(fault==='none')assert.deepEqual(await result,{...blocked,state:'held-restart-review-complete',activity:'unsettled-or-unknown'});
+    else await assert.rejects(result,/Keep billing paused/);
+    await assert.rejects(attempt.confirm('fixture',account));
+    assert.deepEqual(calls,['compare-owner','sign-in','phone','compare-owner','probe-writer']);
+   }
+  });
   const denied='held-independent-review-unavailable';
   assert.equal(local.checkHeldSupport(snapshot,r.request,reply).state,denied,'fixture key has no installed authority');
   assert.equal(held.checkHeldSupport(snapshot,r.request,{...reply,signature:''}).state,denied);
