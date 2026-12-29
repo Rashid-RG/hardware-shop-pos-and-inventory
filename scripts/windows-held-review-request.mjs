@@ -93,6 +93,22 @@ async function readHeldRequestSnapshot(loc, incident, selected, db, native) {
 export async function prepareHeldReference(options) {
   return inspectReference(options);
 }
+// Returns the same blocked comparison as prepareHeldReference. No restart
+// authority or authenticated operator is derived from this query alone.
+export async function compareHeldOwnerReference(options,operatorId,email){
+  ensure(typeof operatorId==='string'&&operatorId.length>0&&typeof email==='string'&&!!email.trim(),'OWNER');
+  return inspectReference(options,async({client,prepared,scope,incident})=>{
+    await scope.assertActive();
+    const {rows}=await client.query(`SELECT o.email FROM public.ars_business_email_owner o
+      JOIN public.users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email
+      WHERE o.id='owner' AND o.enabled AND u.role='Super Admin' AND o.transport='managed'
+      AND u.id=$1 AND o.verified_at<$2::timestamptz AND u.created_at<$2::timestamptz`,
+      [operatorId,incident.recordedAt]);
+    ensure(rows.length===1&&rows[0].email===email.trim().toLowerCase(),'OWNER');
+    await scope.assertActive();
+    return prepared;
+  });
+}
 async function inspectReference({ client, expected, incident, snapshot, assertStopped, config, stage = () => {
 } }, probe) {
   const initial = await snapshot();
@@ -229,16 +245,7 @@ export async function inspectInstalledHeldReview(input,stage=()=>{}) {
     const ownerOnly=action==='compare-owner';
     if(ownerOnly)ensure(!approval&&!!request,'ACTION');
     const result = !ownerOnly?await prepareHeldReference(options):
-      await inspectReference(options,async({client,prepared,scope})=>{
-        await scope.assertActive();
-        const {rows}=await client.query(`SELECT o.email FROM public.ars_business_email_owner o
-          JOIN public.users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email
-          WHERE o.id='owner' AND o.enabled AND u.role='Super Admin' AND o.transport='managed'
-          AND u.id=$1 AND o.verified_at<=$2::timestamptz`,[auth.operator.id,incident.recordedAt]);
-        ensure(rows.length===1&&rows[0].email===input.credential.email.trim().toLowerCase(),'OWNER');
-        await scope.assertActive();
-        return prepared;
-      });
+      await compareHeldOwnerReference(options,auth.operator.id,input.credential.email);
     ensure(await db.verifyDatabase() === true && await stopped(), "FINAL-CHECK");
     if(!reviewing)return result;
     ensure(result.reference===reference&&result.route==='SUPPORT-REVIEW','REFERENCE');

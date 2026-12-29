@@ -22,7 +22,7 @@ const run=(...args)=>execFileSync(bin,args,{cwd:root,env,timeout:60000,stdio:['i
 const write=(name,contents)=>writeFile(join(root,name),contents,{flag:'wx',mode:0o600});
 let dev;
 try{
- for(const name of ['worker.mjs','device-automation.mjs','registered-recovery.mjs','recovery-envelope.mjs','google-identity.mjs'])
+ for(const name of ['worker.mjs','held-challenge.mjs','device-automation.mjs','registered-recovery.mjs','recovery-envelope.mjs','google-identity.mjs'])
   await copyFile(new URL(name,source),join(root,name));
  await mkdir(join(root,'migrations'));
  for(const file of ['0001_identity.sql','0002_device_approval.sql','0003_recovery_envelope.sql','0004_registered_recovery.sql','0005_device_automation_test.sql'])

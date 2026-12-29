@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import {realpathSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import {join,dirname} from 'node:path';
+import {join,dirname,basename} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {heldMailProblem} from '../scripts/held-mail-review.mjs';
 import {systemEventSource} from '../backend/services/systemNotificationEvents.mjs';
@@ -78,8 +78,11 @@ test('read-only box sale review matches a retained backup across multiple unpaid
     ('three','shop','p',-2,'Stock Out','Invoice Sale Checkout');
   UPDATE products SET quantity=15;
   ALTER TABLE stock_logs ADD COLUMN created_at timestamptz DEFAULT now();
-  CREATE TABLE users(email text,role text);
-  INSERT INTO users VALUES('operator@example.invalid','Super Admin');
+  CREATE TABLE users(email text,role text,id text,created_at timestamptz);
+  INSERT INTO users VALUES('operator@example.invalid','Super Admin','owner-a',now()-interval '3 days');
+  CREATE TABLE ars_business_email_owner (id text PRIMARY KEY,user_id text,user_created_at timestamptz,
+    email text,verified_at timestamptz,enabled boolean,transport text);
+  INSERT INTO ars_business_email_owner SELECT 'owner',id,created_at,email,now()-interval '1 day',true,'managed' FROM users;
   CREATE TABLE suppliers(id text,shop_id text);
   CREATE TABLE supplier_payments(amount numeric,shop_id text,supplier_id text,purchase_order_id text);
   CREATE TABLE purchase_orders(id text,shop_id text,supplier_id text);
@@ -179,12 +182,19 @@ test('read-only box sale review matches a retained backup across multiple unpaid
  });
  await assert.rejects(check(),/Other database clients/);
  await db.end();
- await t.test('prepared reference, disposable restore, reconnect and unchanged original',async()=>{
-  const {prepareHeldReference}=await import('../scripts/windows-held-review-request.mjs');
+ await t.test('owner and blocked reference survive a disposable PostgreSQL restart and backup comparison',async()=>{
+  const {prepareHeldReference,compareHeldOwnerReference}=await import('../scripts/windows-held-review-request.mjs');
   const initial={receipt:multi.report};
   const read=()=>prepareHeldReference({client:new pg.Client({connectionString:url}),expected:identity,
    incident:held,snapshot:async()=>initial,assertStopped:async()=>true,config:{}});
+  const byOwner=(id='owner-a',email='operator@example.invalid')=>compareHeldOwnerReference({
+    client:new pg.Client({connectionString:url}),expected:identity,
+    incident:held,snapshot:async()=>initial,assertStopped:async()=>true,config:{}
+  },id,email);
   const baseline=await read();
+  assert.deepEqual(await byOwner(),baseline);
+  await assert.rejects(byOwner('another'),{reviewCode:'OWNER'});
+  await assert.rejects(byOwner('owner-a','different@example.invalid'),{reviewCode:'OWNER'});
   assert.equal(baseline.route,'SUPPORT-REVIEW');
   assert.match(baseline.reference,/^[a-f0-9]{64}$/);
   assert.equal(baseline.startupAllowed,false);
@@ -193,6 +203,8 @@ test('read-only box sale review matches a retained backup across multiple unpaid
   assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
   const bin=process.env.ARS_CI_PG_BIN;
   const copy='ars_copy_'+randomUUID().replaceAll('-','');
+  const dataPath=realpathSync(process.env.ARS_CI_PG_DATA);
+  assert.match(basename(dataPath),/^wake-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
   const maintenance=new pg.Client({connectionString:url});
   await maintenance.connect();
   try{
@@ -205,11 +217,37 @@ test('read-only box sale review matches a retained backup across multiple unpaid
   const run=(name,args)=>execFileSync(join(bin,name+'.exe'),['-w','-h','127.0.0.1','-p','55438','-U','postgres',...args],{timeout:60000});
   run('pg_dump',['-Fc','-f',dump,'hardware_pos_ci']);
   run('pg_restore',['-d',copy,'--no-owner','--no-privileges','--exit-on-error',dump]);
+  let firstBoot;
   for(let pass=0;pass<2;pass++){
+   if(pass===1){
+    // The sole restart command in this rehearsal. Only the job's disposable
+    // loopback cluster, never an installed runtime or a user's Docker service.
+    const guard=new pg.Client({connectionString:url});
+    await guard.connect();
+    try{
+     const row=(await guard.query(`SELECT current_setting('data_directory') AS dir,
+       system_identifier::text AS system, pg_postmaster_start_time()::text AS boot,
+       (SELECT count(*)::int FROM pg_stat_activity WHERE backend_type='client backend'
+         AND pid<>pg_backend_pid()) AS others,
+       (SELECT count(*)::int FROM pg_prepared_xacts) AS prepared FROM pg_control_system()`)).rows[0];
+     assert.equal(realpathSync(row.dir).toLowerCase(),dataPath.toLowerCase());
+     assert.equal(row.system,identity.systemIdentifier);
+     assert.equal(row.boot,firstBoot);
+     assert.equal(row.others,0);
+     assert.equal(row.prepared,0);
+    }finally{await guard.end();}
+    execFileSync(join(bin,'pg_ctl.exe'),['-D',dataPath,'-l',dataPath+'.log','-m','fast','-w',
+      '-o','-p 55438 -h 127.0.0.1','restart'],{timeout:90000,stdio:'inherit'});
+   }
    const clone=new pg.Client({connectionString:url.replace('hardware_pos_ci',copy)});
    await clone.connect();
    try{
-    assert.equal((await clone.query('SELECT current_database() AS n')).rows[0].n,copy);
+    const observed=(await clone.query(`SELECT current_database() AS n, pg_postmaster_start_time()::text AS boot,
+      system_identifier::text AS system FROM pg_control_system()`)).rows[0];
+    assert.equal(observed.n,copy);
+    assert.equal(observed.system,identity.systemIdentifier);
+    if(pass===0)firstBoot=observed.boot;
+    else assert.notEqual(observed.boot,firstBoot);
     await clone.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const tables=Object.entries(await fingerprintPublicTables(clone)).sort(([a],[b])=>a<b?-1:a>b?1:0);
     assert.equal(tables.length,multi.report.tableCount);
@@ -221,6 +259,10 @@ test('read-only box sale review matches a retained backup across multiple unpaid
    }finally{await clone.end();}
   }
   assert.deepEqual(await read(),baseline);
+  assert.deepEqual(await byOwner(),baseline);
+  await assert.rejects(byOwner('another'),{reviewCode:'OWNER'});
+  assert.equal(baseline.recoveryAllowed,false);
+  assert.equal(baseline.automaticReplayAllowed,false);
  });
  await t.test('held writer changes sessions under the table locks and returns without enabling sales',async t=>{
   const {withMaintenanceSession}=await import('../scripts/database-maintenance-session.mjs');
