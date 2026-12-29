@@ -363,5 +363,17 @@ test('desktop sign-in observes a hold before credentials, ignores connection los
  clock=6000;timer();await flush();assert.equal(status,'recovery-required');
  clock=6100;events.get('visibilitychange')();await flush();
  assert.equal(status,'ready');assert.equal(requests,3);
+ // A short sleep is invisible to the eight-second clock-gap heuristic.
+ events.get('ars-system-suspend')();
+ assert.equal(status,'checking');
+ clock+=500;
+ events.get('focus')();await flush();
+ assert.equal(requests,3);
+ responses.push(ready,{database:'recovery-required'});
+ events.get('ars-system-resume')();await flush();
+ assert.equal(status,'recovery-required');assert.equal(requests,5);
+ responses.push(ready,ready);
+ events.get('ars-system-resume')();await flush();
+ assert.equal(status,'ready');assert.equal(requests,7);
  dispose();assert.equal(events.size,0);assert.equal(timer,null);
 });

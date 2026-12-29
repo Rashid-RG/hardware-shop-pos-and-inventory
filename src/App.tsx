@@ -636,6 +636,10 @@ export default function App() {
     });
     const tick=(force=false)=>{if(document.visibilityState!=='hidden')void monitor.tick(force);};
     const wake=()=>tick(true);
+    const suspend=()=>monitor.suspend();
+    const resume=()=>{void monitor.resume();};
+    window.addEventListener('ars-system-suspend',suspend);
+    window.addEventListener('ars-system-resume',resume);
     wake();
     const timer=window.setInterval(()=>tick(),2000);
     window.addEventListener('focus',wake);
@@ -643,6 +647,8 @@ export default function App() {
     return ()=>{
       monitor.dispose();
       window.clearInterval(timer);
+      window.removeEventListener('ars-system-suspend',suspend);
+      window.removeEventListener('ars-system-resume',resume);
       window.removeEventListener('focus',wake);
       document.removeEventListener('visibilitychange',wake);
     };

@@ -6,6 +6,7 @@ on:
       - codex/ars-119-registered-recovery-test
       - codex/ars-1110-registered-recovery-test
       - codex/ars-1111-awake-timeout-test
+      - codex/ars-1112-single-owner-recovery-test
   workflow_dispatch:
 permissions:
   contents: read

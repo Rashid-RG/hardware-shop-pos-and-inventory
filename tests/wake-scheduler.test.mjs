@@ -365,8 +365,8 @@ for(const mode of ['foreground','pending','backup','normal-timeout','transport',
 
 // No simulated sleep or clock jump. A local pg deadline is shorter than
 // the wake threshold. Never repeat business SQL or reuse another session.
-for(const mode of ['success','denied','transport','late','malformed','timeout','epoch','session','shutdown','backup','request','busy','fault','used','changed-proof','lost','closed','early','reversed','concurrent']){
- test('awake background lock deadline: '+mode,async t=>{
+for(const foreground of [false,true])for(const mode of ['success','denied','transport','late','malformed','timeout','epoch','session','shutdown','backup','request','busy','fault','used','changed-proof','lost','closed','early','reversed','concurrent']){
+ test('awake '+(foreground?'request':'background')+' lock deadline: '+mode,async t=>{
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-awake-')));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const identity={pid:process.pid,pipe:'ars-pos-'+'7'.repeat(32)};
@@ -376,8 +376,8 @@ for(const mode of ['success','denied','transport','late','malformed','timeout','
   const stage={cycle,open:true,wakeRead:mode==='used',name:'outstanding-schedules'};
   let now=60000,reads=0,losses=0;
   const ctx={Error,Date:{now:()=>now},...hb,desktopWriterCheckDue:(start,end=now)=>hb.desktopWriterCheckDue(start,end),singleFlightWriterRead:hb.createWriterReadSingleFlight(),requestScope:new AsyncLocalStorage(),stageScope:new AsyncLocalStorage(),
-   desktopCheckpoint:session,writerActivityEpoch:7n,backgroundMutationActive:true,backgroundCompletion:cycle,
-   databaseWriteHealthy:true,interruptedWriteRequiresReview:false,pendingMutationRequests:0,manualBackupRunning:false,
+   desktopCheckpoint:session,writerActivityEpoch:7n,backgroundMutationActive:!foreground,backgroundCompletion:foreground?undefined:cycle,
+   databaseWriteHealthy:true,interruptedWriteRequiresReview:false,pendingMutationRequests:foreground?1:0,manualBackupRunning:false,
    managedDesktopCheckpoint:true,shutdownRequested:false,startupGateHeld:false,writerHeartbeatRetrying:false,
    lastWriterVerificationAt:now,writerCommitReadDeadlineMs:()=>5000,SINGLE_WRITER_LOCK_CLASS:1,SINGLE_WRITER_LOCK_ID:2,
    flagWriterLeaseLoss(_,err){ctx.lossReason=err?.message;losses++;ctx.databaseWriteHealthy=false;},invalidateDesktopCheckpoint(){},
@@ -411,12 +411,13 @@ for(const mode of ['success','denied','transport','late','malformed','timeout','
     return {rows:[{owned:true}]};
    }}};
   session.startupFinished();
-  const finish=session.enter('background');
+  const finish=session.enter(foreground?'request':'background');
+  const finishDb=foreground?session.enter('database',stage):null;
   const fragment=(a,b)=>candidate.slice(candidate.indexOf(a),candidate.indexOf(b));
   const body=fragment('const registeredDesktopNeedsWriterCheck=','const stopWriterLeaseWatchdog=')+
     fragment('const assertWriterBeforeCommit =','const acquireTransactionFence =');
   const api=vm.runInNewContext(stripTypeScriptTypes(body)+'\n({check:assertWriterBeforeCommit,verify:verifyWriterRead})',ctx);
-  const task=ctx.stageScope.run(stage,api.check);
+  const task=(foreground?ctx.requestScope:ctx.stageScope).run(stage,api.check);
   if(mode!=='success'){
    await assert.rejects(task);
    assert.equal(losses,1);
@@ -427,7 +428,12 @@ for(const mode of ['success','denied','transport','late','malformed','timeout','
   assert.equal(reads,2);assert.equal(losses,0);assert.equal(ctx.writerHeartbeatRetrying,true);
   assert.equal(await api.verify(ctx.singleWriterLease),false);
   assert.equal(ctx.writerHeartbeatRetrying,true);
-  stage.open=false;ctx.backgroundMutationActive=false;finish(true);ctx.settledBackgroundEpoch=7n;
+  stage.open=false;ctx.backgroundMutationActive=false;ctx.pendingMutationRequests=0;finish(true);
+  if(foreground){
+   assert.equal(await api.verify(ctx.singleWriterLease),false,'database still active after response');
+   assert.equal(ctx.writerHeartbeatRetrying,true);
+   finishDb(true);
+  }else ctx.settledBackgroundEpoch=7n;
   assert.equal(await api.verify(ctx.singleWriterLease),true,ctx.lossReason);
   assert.equal(ctx.writerHeartbeatRetrying,false);assert.equal(losses,0);
  });

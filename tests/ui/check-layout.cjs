@@ -16,6 +16,7 @@ let src=fs.readFileSync('src/App.tsx','utf8')
 .replace("const [setupRequired, setSetupRequired] = useState(false)","const [setupRequired, setSetupRequired] = useState(globalThis.page==='registration')")
 .replace("const [ownerStep,setOwnerStep]=useState(false)","const [ownerStep,setOwnerStep]=useState(globalThis.scenario==='owner-account')")
 .replace("const [recoverOwner,setRecoverOwner]=useState(false)","const [recoverOwner,setRecoverOwner]=useState(globalThis.scenario==='restore-business')")
+.replace("useState<Product[]>([])", "useState<Product[]>(globalThis.scenario==='inventory'?globalThis.stockSample:[])")
 .replace("useState<Customer[]>([])", "useState<Customer[]>(globalThis.sample)")
 .replace("useState('unknown');","useState(globalThis.scenario==='offline'?'offline':'ready');")
 .replace('const [isForgotModalOpen, setIsForgotModalOpen] = useState(false)',"const [isForgotModalOpen,setIsForgotModalOpen]=useState(globalThis.scenario==='recovery')")
@@ -46,6 +47,11 @@ const first=customers[0],amount=first.recorded_balance;
 global.billSample={...global.aging,customers:[first],pendingCheques:0,needsReview:0,recordedReceivable:amount,invoiceOutstanding:amount,
  buckets:global.aging.buckets.map(b=>({...b,amount:b.bucket===invoices[0].bucket?amount:0})),
  invoices:[{...invoices[0],customer_name:first.name,invoice_day:'2026-11-30',due_date:'2026-12-03',paid:0,return_reduction:0,total:amount}]};
+global.stockSample=[
+ {id:'demo-pack',name:'Steel anchor bolts',sku:'ARS-6A85B987-DEMO',location:'Aisle 1, Level 1',category:'Hardware',quantity:1077,reorderLevel:24,
+  sharedStockUnits:{baseUnit:'Piece',units:[{id:'box',label:'Box',baseUnits:12}]}},
+ {id:'demo-long',name:'Hardware '+('X'.repeat(72)),sku:'SKU'+'1'.repeat(60),location:'Rack'+'A'.repeat(40),category:'Hardware',quantity:1,reorderLevel:10}
+];
 const screens={};
 const extra=[
  ['customer-outstandings','bill-register','Customer bills'],
@@ -101,6 +107,19 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
     if(['registration','owner-account','restore-business'].includes(id)&&${w}>=1024){
      const submit=d.querySelector('.setup-next');
      if(!submit||submit.getBoundingClientRect().bottom>${h}||d.documentElement.scrollHeight>${h}+1)problems.push(id+': setup must fit the laptop viewport');
+    }
+    if(id==='inventory'){
+     const rows=[...d.querySelectorAll('.ars-stock-row')];
+     if(rows.length!==2||!rows[0].innerText.includes('89 Box equivalents + 9 Piece'))problems.push('Missing packed stock fixture');
+     for(const row of rows){
+      const parts=[...row.children].map(el=>el.getBoundingClientRect());
+      const rect=row.getBoundingClientRect();
+      if(row.scrollWidth>row.clientWidth+1||row.querySelectorAll('button').length!==2||
+         parts.some((a,i)=>a.width<1||a.left<rect.left||a.right>rect.right||
+           parts.slice(i+1).some(b=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top))){
+       problems.push('Stock row overlap or missing actions '+row.id);
+      }
+     }
     }
     if(id==='bill-register'){
      const row=d.querySelector('.ars-register tbody tr');

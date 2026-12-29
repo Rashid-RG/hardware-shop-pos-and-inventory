@@ -206,8 +206,8 @@ export default function InventoryView({
   });
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2"><button type="button" aria-pressed={!isLedgerFocused} onClick={()=>setIsLedgerFocused(false)} className={!isLedgerFocused?"rounded-lg bg-[#182a45] px-4 py-2 text-xs font-bold text-white":"rounded-lg px-4 py-2 text-xs font-semibold text-slate-600"}>Stock overview</button><button type="button" aria-pressed={isLedgerFocused} onClick={()=>setIsLedgerFocused(true)} className={isLedgerFocused?"rounded-lg bg-[#182a45] px-4 py-2 text-xs font-bold text-white":"rounded-lg px-4 py-2 text-xs font-semibold text-slate-600"}>Movement history</button><span className="ml-auto px-2 text-xs text-slate-500">{products.length} products · {products.filter(p=>p.quantity<=p.reorderLevel).length} low or out of stock</span></div>
-      {/* LEFT: Products Quick Stock overview inline adjustments (5 cols) */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2"><button type="button" aria-pressed={!isLedgerFocused} onClick={()=>setIsLedgerFocused(false)} className={!isLedgerFocused?"rounded-lg bg-[#182a45] px-4 py-2 text-xs font-bold text-white":"rounded-lg px-4 py-2 text-xs font-semibold text-slate-600"}>Stock overview</button><button type="button" aria-pressed={isLedgerFocused} onClick={()=>setIsLedgerFocused(true)} className={isLedgerFocused?"rounded-lg bg-[#182a45] px-4 py-2 text-xs font-bold text-white":"rounded-lg px-4 py-2 text-xs font-semibold text-slate-600"}>Movement history</button><span className="ml-auto px-2 text-xs text-slate-500">{products.length} {products.length===1?'product':'products'} · {products.filter(p=>p.quantity<=p.reorderLevel).length} low or out of stock</span></div>
+      {/* Stock overview */}
       <div className="space-y-2">
         <div className="bg-white p-3 rounded-xl border border-slate-100 shadow-xs">
           <h3 className="font-heading font-medium text-slate-900 text-sm mb-1">
@@ -226,8 +226,8 @@ export default function InventoryView({
           <label className="text-xs font-semibold text-slate-600">Category<select aria-label="Stock category" value={stockCategory} onChange={e=>setStockCategory(e.target.value)} className="block max-w-[220px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All categories</option>{categories.map(c=><option key={c}>{c}</option>)}</select></label>
           <label className="text-xs font-semibold text-slate-600">Shelf<select aria-label="Stock shelf" value={stockLocation} onChange={e=>setStockLocation(e.target.value)} className="block max-w-[180px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All shelves</option>{locations.map(c=><option key={c}>{c}</option>)}</select></label>
           <button type="button" onClick={()=>{setProductSearch('');setStockFilter('All');setStockCategory('');setStockLocation('');setProductLimit(12);}} className="rounded-lg border px-3 py-2 text-xs font-semibold">Clear filters</button></div>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 py-2"><span className="text-xs text-slate-600">Showing {Math.min(productLimit,matchingProducts.length)} of {matchingProducts.length} matching products</span><ReportExportMenu report={stockReport} settings={taxConfig}/></div>
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 max-h-[65dvh] overflow-y-auto overscroll-contain">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 py-2"><span className="text-xs text-slate-600">Showing {Math.min(productLimit,matchingProducts.length)} of {matchingProducts.length} matching {matchingProducts.length===1?'product':'products'}</span><ReportExportMenu report={stockReport} settings={taxConfig}/></div>
+          <div className="ars-stock-list">
             {matchingProducts.slice(0,productLimit).map((p) => {
               const isLow = p.quantity <= p.reorderLevel;
               const isOut = p.quantity <= 0;
@@ -236,36 +236,40 @@ export default function InventoryView({
                 <div
                   key={p.id}
                   id={`shelf-audit-item-${p.id}`}
-                  className="p-2.5 bg-slate-50 rounded-lg border border-slate-200/50 flex items-center justify-between hover:bg-slate-100/50 transition"
+                  className="ars-stock-row"
                 >
-                  <div className="min-w-0 pr-2">
-                    <p className="font-semibold text-slate-800 text-xs truncate" title={p.name}>
-                      {p.name}
-                    </p>
-                    <p className="text-[10px] font-mono text-slate-400 mt-1">
-                      SKU: {p.sku} | Loc: {p.location || 'Not assigned'}
-                    </p>
+                  <div className="ars-stock-product">
+                    <p className="font-semibold text-sm text-slate-900">{p.name}</p>
+                    <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+                      <span>SKU <span className="font-mono">{p.sku || 'Not assigned'}</span></span>
+                      <span>Shelf {p.location || 'Not assigned'}</span>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span
-                      className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-bold ${
-                        isOut
-                          ? 'bg-rose-100 text-rose-700'
-                          : isLow
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-slate-100 text-slate-700'
-                      }`}
-                    >
-                      Qty: {p.quantity} {p.sharedStockUnits?.baseUnit || ''}
-                      {p.sharedStockUnits?.units.filter(u=>Number.isSafeInteger(u.baseUnits)&&u.baseUnits>1).map(u=><span key={u.id} className="block text-[10px] font-normal">{Math.floor(p.quantity/u.baseUnits)} {u.label} equivalents + {p.quantity%u.baseUnits} {p.sharedStockUnits?.baseUnit}</span>)}
-                    </span>
-
-                    <button type="button" aria-label={`View stock history for ${p.name}`} onClick={()=>{setLedgerProduct(p.id);setSearchTerm('');setLogTypeFilter('All');setLogDateFrom('');setLogDateTo('');setLogLimit(25);setIsLedgerFocused(true);}} className="rounded border border-slate-200 bg-white px-2 py-1 text-xs font-semibold hover:bg-slate-100">History</button>
+                  <div className="ars-stock-count">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold tabular-nums text-slate-900">
+                        Qty: {p.quantity} {p.sharedStockUnits?.baseUnit || ''}
+                      </span>
+                      <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${
+                        isOut ? 'bg-rose-100 text-rose-700' : isLow ? 'bg-amber-100 text-amber-800' : 'bg-emerald-50 text-emerald-800'
+                      }`}>
+                        {isOut ? 'Out of stock' : isLow ? 'Low stock' : 'Healthy stock'}
+                      </span>
+                    </div>
+                    {p.sharedStockUnits?.units.filter(u=>Number.isSafeInteger(u.baseUnits)&&u.baseUnits>1).map(u=>(
+                      <p key={u.id} className="mt-1 text-xs tabular-nums text-slate-600">
+                        {Math.floor(p.quantity/u.baseUnits)} {u.label} equivalents + {p.quantity%u.baseUnits} {p.sharedStockUnits?.baseUnit}
+                      </p>
+                    ))}
+                  </div>
+                  <div className="ars-stock-actions">
+                    <button type="button" aria-label={`View stock history for ${p.name}`} onClick={()=>{setLedgerProduct(p.id);setSearchTerm('');setLogTypeFilter('All');setLogDateFrom('');setLogDateTo('');setLogLimit(25);setIsLedgerFocused(true);}} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100">History</button>
                     {canAdjust && (
                       <button
+                        type="button" aria-label={`Adjust stock for ${p.name}`}
                         id={`btn-adjust-qty-${p.id}`}
                         onClick={() => handleOpenAdjustForProduct(p.id)}
-                        className="bg-white hover:bg-slate-50 text-[10px] font-bold px-2 py-1 rounded border border-slate-250 shadow-2xs hover:border-indigo-400 transition"
+                        className="rounded-lg bg-[#182a45] px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700"
                       >
                         Adjust
                       </button>

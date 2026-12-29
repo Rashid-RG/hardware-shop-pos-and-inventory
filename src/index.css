@@ -345,3 +345,34 @@
 @container (max-width: 360px) {
   .ars-backup-nav button svg { display:none; }
 }
+
+/* Use the stock panel width, including when the sidebar is expanded. */
+.ars-stock-list {
+  container: stock / inline-size;
+  max-height: 65dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ars-stock-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: .625rem 1rem;
+  padding: .875rem;
+  border: 1px solid #e2e8f0;
+  border-radius: .625rem;
+  background: #f8fafc;
+  overflow-wrap: anywhere;
+}
+.ars-stock-row + .ars-stock-row { margin-top: .5rem; }
+.ars-stock-row > * { min-width: 0; }
+.ars-stock-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.ars-stock-actions button { min-height: 2.25rem; max-width: 100%; }
+@container stock (min-width: 32rem) {
+  .ars-stock-row { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+  .ars-stock-actions { grid-column: 1 / -1; justify-content: flex-end; }
+}
+@container stock (min-width: 46rem) {
+  .ars-stock-row { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) max-content; }
+  .ars-stock-actions { grid-column: auto; }
+}

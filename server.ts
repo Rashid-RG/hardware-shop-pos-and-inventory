@@ -1285,19 +1285,23 @@ const assertWriterBeforeCommit = async () => {
       const at=Date.now();
       if(!alreadyStale&&!desktopWriterCheckDue(start,at)){
         // A local deadline can expire before the eight-second wake threshold.
-        // Only the same active scheduler stage may repeat this SELECT once.
-        // Hold admission through task settlement and a separate watchdog proof.
-        if(!scope||scope.wakeRead||at-start<ownershipProbe.query_timeout||!sameStage()||
-           !session||session.wakeEvidence?.().state!=='active'||writerHeartbeatRetrying||
-           writerRecheckPending)throw error;
-        scope.wakeRead=true;
-        const pending={client:lease,session,cycle:scope.cycle,epoch,needsCycle:true,lastCheck:at};
+        // Repeat only this ownership SELECT, once, on the original lease.
+        // A foreground request must be the sole admitted mutation on a
+        // managed desktop. Keep admission paused through durable settlement.
+        const owner=scope??request;
+        if(!owner||owner.wakeRead||at-start<ownershipProbe.query_timeout||
+           (!scope&&!managedDesktopCheckpoint)||!session||writerHeartbeatRetrying||
+           writerRecheckPending||!(scope?sameStage():sameRequest())||
+           session.wakeEvidence?.().state!=='active')throw error;
+        owner.wakeRead=true;
+        const pending={client:lease,session,cycle:backgroundCompletion,epoch,needsCycle:!!scope,lastCheck:at};
         writerRecheckPending=pending;
         writerHeartbeatRetrying=true;
         const fresh=await lease.query<{owned:boolean}>({...ownershipProbe,values:[...ownershipProbe.values]});
-        if(!sameStage()||!writerHeartbeatRetrying||writerRecheckPending!==pending||
+        if(!(scope?sameStage():sameRequest())||backgroundCompletion!==pending.cycle||
+           !writerHeartbeatRetrying||writerRecheckPending!==pending||
            desktopWriterCheckDue(at,Date.now())||session.wakeEvidence().state!=='active')
-          throw Error('Background ownership unverified');
+          throw Error('Desktop ownership unverified');
         return fresh;
       }
     }
