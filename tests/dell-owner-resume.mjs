@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {registeredFixture} from './registered-recovery-fixture.mjs';
 import {makeSupportRequest,supportRequestDigest} from '../scripts/writer-loss-support-approval.mjs';
-import {caseSelector,staging} from '../scripts/dell-owner-case.mjs';
+import {caseSelector,staging,checkDellAccountTools} from '../scripts/dell-owner-case.mjs';
 import {startDellDecision} from '../scripts/dell-owner-decision.mjs';
 import * as installed from '../scripts/windows-held-review-request.mjs';
 const hex='a'.repeat(64);
@@ -127,3 +127,30 @@ for(const fault of ['none','before','after-instance','after-drain','lost-time','
   assert.throws(f.start);
  });
 }
+
+
+test('Dell 1.1.10 accepts both verified credential readers and rejects any other reader or ACL',t=>{
+ const project=realpathSync(mkdtempSync(join(tmpdir(),'ars-dell-credentials-')));
+ t.after(()=>rmSync(project,{recursive:true,force:true}));
+ const dir=join(project,'scripts');
+ mkdirSync(dir);
+ const account='windows-account-credential.ps1',acl='windows-cloud-credential-acl.ps1';
+ const source=name=>readFileSync(new URL('../scripts/'+name,import.meta.url),'latin1').replace(/\r\n/g,'\n');
+ const put=(name,data)=>writeFileSync(join(dir,name),data,'latin1');
+ const later=source(account),earlier=later.replace('|device|lease|recovery|','|device|recovery|');
+ assert.notEqual(earlier,later);
+ for(const end of ['\n','\r\n']){
+  const original=source(acl).replaceAll('\n',end);
+  for(const variant of [earlier,later]){
+   const reader=variant.replaceAll('\n',end);
+   put(acl,original);
+   put(account,reader);
+   assert.doesNotThrow(()=>checkDellAccountTools(project));
+   put(account,reader+' ');
+   assert.throws(()=>checkDellAccountTools(project),{reviewCode:'ACCOUNT-READER'});
+   put(account,reader);
+   put(acl,original+' ');
+   assert.throws(()=>checkDellAccountTools(project),{reviewCode:'ACCOUNT-ACL'});
+  }
+ }
+});

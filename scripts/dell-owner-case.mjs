@@ -30,6 +30,22 @@ export function caseSelector(request,incidentAt,original){
   ['ars-dell-test-1.1.10',requestDigest,caseAt,approved])).digest('base64url');
  return Object.freeze({selector,requestDigest,caseAt,incidentAt});
 }
+// Both 1.1.10 releases use the same private ACL verifier. The later
+// credential reader added the lease record type for device renewals.
+// Allow only the two reviewed scripts, normalizing Windows line endings.
+export function checkDellAccountTools(project){
+ const digest=name=>{
+  const {raw}=readDesktopEvidence(join(project,'scripts',name));
+  return createHash('sha256').update(raw.toString('latin1').replace(/\r\n/g,'\n'),'latin1').digest('hex');
+ };
+ check(digest('windows-cloud-credential-acl.ps1')===
+  '545f71d63c6b8c5df558fcb990ce7c351d09cd117755e8e847083f51e4f4580d','ACCOUNT-ACL');
+ const reader=digest('windows-account-credential.ps1');
+ check([
+  '8539cc34927ea5c4cadbb476a1fe7ee80146641bc2c895c2e0407e15fb42e1d8', // dd574af
+  '4f7fc5539f3f9a68cc9051ee1241199b9592f6bb3551c27d2a06ab9cf8e9a6bd'  // cc9bb52
+ ].includes(reader),'ACCOUNT-READER');
+}
 export async function loadDellCase(){
  check(process.platform==='win32'&&process.arch==='x64'&&!process.env.ARS_RUNTIME_ROOT,'WINDOWS');
  const loc=installedStartupLocations();
@@ -50,14 +66,7 @@ export async function loadDellCase(){
  check(matches.length===1,'CASE');
  const request=matches[0];
  supportRequestDigest(request);
- for(const [name,pin] of Object.entries({
-  'windows-account-credential.ps1':'4f7fc5539f3f9a68cc9051ee1241199b9592f6bb3551c27d2a06ab9cf8e9a6bd',
-  'windows-cloud-credential-acl.ps1':'545f71d63c6b8c5df558fcb990ce7c351d09cd117755e8e847083f51e4f4580d'
- })){
- const worker=readDesktopEvidence(join(project,'scripts',name));
- check(createHash('sha256').update(worker.raw.toString('binary').replace(/\r\n/g,'\n'),'binary').digest('hex')===
-  pin,'ACCOUNT-TOOL');
- }
+ checkDellAccountTools(project);
  const raw=createWindowsAccountCredentialStore(project);
  const store=withDeviceReceipts(raw);
  const incidentAt=Math.floor(Date.parse(incident.recordedAt)/1000);
