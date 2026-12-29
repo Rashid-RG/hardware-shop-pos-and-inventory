@@ -81,7 +81,7 @@ export async function invalidateChangedCustomerEmail(client,shopId,customerId,em
  }
  const revision=randomUUID();
  await client.query(`WITH revoked AS (
- UPDATE ars_customer_email_preferences SET link_state=NULL,link_owner=NULL,link_challenge=NULL,link_next=NULL,link_started=NULL,enabled=FALSE,kinds='[]'::jsonb,revision=$4,
+ UPDATE ars_customer_email_preferences SET enabled=FALSE,link_state=NULL,link_owner=NULL,link_challenge=NULL,link_next=NULL,link_started=NULL,kinds='[]'::jsonb,revision=$4,
  evidence='Customer email address changed; new review required.',actor=$5,changed_at=NOW()
  WHERE shop_id=$1 AND customer_id=$2 AND (enabled OR link_state IS NOT NULL) AND email IS DISTINCT FROM COALESCE($3,'')
  RETURNING *

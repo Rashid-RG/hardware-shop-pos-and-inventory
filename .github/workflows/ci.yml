@@ -445,7 +445,7 @@ jobs:
         run: node --test tests/installed-cloud-quota.test.mjs tests/windows-desktop-restart-checkpoint.test.mjs tests/backup-health-ui.test.mjs tests/mutation-admission-evidence.test.mjs tests/workspace-resume.test.mjs tests/operational-background-guard.test.mjs tests/windows-desktop-commit-evidence.test.mjs
       - name: Check invoice links, customer consent and offline delivery
         if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
-        run: node --test tests/owner-signup.test.mjs tests/managed-customer-challenge-evidence.test.mjs tests/customer-email-preferences.test.mjs tests/customer-email-preferences-ui.test.mjs tests/test-customer-invoice.test.mjs
+        run: node --test tests/owner-signup.test.mjs tests/managed-customer-challenge-evidence.test.mjs tests/checkout-test-invoice-fence.test.mjs tests/customer-email-consent-recovery.test.mjs tests/customer-email-preferences.test.mjs tests/customer-email-preferences-ui.test.mjs tests/test-customer-invoice.test.mjs
       - name: Check owner signup, proof renewal, reviewed moves, invoice OTP consent and all 25 staging migrations
         if: (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test')
         run: node --test tests/writer-heartbeat-recheck.test.mjs tests/desktop-update-monitor.test.mjs tests/installed-cloud-backup-policy.test.mjs tests/local-recovery-runtime-policy.test.mjs tests/owner-signup.test.mjs tests/managed-email-provider.test.mjs tests/managed-email-verification.test.mjs tests/mail-setup-reissue.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-customer-mail-migration-chain.test.mjs
