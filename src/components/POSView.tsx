@@ -91,6 +91,7 @@ function A4InvoicePreview({ id, request }: {
 }
 
 interface POSViewProps {
+  requestedBuyer?:string;
   billingPaused?: boolean;
   pauseGeneration?: {readonly current:number};
   products: Product[];
@@ -105,6 +106,7 @@ interface POSViewProps {
 }
 
 export default function POSView({
+  requestedBuyer,
   billingPaused=false,
   pauseGeneration,
   products,
@@ -225,7 +227,8 @@ export default function POSView({
   const [draftSaved, setDraftSaved] = useState(false);
   // Customer & Cart states
   // Never silently assign an invoice to the first customer in the database.
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer>(() => restoredDraft?.customer || {
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer>(() => restoredDraft?.customer ||
+    (!restoredDraft && requestedBuyer && customers.find(c=>c.id===requestedBuyer&&c.id!=='cust-walkin'&&c.shopId===taxConfig.activeShopId)) || {
     id: '', name: '', phone: '', email: '', address: '',
     loyaltyBalance: 0, purchaseCount: 0,
   });

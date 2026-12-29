@@ -40,6 +40,13 @@ test('only a newer, signed platform bundle with a matching archive is retained',
  const failed = join(directory, 'failed');
  await assert.rejects(fetchSignedUpdate({...options, output: failed}), /checksum mismatch/);
  await assert.rejects(stat(failed), {code: 'ENOENT'});
+ const withNotes=Buffer.from(JSON.stringify({...JSON.parse(manifest),notes:'  New\u202e list\n'+'X'.repeat(700)}));
+ assets.set('manifest.json',withNotes);
+ await assert.rejects(fetchSignedUpdate(options),/signature is invalid/);
+ assets.set('manifest.sig',sign('sha256',withNotes,privateKey));
+ const offer=await fetchSignedUpdate(options);
+ assert.equal(offer.notes.length,640);
+ assert.ok(offer.notes.startsWith('New  list\n'));
  assets.set('manifest.sig', Buffer.alloc(16385));
  await assert.rejects(fetchSignedUpdate(options), /size limit/);
  assets.set('manifest.sig', Buffer.from('bad signature'));

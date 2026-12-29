@@ -73,6 +73,8 @@ const permittedTabs = (role: Role, user?:AuthUser): AppTab[] => {
 export default function App() {
   const [estimateDraft, setEstimateDraft] = useState<EstimateDraft | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
+  const [invoiceBuyer,setInvoiceBuyer]=useState<{id:string;scope:string}>();
+  useEffect(()=>{if(activeTab!=='pos')setInvoiceBuyer(undefined);},[activeTab]);
   const [outstandingCollection,setOutstandingCollection]=useState<{customerId:string;invoiceId:string}|undefined>();
   useEffect(()=>{if(activeTab!=='customers'&&activeTab!=='outstandings')setOutstandingCollection(undefined);},[activeTab]);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -1816,6 +1818,7 @@ export default function App() {
 
               {activeTab === 'pos' && (
                 <POSView
+                  requestedBuyer={invoiceBuyer?.scope===hydrationScope?invoiceBuyer.id:undefined}
                   billingPaused={billingPaused}
                   pauseGeneration={pauseGeneration}
                   key={`${authUser.email}:${taxConfig.activeShopId || selectedShopId}`}
@@ -1905,6 +1908,7 @@ export default function App() {
               {activeTab==='customer-outstandings' && ['Super Admin','Store Manager'].includes(currentRole) && <CustomerBalances key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} role={currentRole} customers={customers} transactions={transactions} payments={customerCreditPayments} onRefresh={handleRefreshDb} onCollect={(customerId,invoiceId)=>{requestNavigation(()=>{setOutstandingCollection({customerId,invoiceId});setActiveTab('customers');});}}/>}
               {(activeTab === 'customers' || activeTab === 'staff') && (
                 <CustomerEmployeeView
+                  onInvoiceFor={activeTab==='customers'&&!billingPaused&&allowed.includes('pos')?id=>requestNavigation(()=>{setInvoiceBuyer({id,scope:hydrationScope});setActiveTab('pos');}):undefined}
                   taxConfig={taxConfig}
                   key={JSON.stringify([activeTab,authUser.email,currentRole,authUser.scopedShopId,selectedShopId,taxConfig.activeShopId])}
                   initialCollection={activeTab==='customers'?outstandingCollection:undefined}

@@ -376,3 +376,11 @@
   .ars-stock-row { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) max-content; }
   .ars-stock-actions { grid-column: auto; }
 }
+
+@media (min-width:1024px) {
+ .ars-client-row {grid-template-columns:minmax(130px,1.55fr) minmax(84px,.8fr) minmax(102px,1fr) minmax(102px,1fr) minmax(118px,1fr);align-items:center;column-gap:12px;overflow-wrap:anywhere}
+}
+@media (prefers-reduced-motion:no-preference) {
+ #ars-customer-workspace {animation:ars-customer-enter .22s ease-out}
+ @keyframes ars-customer-enter {from{opacity:0;translate:26px 0}}
+}

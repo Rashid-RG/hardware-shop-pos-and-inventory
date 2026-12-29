@@ -51,7 +51,7 @@ export async function checkDesktopFeed(state, project, platform, version, signal
  if (result.available !== true || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(result.version)) {
   throw Error('Invalid signed feed result.');
  }
- return {state: 'available', version: result.version};
+ return {state: 'available', version: result.version,...(typeof result.notes==='string'&&result.notes?{notes:result.notes.slice(0,640)}:{})};
 }
 
 // Only recheck metadata on a temporary outage. Never retry an install.

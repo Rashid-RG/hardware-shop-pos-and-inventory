@@ -43,6 +43,7 @@ import { CustomerReportsView } from './CustomerReportsView';
 type PendingCollection = {requestId:string;customerId:string;invoiceId?:string;amount:number;paymentMethod:string;date:string;note?:string;destinationAccountId?:string};
 type CollectionAccount={id:string;name:string;kind:string;active:boolean};
 interface CustomerEmployeeViewProps {
+  onInvoiceFor?:(customerId:string)=>void;
   initialCollection?: {customerId:string;invoiceId:string};
   paymentDraftOwner:string;
   collectionAuthToken?:string;
@@ -65,7 +66,7 @@ interface CustomerEmployeeViewProps {
 }
 
 export default function CustomerEmployeeView({
-  initialCollection,
+  initialCollection,onInvoiceFor,
   taxConfig,
   viewMode,
   customers,
@@ -89,6 +90,7 @@ export default function CustomerEmployeeView({
   const returnHistoryState=useCustomerReturnHistory(viewMode==='customers'&&['Super Admin','Store Manager'].includes(currentRole)?collectionAuthToken:undefined,collectionShopId,transactions,customerCreditPayments);
   const [customerSort,setCustomerSort]=useState('default');
   const [searchTerm, setSearchTerm] = useState('');
+  const [cards,setCards]=useState(false);
   const [visibleCount, setVisibleCount] = useState(12);
   const [staffFileId,setStaffFileId]=useState<string|null>(null);
   const [staffContactId,setStaffContactId]=useState<string|null>(null);
@@ -98,9 +100,9 @@ export default function CustomerEmployeeView({
   useEffect(()=>{setStaffFileId(null);setStaffContactId(null);},[collectionAuthToken,collectionShopId,paymentDraftOwner,currentRole,viewMode]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [emailPreferencesId,setEmailPreferencesId]=useState<string|null>(null);
-  useEffect(()=>setEmailPreferencesId(null),[collectionAuthToken,collectionShopId,currentRole,viewMode,selectedCustomerId]);
+  useEffect(()=>setEmailPreferencesId(null),[collectionAuthToken,collectionShopId,currentRole,viewMode]);
   const [customerFileTab, setCustomerFileTab] = useState<'overview'|'ledger'|'activity'>('overview');
-  useEffect(()=>setCustomerFileTab('overview'),[selectedCustomerId]);
+  useEffect(()=>{if(!selectedCustomerId){setCustomerFileTab('overview');setEmailPreferencesId(null);}},[selectedCustomerId]);
   const [isReportsOpen, setIsReportsOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [editDetails, setEditDetails] = useState({ name: '', phone: '', email: '', address: '' });
@@ -414,6 +416,40 @@ export default function CustomerEmployeeView({
   else if (customerSort==='balance'||balanceFilter === 'owing') filteredCustomers.sort((a,b)=>Number(b.creditBalance || 0)-Number(a.creditBalance || 0)||a.name.localeCompare(b.name));
 
   const selectedCustomer = customers.find((customer) => customer.id === selectedCustomerId);
+  const badgeScope=JSON.stringify([collectionShopId,currentRole,collectionAuthToken]);
+  const visibleMail=JSON.stringify(filteredCustomers.slice(0,visibleCount).filter(c=>c.id!=='cust-walkin'&&c.email&&c.shopId===collectionShopId).map(c=>[c.id,c.email]));
+  const [badges,setBadges]=useState<{scope:string;records:Map<string,{email:string;state:string}>}>({scope:'',records:new Map()});
+  useEffect(()=>{
+    if(activeTab!=='customers'||!canOnboard||!collectionShopId||!collectionAuthToken||visibleMail==='[]')return;
+    const request=new AbortController();
+    const ids=JSON.parse(visibleMail).map(([id]:string[])=>id);
+    let timer:number;
+    async function refresh(){
+      const records=new Map<string,{email:string;state:string}>();
+      try{
+        for(let i=0;i<ids.length;i+=40){
+          const params=new URLSearchParams();
+          for(const id of ids.slice(i,i+40))params.append('id',id);
+          const r=await fetch('/api/customer-invoice-badges?'+params,{cache:'no-store',signal:AbortSignal.any([request.signal,AbortSignal.timeout(7000)]),
+            headers:{Authorization:'Bearer '+collectionAuthToken,'X-Shop-Id':collectionShopId!}});
+          if(!r.ok)throw Error();
+          for(const row of await r.json())records.set(row.id,row);
+        }
+      }catch{records.clear();}
+      if(request.signal.aborted)return;
+      setBadges({scope:badgeScope,records});
+      timer=window.setTimeout(refresh,[...records.values()].some(r=>['waiting','queued'].includes(r.state))?12000:60000);
+    }
+    void refresh();
+    return ()=>{request.abort();window.clearTimeout(timer);};
+  },[badgeScope,visibleMail,activeTab,canOnboard,emailPreferencesId]);
+  const emailBadge=(c:Customer)=>{
+    const row=badges.scope===badgeScope?badges.records.get(c.id):null;
+    const state=row&&row.email===c.email?row.state:'';
+    const label=!c.email?'No email':state==='verified'?'Verified':state==='expired'?'Link expired':
+      state==='waiting'||state==='queued'?'Pending':state==='off'?'Email off':'Check status';
+    return <span className={'inline-flex w-fit whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold '+(state==='verified'?'bg-emerald-50 text-emerald-800':state==='expired'||state==='waiting'?'bg-amber-50 text-amber-900':'bg-slate-100 text-slate-600')}>{label}</span>;
+  };
   const matchesShop = (recordShopId?: string) =>
     !selectedCustomer?.shopId || recordShopId === selectedCustomer.shopId;
   const selectedInvoices = selectedCustomer
@@ -461,7 +497,9 @@ export default function CustomerEmployeeView({
       && (!normalizedHistorySearch || text.includes(normalizedHistorySearch));
   }).sort((left, right) => String(right.date).localeCompare(String(left.date)));
 
-  const openCustomerFile = (customerId: string) => {
+  const openCustomerFile = (customerId: string,section:'overview'|'ledger'|'email'='overview') => {
+    setCustomerFileTab(section==='ledger'?'ledger':'overview');
+    setEmailPreferencesId(section==='email'?customerId:null);
     setSelectedCustomerId(customerId);
     setSelectedInvoiceId(null);
     setCustomerHistorySearch('');
@@ -642,10 +680,11 @@ export default function CustomerEmployeeView({
         <p>Retry this exact request before recording another payment. This will not deduct the amount twice.</p>
         <button type="button" disabled={isPaymentSubmitting} onClick={()=>void submitPreservedCollection(pendingCollection)} className="mt-2 rounded bg-amber-400 px-4 py-2 font-semibold disabled:opacity-40">Retry saved payment request</button>
       </section>}
-      {activeTab === 'customers' && <section aria-label="Customer account overview" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      {activeTab === 'customers' && <section aria-label="Customer account overview" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
         <button type="button" aria-pressed={balanceFilter==='all'} onClick={()=>{setBalanceFilter('all');setVisibleCount(12);}} className="rounded-xl border border-slate-200 bg-white p-3 text-left transition aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-[#182a45] focus-visible:outline-amber-500 hover:border-indigo-400"><span className="block text-xs text-slate-500">Customer accounts</span><strong className="block text-lg text-slate-900">{customers.length}</strong></button>
         <button type="button" aria-pressed={balanceFilter==='owing'} onClick={()=>{setBalanceFilter('owing');setVisibleCount(12);}} className="rounded-xl border border-rose-200 bg-white p-3 text-left transition aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-[#182a45] focus-visible:outline-amber-500 hover:border-rose-400"><span className="block text-xs text-slate-500">Total positive outstanding</span><strong className="block text-lg text-rose-700 break-words">{formatMoney(outstandingTotal)}</strong><span className="text-xs text-slate-500">{owingCustomers.length} accounts owing · View accounts</span></button>
         <button type="button" aria-pressed={balanceFilter==='clear'} onClick={()=>{setBalanceFilter('clear');setVisibleCount(12);}} className="rounded-xl border border-slate-200 bg-white p-3 text-left transition aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-[#182a45] focus-visible:outline-amber-500 hover:border-emerald-400"><span className="block text-xs text-slate-500">No outstanding balance</span><strong className="block text-lg text-emerald-700">{customers.length-owingCustomers.length}</strong></button>
+      <div className="rounded-xl bg-[#182a45] p-3 text-white"><span className="block text-xs font-medium text-slate-200">Available credit</span><strong className="text-lg tabular-nums text-amber-300">{formatMoney(customers.reduce((sum,c)=>sum+Math.max(0,Number(c.creditLimit||0)-Math.max(0,Number(c.creditBalance||0))),0))}</strong></div>
       </section>}
       {/* FILTER SEARCH AREA */}
       <div className="ars-search-tools bg-white p-2 rounded-xl border border-slate-200/80 shadow-sm flex flex-col lg:flex-row flex-wrap gap-2 items-stretch lg:items-center justify-between">
@@ -709,26 +748,39 @@ export default function CustomerEmployeeView({
         <div className="flex items-center gap-3"><span role="status"><strong className="text-slate-900">{filteredCustomers.length}</strong> of {customers.length} customers</span>
           {(searchTerm||balanceFilter!=='all')&&<button type="button" className="font-semibold underline underline-offset-4" onClick={()=>{setBalanceFilter('all');setSearchTerm('');setVisibleCount(12);}}>Clear filters</button>}
         </div>
+        <div role="group" aria-label="Customer layout" className="flex rounded-lg border bg-white p-1">{['List','Cards'].map((name,i)=><button type="button" key={name} aria-pressed={cards===!!i} className="rounded-md px-3 py-1.5 font-semibold aria-pressed:bg-[#182a45] aria-pressed:text-white" onClick={()=>setCards(!!i)}>{name}</button>)}</div>
         <label>Sort by <select value={customerSort} onChange={e=>{setCustomerSort(e.target.value);setVisibleCount(12);}} className="rounded-lg border border-slate-200 bg-white px-3 py-2">
           <option value="default">Default order</option><option value="name">Shop name A–Z</option><option value="balance">Highest outstanding</option><option value="orders">Most purchases</option>
         </select></label>
       </div>}
       {/* TAB 1 CONTENT: CUSTOMER DIRECTORY */}
       {activeTab === 'customers' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-2">
+        <div className={cards?'grid grid-cols-1 items-start md:grid-cols-2 2xl:grid-cols-3 gap-2':'overflow-hidden rounded-xl border border-slate-200 bg-white divide-y divide-slate-100'}>
+          {!cards&&<div className="ars-client-row hidden bg-[#182a45] px-4 py-3 text-xs font-semibold text-white lg:grid"><span>Customer</span><span>Email</span><span className="text-right">Credit limit</span><span className="text-right">Outstanding</span><span className="text-right">Actions</span></div>}
           {filteredCustomers.slice(0, visibleCount).map((c) => (
             <div
               key={c.id}
               id={`customer-card-${c.id}`}
-              className="min-w-0 bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex flex-col hover:border-slate-400 focus-within:border-amber-500 transition"
+              className={cards?'min-w-0 rounded-xl border bg-white p-3 shadow-sm':'min-w-0 px-4 py-3 hover:bg-slate-50 focus-within:bg-amber-50/40'}
             >
               <div>
+                {!cards?<div className="ars-client-row grid gap-y-2 text-sm">
+                  <div className="min-w-0"><button type="button" onClick={()=>openCustomerFile(c.id)} className="block w-full truncate text-left font-bold text-[#182a45] hover:underline" title={c.name}>{c.name}</button>
+                    <span className="block truncate text-xs text-slate-500">{c.phone||c.email||'No contact details'}</span></div>
+                  {canOnboard&&collectionAuthToken&&c.id!=='cust-walkin'&&c.shopId===collectionShopId?<button type="button" className="w-fit" onClick={()=>openCustomerFile(c.id,'email')} aria-label={'Manage email for '+c.name}>{emailBadge(c)}</button>:<span className="truncate">{c.email||'—'}</span>}
+                  <div className="tabular-nums lg:text-right"><span className="lg:hidden">Credit limit </span>{formatMoney(Number(c.creditLimit||0))}</div>
+                  <div className={'font-bold tabular-nums lg:text-right '+(Number(c.creditBalance)>0?'text-rose-700':'text-emerald-700')}><span className="lg:hidden">Due </span>{formatMoney(Number(c.creditBalance||0))}</div>
+                  <div className="flex flex-wrap gap-1 lg:justify-end">
+                    {Number(c.creditBalance)>0&&c.id!=='cust-walkin'&&(canOnboard||representativeCollection)&&<button type="button" className="rounded-lg bg-amber-400 px-3 py-2 font-bold text-slate-900" onClick={()=>openCustomerPayment(c)}>Pay</button>}
+                    <button type="button" className="rounded-lg bg-[#182a45] px-3 py-2 font-bold text-white" onClick={()=>openCustomerFile(c.id)}>View</button>
+                  </div>
+                </div>:<>
                 <div className="flex items-start gap-3">
                   <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#182a45] font-bold text-amber-300">{c.name.trim().split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase()}</span>
                   <div className="min-w-0 flex-1 break-words">
                     <h4 className="font-sans font-bold text-slate-900 text-base">{c.name}</h4>
                     <span className="text-[11px] font-mono text-slate-500 block tracking-wider uppercase mt-0.5">
-                      Customer ID: {c.id}
+                      {emailBadge(c)}
                     </span>
                   </div>
 
@@ -763,6 +815,12 @@ export default function CustomerEmployeeView({
                   </div>
                 </div>
 
+                </>}
+                {c.id!=='cust-walkin'&&<div className="mt-1 flex flex-wrap gap-x-4 text-xs font-semibold text-slate-600">
+                  {onInvoiceFor&&<button type="button" className="py-1 hover:underline" onClick={()=>onInvoiceFor(c.id)}>Create invoice</button>}
+                  <button type="button" className="py-1 hover:underline" onClick={()=>openCustomerFile(c.id,'ledger')}>Ledger</button>
+                  {canOnboard&&<button type="button" className="py-1 hover:underline" onClick={()=>beginCustomerEdit(c)}>Edit</button>}
+                </div>}
                 {c.id !== 'cust-walkin' && (
                   <details className="mt-2 rounded-lg border border-slate-100 bg-slate-50/80 p-2 space-y-2">
                     <summary className="cursor-pointer rounded-lg px-2 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-2">Credit actions &amp; recent payments</summary>
@@ -809,7 +867,7 @@ export default function CustomerEmployeeView({
                 )}
               </div>
 
-              <div className="mt-auto flex items-center justify-between gap-2 pt-4">
+              <div hidden={!cards} className="mt-auto flex items-center justify-between gap-2 pt-4">
               <span className="text-xs text-slate-600">{c.purchaseCount} purchases</span>
               <button type="button" onClick={() => openCustomerFile(c.id)}
                 className="rounded-lg bg-[#182a45] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#294264] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700">
@@ -862,7 +920,9 @@ export default function CustomerEmployeeView({
           <nav aria-label="Customer file sections" className="flex shrink-0 gap-2 overflow-x-auto border-b bg-white px-3 py-2">{([["overview","Overview"],["ledger","Account ledger"],["activity","Invoices & payments"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={customerFileTab===id} onClick={()=>setCustomerFileTab(id)} className={customerFileTab===id?"rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white":"rounded-lg px-3 py-2 text-xs font-semibold text-slate-600"}>{label}</button>)}</nav>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-4">
             <div className="mx-auto max-w-7xl space-y-3">
-              <div hidden={customerFileTab!=="overview"} className="space-y-3"><section className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div hidden={customerFileTab!=="overview"} className="space-y-3"><div className="rounded-xl border bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-2"><strong>Credit used · {formatMoney(Number(selectedCustomer.creditBalance||0))} of {formatMoney(Number(selectedCustomer.creditLimit||0))}</strong>{emailBadge(selectedCustomer)}</div>
+              <progress className="mt-3 h-2 w-full accent-[#182a45]" aria-label="Credit used" max={Math.max(1,Number(selectedCustomer.creditLimit||0))} value={Math.max(0,Number(selectedCustomer.creditBalance||0))}/></div>
+              <section className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div><p className="text-xs text-slate-500">Phone</p><p className="break-words font-semibold">{selectedCustomer.phone || 'Not provided'}</p></div>
                 <div><p className="text-xs text-slate-500">Email</p><p className="break-words font-semibold">{selectedCustomer.email || 'Not provided'}</p>{canOnboard&&collectionAuthToken&&collectionShopId&&selectedCustomer.shopId===collectionShopId&&selectedCustomer.id!=='cust-walkin'&&<button type="button" onClick={()=>setEmailPreferencesId(selectedCustomer.id)} className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800">Email preferences</button>}</div>
                 <div><p className="text-xs text-slate-500">Address</p><p className="break-words font-semibold">{selectedCustomer.address || 'Not provided'}</p></div>
@@ -990,7 +1050,7 @@ export default function CustomerEmployeeView({
         </SidePanelFrame>, document.body
       )}
 
-      {activeTab==='customers'&&canOnboard&&collectionAuthToken&&collectionShopId&&selectedCustomer&&selectedCustomer.id===emailPreferencesId&&selectedCustomer.shopId===collectionShopId&&<React.Fragment key={JSON.stringify([collectionAuthToken,collectionShopId,selectedCustomer.id,currentRole])}><CustomerEmailPreferencesEditor customerId={selectedCustomer.id} customerName={selectedCustomer.name} customerEmail={selectedCustomer.email||''} shopId={collectionShopId} authToken={collectionAuthToken} canEdit={currentRole==='Super Admin'} onClose={()=>setEmailPreferencesId(null)}/></React.Fragment>}
+      {activeTab==='customers'&&canOnboard&&collectionAuthToken&&collectionShopId&&selectedCustomer&&selectedCustomer.id===emailPreferencesId&&selectedCustomer.shopId===collectionShopId&&<React.Fragment key={JSON.stringify([collectionAuthToken,collectionShopId,selectedCustomer.id,currentRole])}><CustomerEmailPreferencesEditor customerId={selectedCustomer.id} customerName={selectedCustomer.name} customerEmail={selectedCustomer.email||''} shopId={collectionShopId} authToken={collectionAuthToken} canEdit={currentRole==='Super Admin'} onChangeAddress={()=>{setEmailPreferencesId(null);beginCustomerEdit(selectedCustomer);}} onClose={()=>setEmailPreferencesId(null)}/></React.Fragment>}
       {customerExit&&<UnsavedEditorDialog title="Save customer changes?" onDecision={settleCustomerExit}/>}
       {editingCustomer && createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">

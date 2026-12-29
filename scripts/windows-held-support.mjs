@@ -31,7 +31,7 @@ function inputs({prepared,reference,incident,receipt,release,inventory,database,
  check(release?.version===version&&release.provenance==='signed-source-and-local-build'&&
   release.activationAllowed===false&&valid(release.digest)&&valid(release.serverDigest),'RELEASE');
  return {incidentDigest:incident.incidentDigest,archiveSha256:receipt.archiveSha256,
-  evidenceDigest:digest([version==='1.1.14'?'ARS Windows owner timeout 1.1.14':'ARS protected Windows timeout review v1',reference,receipt.tableSetDigest,release.serverDigest]),
+  evidenceDigest:digest([version==='1.1.15'?'ARS Windows owner timeout 1.1.15':'ARS protected Windows timeout review v1',reference,receipt.tableSetDigest,release.serverDigest]),
   releaseDigest:release.digest,backupInventoryDigest:supportBackupInventoryDigest(inventory),database,operator:auth.operator};
 }
 
@@ -70,7 +70,7 @@ export function compareOwnerRequest(context,request){
 
 // Only a local comparison. Build in memory, never accept a saved decision.
 export function compareOwner112(context,previous){
- const fresh=makeSupportRequest(inputs(context,'1.1.14'));
+ const fresh=makeSupportRequest(inputs(context,'1.1.15'));
  const request=previous??fresh;
  check(same(request,{...fresh,requestId:request.requestId,createdAt:request.createdAt})&&
   Date.parse(context.receipt.recordedAt)<=Date.parse(request.createdAt)&&Date.parse(request.createdAt)<=Date.now(),'REQUEST');

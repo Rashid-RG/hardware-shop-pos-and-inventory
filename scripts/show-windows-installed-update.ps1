@@ -10,7 +10,7 @@ $title='RS Nextward | ARS Distributors Update'
 $installationStarted=$false
 $script:arsUpdateFailure=$null
 if ($ExpectedPreparedVersion -and $ExpectedPreparedVersion -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') {exit 1}
-function Show-ArsUpdateChoice([string]$version,[bool]$onClose) {
+function Show-ArsUpdateChoice([string]$version,[bool]$onClose,[string]$notes='') {
  $dialog=New-Object Windows.Forms.Form
  try {
   $dialog.Text='ARS Distributors | Software update'
@@ -35,6 +35,10 @@ function Show-ArsUpdateChoice([string]$version,[bool]$onClose) {
   $heading.ForeColor=[Drawing.Color]::FromArgb(16,33,59)
   $heading.Font=New-Object Drawing.Font('Segoe UI',13,[Drawing.FontStyle]::Bold)
   $heading.Text="Install ARS Distributors ${version}?"
+  $heading.BackColor=[Drawing.Color]::FromArgb(16,39,69)
+  $heading.ForeColor=[Drawing.Color]::White
+  $heading.Padding=New-Object Windows.Forms.Padding(18,14,18,14)
+  $heading.MinimumSize=New-Object Drawing.Size(470,0)
   $panel.Controls.Add($heading)
   $note=New-Object Windows.Forms.Label
   $note.AutoSize=$true
@@ -42,6 +46,11 @@ function Show-ArsUpdateChoice([string]$version,[bool]$onClose) {
   $note.Margin=New-Object Windows.Forms.Padding(3,12,3,14)
   $laterText=if ($onClose) {'Later closes ARS without installing.'} else {'Later leaves your current version unchanged.'}
   $note.Text="Finish all invoices and payments first.`n`nBilling will pause while ARS backs up your records, checks the backup and installs the update. ARS will restart and check that billing is ready.`n`nKeep the computer on until the update finishes.`n$laterText"
+  if ($version -ceq '1.1.15' -and -not $notes) {$notes="New: Compact customer list and quick actions.`nImproved: Invoice email status and update progress.`nFixed: Stale email status after contact changes."}
+  if ($notes) {
+   $note.UseMnemonic=$false
+   $note.Text="What's new`n"+$notes.Substring(0,[Math]::Min(320,$notes.Length))+"`n`n"+$note.Text
+  }
   $panel.Controls.Add($note)
   $buttons=New-Object Windows.Forms.FlowLayoutPanel
   $buttons.AutoSize=$true
@@ -53,6 +62,9 @@ function Show-ArsUpdateChoice([string]$version,[bool]$onClose) {
   $now=New-Object Windows.Forms.Button
   $now.Text='Update now'
   $now.DialogResult='OK'
+  $now.FlatStyle='Flat'
+  $now.FlatAppearance.BorderSize=0
+  $now.Font=New-Object Drawing.Font('Segoe UI',10,[Drawing.FontStyle]::Bold)
   $now.UseVisualStyleBackColor=$false
   $now.BackColor=[Drawing.Color]::FromArgb(251,191,36)
   foreach ($button in @($later,$now)) {
@@ -120,7 +132,7 @@ try {
  $cap=($raw -join [Environment]::NewLine)|ConvertFrom-Json
  if ($cap.schema -ne 1 -or $cap.type -cne 'capabilities' -or $cap.installationEnabled -ne $true) {throw 'Installed activation remains blocked.'}
  $version=[string]$status.version
- if (-not (Show-ArsUpdateChoice $version ([bool]$ExpectedPreparedVersion))) {
+ if (-not (Show-ArsUpdateChoice $version ([bool]$ExpectedPreparedVersion) ([string]$status.notes))) {
   if ($ExpectedPreparedVersion) {exit 10}
   return
  }
@@ -128,7 +140,29 @@ try {
   $progress=New-Object Windows.Forms.Form;$progress.Text=$title;$progress.Size=New-Object Drawing.Size(560,210);$progress.StartPosition='CenterScreen';$progress.ControlBox=$false
   $stage=New-Object Windows.Forms.Label;$stage.SetBounds(20,20,510,55);$stage.Text=$InitialLabel
   $bar=New-Object Windows.Forms.ProgressBar;$bar.SetBounds(20,95,510,20);$bar.Style='Marquee'
-  $progress.Controls.AddRange(@($stage,$bar))
+  $progress.ClientSize=New-Object Drawing.Size(560,260)
+  $progress.BackColor=[Drawing.Color]::White
+  $progress.Font=New-Object Drawing.Font('Segoe UI',10)
+  $banner=New-Object Windows.Forms.Label
+  $banner.SetBounds(0,0,560,64)
+  $banner.BackColor=[Drawing.Color]::FromArgb(16,39,69)
+  $banner.ForeColor=[Drawing.Color]::FromArgb(255,200,49)
+  $banner.Font=New-Object Drawing.Font('Segoe UI',13,[Drawing.FontStyle]::Bold)
+  $banner.TextAlign='MiddleLeft'
+  $banner.Text='    ARS Distributors    /    Update '+$version
+  $phase=New-Object Windows.Forms.Label
+  $phase.SetBounds(24,82,510,32)
+  $phase.Font=New-Object Drawing.Font('Segoe UI',12,[Drawing.FontStyle]::Bold)
+  $phase.Text=if ($installationStarted) {'Installation checks'} else {'Preparing your update'}
+  $stage.SetBounds(24,117,512,45)
+  $stage.UseMnemonic=$false
+  $bar.SetBounds(24,168,512,12)
+  $bar.MarqueeAnimationSpeed=28
+  $hint=New-Object Windows.Forms.Label
+  $hint.SetBounds(24,198,512,44)
+  $hint.ForeColor=[Drawing.Color]::SlateGray
+  $hint.Text='Keep this PC on. ARS will check the backup and restart automatically.'
+  $progress.Controls.AddRange(@($banner,$phase,$stage,$bar,$hint))
   $info=New-Object Diagnostics.ProcessStartInfo
   $info.FileName=$node;$info.Arguments=$Arguments
   $info.WorkingDirectory=$root;$info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true
@@ -146,7 +180,26 @@ try {
     if ($line.Length -le 65536) {
      try {
       $event=$line|ConvertFrom-Json
-      if ($event.schema -eq 1 -and $event.type -ceq 'progress' -and $event.label -is [string] -and $event.label.Length -lt 200) {$stage.Text=$event.label+' — do not shut down.'}
+      if ($event.schema -eq 1 -and $event.type -ceq 'progress' -and $event.label -is [string] -and $event.label.Length -lt 200) {
+       $stage.Text=$event.label
+       $bar.Style='Marquee'
+       $phase.Text=switch -Regex ([string]$event.stage) {
+        '^creating-final-backup$' {'Backing up business data'}
+        '^verifying-final-compatibility$' {'Testing the backup'}
+        '^(switching-release|verifying-candidate|retaining-restart-evidence|closing-maintenance)$' {'Installing the update'}
+        '^(rolling-back|verifying-previous|recovering)$' {'Restoring the previous version'}
+        '^(restarting-pos|complete)$' {'Restarting and checking billing'}
+        default {if ($installationStarted) {'Safety checks'} else {'Preparing the update'}}
+       }
+       if ($event.label -ceq 'Downloading update') {
+        $phase.Text='Downloading'
+        if ($null -ne $event.percent -and [string]$event.percent -cmatch '^(100|[0-9]{1,2})$') {
+         $bar.Style='Continuous'
+         $bar.Value=[int]$event.percent
+         $phase.Text='Downloading   '+$event.percent+'%'
+        }
+       }
+      }
       if ($event.schema -eq 1 -and $event.type -ceq 'result') {$final=$event}
       if ($event.schema -eq 1 -and $event.type -ceq 'error' -and $event.code -cin @('ARS-REVIEW-TIMEOUT','ARS-REVIEW-OUTPUT-LIMIT','ARS-REVIEW-FAILED','ARS-UPDATE-BLOCKED','ARS-PREP-BLOCKED','ARS-PREP-RUNTIME','ARS-PREP-INPUTS','ARS-PREP-SIGNATURE','ARS-PREP-MANIFEST','ARS-PREP-CHECKSUM','ARS-PREP-EXTRACTION','ARS-PREP-DEPENDENCIES','ARS-PREP-BUILD','ARS-PREP-FINGERPRINT') -and $event.stage -cin @('initialization','checking-prerequisites','checking-release-pair','checking-compatibility-images','preparing-compatibility-images','preflight-reviewed','verifying-releases','stopping-billing','recovering','creating-final-backup','verifying-final-compatibility','switching-release','verifying-candidate','rolling-back','verifying-previous','retaining-restart-evidence','closing-maintenance','restarting-pos','complete','preparation-prerequisites','preparation-signature','preparation-download','preparation-extraction','preparation-build')) {
        $failure=[pscustomobject]@{code=$event.code;stage=$event.stage}
@@ -177,7 +230,34 @@ try {
  $success=Test-ArsUpdateOutcome $completed $version $status.installedVersion
  if ($success) {
   $text=if ($final.status -ceq 'completed') {'Update installed: '+$final.version} else {'Update not installed. ARS restored your previous version: '+$final.version}
-  [void][Windows.Forms.MessageBox]::Show($text+'. Billing readiness verified.',$title,'OK','Information')
+  if ($final.status -ceq 'completed') {
+   $done=New-Object Windows.Forms.Form
+   try {
+    $done.Text=$title
+    $done.StartPosition='CenterScreen'
+    $done.FormBorderStyle='FixedDialog'
+    $done.ClientSize=New-Object Drawing.Size(460,206)
+    $done.BackColor=[Drawing.Color]::FromArgb(16,39,69)
+    $done.MaximizeBox=$false
+    $done.MinimizeBox=$false
+    $ok=New-Object Windows.Forms.Label
+    $ok.SetBounds(16,18,428,164)
+    $ok.TextAlign='MiddleCenter'
+    $ok.ForeColor=[Drawing.Color]::White
+    $ok.Font=New-Object Drawing.Font('Segoe UI',15,[Drawing.FontStyle]::Bold)
+    $ok.Text=([char]0x2713).ToString()+"  "+$text+"`n`nBilling readiness verified."
+    $done.Controls.Add($ok)
+    $done.Show()
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    while ($done.Visible -and $clock.ElapsedMilliseconds -lt 2800) {
+     if ([Windows.Forms.SystemInformation]::IsMenuAnimationEnabled) {$done.Opacity=[Math]::Min(1.0,$clock.ElapsedMilliseconds/240.0)}
+     [Windows.Forms.Application]::DoEvents()
+     Start-Sleep -Milliseconds 25
+    }
+   } finally {$done.Dispose()}
+  } else {
+   [void][Windows.Forms.MessageBox]::Show($text+'. Billing readiness verified.',$title,'OK','Information')
+  }
  } else {
   if ($completed.failure) {$script:arsUpdateFailure=$completed.failure}
   throw 'Update did not report verified operational readiness.'

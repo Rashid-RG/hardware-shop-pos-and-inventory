@@ -36,7 +36,14 @@ function fixture(t){
  const fetcher=async(url,options)=>{
   assert.equal(options.redirect,'error');
   const req=new Request(url,{...options,headers:{...options.headers,'cf-connecting-ip':'192.0.2.30'}});
+  if(url.endsWith('/customer-invoice/status')&&state.dropInvoiceProbe){
+   state.dropInvoiceProbe=false;
+   throw Error('lost permission check');
+  }
+  const isInvoice=url.endsWith('/customer-invoice');
+  if(isInvoice)state.submitCount=(state.submitCount||0)+1;
   const response=await handleManagedMail(req,env,{fetchImpl});
+  if(isInvoice&&state.loseInvoice)throw Error('lost invoice response');
   if(url.endsWith('/confirm')&&state.lose)throw Error('lost relay response');
   return response;
  };
@@ -563,4 +570,25 @@ test('corrected address needs fresh confirmation and cannot replace a live grant
  assert.equal((await f.visit('POST')).status,204);
  assert.deepEqual(f.grants(),['customer-invoice']);
  assert.equal(f.sql.prepare('SELECT count(*) n FROM mail_customer_revocations').get().n,1);
+});
+
+test('phone confirmation allows a first PDF after a lost permission check and a lost submission response is never retried',async t=>{
+ const f=await linkFixture(t);
+ assert.equal((await f.invite()).state,'waiting');
+ assert.equal((await f.visit('POST')).status,204);
+ const submit=sourceId=>f.client.customerFinancial({...f.common,operation:'submit',kind:'customer-invoice',
+  body:{binding:f.scope,sourceId,shopName:'Test ARS',snapshot:{
+   invoice:{id:sourceId,invoiceNumber:sourceId,customerName:'Demo',date:'2026-01-02T10:00:00.000Z',paymentMethod:'Cash',total:500},
+   attachment:{content:Buffer.from('%PDF-1.4\n'+' '.repeat(1536)+'\n%%EOF').toString('base64')}
+  }}
+ });
+ f.state.dropInvoiceProbe=true;
+ assert.equal((await submit('INV-1')).state,'accepted');
+ assert.equal(f.state.dropInvoiceProbe,false);
+ assert.equal(f.state.submitCount,1);
+ assert.equal(f.sends.length,3);
+ f.state.loseInvoice=true;
+ assert.equal((await submit('INV-2')).state,'uncertain');
+ assert.equal(f.state.submitCount,2);
+ assert.equal(f.sends.length,4);
 });

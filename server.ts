@@ -3499,7 +3499,7 @@ app.get('/api/desktop-update/status', (req, res) => {
   if (!desktopUpdateMonitor || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')) {
     return res.status(404).end();
   }
-  const offer=desktopUpdateMonitor.status();
+  const {notes:_privateReleaseNotes,...offer}=desktopUpdateMonitor.status();
   const checking=desktopUpdateMonitor.details().checking;
   res.set('Cache-Control', 'no-store').json({...offer,preparedUpdateOnClose:checking?null:(automaticDesktopUpdate?.readyVersion(offer)??null)});
 });
@@ -9019,6 +9019,26 @@ app.post('/api/customers/:id/invoice-link',requireRole(['Super Admin']),requireB
   const queued=await retryInvoiceLink(pool,{shopId:scope.shopId,customerId:req.params.id,revision:req.body.revision,owner:testMailSetup.id()});
   return res.sendStatus(queued?202:409);
  }catch{return res.sendStatus(503);}
+});
+// The directory reads only current, shop-scoped evidence for the visible accounts.
+app.get('/api/customer-invoice-badges',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.sendStatus(403);
+ const ids=Array.isArray(req.query.id)?req.query.id:[req.query.id];
+ if(!ids.length||ids.length>40||ids.some(id=>typeof id!=='string'||!id||id.length>200))return res.sendStatus(400);
+ res.set('Cache-Control','no-store');
+ try{
+  const rows=await pool.query(`SELECT c.id,c.email,
+    CASE WHEN p.enabled AND p.kinds ? 'invoice' AND v.verified_at IS NOT NULL THEN 'verified'
+         WHEN p.link_state IN ('waiting','queued','expired') THEN p.link_state ELSE 'off' END AS state
+    FROM customers c
+    LEFT JOIN ars_customer_email_preferences p ON p.shop_id=c.shop_id AND p.customer_id=c.id
+     AND p.customer_created_at=c.created_at AND p.email=c.email
+    LEFT JOIN ars_customer_email_verification v ON v.shop_id=c.shop_id AND v.customer_id=c.id
+     AND v.customer_created_at=c.created_at AND v.email=c.email AND v.preference_revision=p.revision
+    WHERE c.shop_id=$1 AND c.id=ANY($2::text[]) AND c.id<>'cust-walkin' AND c.email<>''`,[scope.shopId,ids]);
+  res.json(rows.rows);
+ }catch{res.sendStatus(503);}
 });
 app.get('/api/customers/:id/email-preferences',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Customer email preferences access denied.'});

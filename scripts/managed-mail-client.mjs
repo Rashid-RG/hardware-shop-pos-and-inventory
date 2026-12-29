@@ -18,7 +18,7 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
  }
  async function post(route,record,body){
   try{
-   const response=await fetcher(origin+route,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+record.token,'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
+   const response=await fetcher(origin+route,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+record.token,'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(route==='/v1/customer-notifications/customer-invoice'?60000:30000)});
    const reader=response.body?.getReader();
    if(!reader)throw Error('Response unavailable.');
    let total=0,text='';const decoder=new TextDecoder('utf-8',{fatal:true});
@@ -277,7 +277,12 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
      if(selfService(record)&&kind!=='customer-invoice')return {state:'held-for-review'};
      const binding={...body.binding,addressProof:createHash('sha256').update(JSON.stringify(['ARS customer address v1',customerEmail])).digest('hex')};
      const path='/v1/customer-notifications/'+kind;
-     const pre=await post(path+'/status',active,binding);
+     let pre=await post(path+'/status',active,binding);
+     // Only the read-only permission probe can be repeated. A lost PDF response
+     // must never cause another submission, including after a restart.
+     if(kind==='customer-invoice'&&operation==='submit'&&pre.status===0&&renewalAllowed()&&await stillCurrent()){
+      pre=await post(path+'/status',active,binding);
+     }
      if(pre.status!==200||pre.data?.state!=='authorized'||!await stillCurrent()||!renewalAllowed())return {state:'held-for-review'};
      if(operation==='inspect')return {state:'authorized'};
      const result=await post(path,active,{...body,binding});

@@ -38,7 +38,7 @@ export async function readWindowsUpdateStatus({state,project,check=checkDesktopF
   if(result?.state==='unconfigured'&&['missing-feed','missing-trust','invalid-config','invalid-feed','invalid-trust'].includes(result.configurationIssue))return {...base,state:'unconfigured',configurationIssue:result.configurationIssue};
   if(result?.state==='available'&&stable(result.version)){
    const a=installedVersion.split('.').map(Number),b=result.version.split('.').map(Number),i=b.findIndex((v,j)=>v!==a[j]);
-   if(i>=0&&b[i]>a[i])return {...base,state:'available',version:result.version};
+   if(i>=0&&b[i]>a[i])return {...base,state:'available',version:result.version,...(typeof result.notes==='string'&&result.notes?{notes:result.notes.slice(0,640)}:{})};
   }
   if(result?.state==='current')return {...base,state:'current'};
  }catch{}

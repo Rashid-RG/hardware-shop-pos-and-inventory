@@ -17,9 +17,9 @@ const stages=Object.freeze({
  'Downloading and verifying signed release':'preparation-download'
 });
 let lastStage='preparation-prerequisites';
-const progress=label=>{
+const progress=(label,percent)=>{
  if(Object.hasOwn(stages,label))lastStage=stages[label];
- emit({schema:1,type:'progress',label});
+ emit({schema:1,type:'progress',label,...(Number.isInteger(percent)?{percent}:{})});
 };
 try{
  if(process.platform!=='win32'||process.argv.length!==3)throw Error('Windows preparation only.');
@@ -53,7 +53,11 @@ try{
    const labels={'checking-signature':'Checking release signature',downloading:'Downloading update',staging:'Extracting verified release',building:'Preparing production build'};
    const timer=setInterval(()=>{
     const s=job.status(),label=labels[s.phase];
-    if(label&&label!==previous){previous=label;report(label);}
+    const percent=s.phase==='downloading'&&Number.isSafeInteger(s.totalBytes)&&s.totalBytes>0&&
+      Number.isSafeInteger(s.receivedBytes)&&s.receivedBytes>=0&&s.receivedBytes<=s.totalBytes
+      ?Math.floor(s.receivedBytes/s.totalBytes*100):undefined;
+    const key=label+':'+percent;
+    if(label&&key!==previous){previous=key;report(label,percent);}
    },500);
    try{await job.waitForIdle();return job.status();}finally{clearInterval(timer);await job.stop();}
   },onProgress:progress

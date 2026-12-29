@@ -91,7 +91,11 @@ export async function fetchSignedUpdate({feed, platform, currentVersion, expecte
    throw Error('Published update commit does not match the approved release.');
   }
  } else if (!isNewer(currentVersion, release.version)) return {available: false};
- if (output === undefined) return {available: true, version: release.version};
+ if (output === undefined) {
+  // Only signed, bounded plain text can reach either update surface.
+  const notes=typeof release.notes==='string'?release.notes.replace(/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' ').trim().slice(0,640):'';
+  return {available: true, version: release.version,...(notes?{notes}:{})};
+ }
 
  await mkdir(output, {mode: 0o700});
  try {
