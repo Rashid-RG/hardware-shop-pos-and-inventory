@@ -925,6 +925,9 @@ jobs:
       - name: Exercise writer checks and scheduler in temporary folders
         run: node --test tests/recovery-117.test.mjs tests/desktop-wake-116.test.mjs tests/desktop-connection-presentation.test.mjs tests/wake-background.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/writer-observation.test.mjs tests/wake-scheduler.test.mjs tests/desktop-idle-rearm.test.mjs tests/operational-background-guard.test.mjs tests/server-writer-lease-loss.test.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify daily backup timing, storage warnings and recovery source on Windows
+        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        run: node --test tests/installed-cloud-backup-policy.test.mjs tests/drive-status-ui.test.mjs tests/backup-health-ui.test.mjs
       - name: Check account device maintenance across interruption and remount
         if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
         run: node --test tests/cloud-account-automation.test.mjs tests/device-billing-continuity.test.mjs
