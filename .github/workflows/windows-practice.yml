@@ -16,7 +16,7 @@ jobs:
             tests/windows-practice
       - uses: actions/checkout@v4
         with:
-          ref: 7cf90964d705556eadfef12087258c2d0387013c
+          ref: c60fa3330401671c0321f3f56dfa0a70311ee183
           path: source
           persist-credentials: false
       - uses: actions/setup-node@v4

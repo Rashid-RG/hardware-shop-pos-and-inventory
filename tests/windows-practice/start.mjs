@@ -57,7 +57,7 @@ try{
    const url='http://127.0.0.1:'+port;
    app=spawn(process.execPath,['dist/server.cjs'],{stdio:'inherit',env:{...env,NODE_ENV:'production',DATABASE_URL:connectionString,PORT:String(port),
        ARS_LISTEN_HOST:'127.0.0.1',CORS_ALLOWED_ORIGINS:url,JWT_SECRET:randomBytes(48).toString('hex')}});
-   const login=await prepare(app,db,port);
+   const login=await prepare(app,db,port,ci);
    const page=await fetch(url,{redirect:'error'});
    assert(page.ok&&(await page.text()).includes('PRACTICE ONLY'));
    if(!ci){

@@ -1,7 +1,7 @@
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Windows CI only' }
 $source=(Resolve-Path source).Path
-if ((git -C $source rev-parse HEAD) -ne '7cf90964d705556eadfef12087258c2d0387013c') {throw 'Wrong application commit'}
+if ((git -C $source rev-parse HEAD) -ne 'c60fa3330401671c0321f3f56dfa0a70311ee183') {throw 'Wrong application commit'}
 $build=Join-Path $env:RUNNER_TEMP 'clean-practice'
 $trial=Join-Path $env:RUNNER_TEMP 'ars-trial-check'
 $deliver=Join-Path $env:GITHUB_WORKSPACE 'output'

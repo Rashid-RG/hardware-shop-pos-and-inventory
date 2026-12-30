@@ -28,5 +28,5 @@ Windows update/activation test is involved. Windows Sandbox uses RAM and CPU.
 Only the sample files are mapped read-only. The app uses the Windows build of
 the ERP server, local PostgreSQL and Edge in app mode, not the installed launcher.
 
-Source 7cf90964d705556eadfef12087258c2d0387013c
+Source c60fa3330401671c0321f3f56dfa0a70311ee183
 Practice payload SHA256 PAYLOAD_HASH
