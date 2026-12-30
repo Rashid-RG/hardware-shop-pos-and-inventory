@@ -1,3 +1,4 @@
+import {catalogRate,checkBillRate,checkSaleMode,cashTender} from '../src/utils/billingMode';
 import {allocateInvoiceNumber} from './invoiceSeries.mjs';
 import {initOperationalDatabaseIndexes} from './operationalDatabaseAudit';
 import {assertClearedCustomerChequeEvidence} from './customerChequeEvidence';
@@ -389,6 +390,7 @@ export const initDbTables = async () => {
       ALTER TABLE sales_transaction_items ADD COLUMN IF NOT EXISTS variant_unit TEXT;
       ALTER TABLE sales_transaction_items ADD COLUMN IF NOT EXISTS variant_sku TEXT;
       ALTER TABLE sales_transaction_items ADD COLUMN IF NOT EXISTS variant_barcode TEXT;
+      ALTER TABLE customers ADD COLUMN IF NOT EXISTS billing_mode TEXT CHECK (billing_mode IN ('retail','wholesale','dealer'));
       ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_limit NUMERIC(12,2) NOT NULL DEFAULT 0;
       ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_balance NUMERIC(12,2) NOT NULL DEFAULT 0;
       ALTER TABLE products ADD COLUMN IF NOT EXISTS internal_code TEXT;
@@ -675,6 +677,7 @@ export const loadStateFromNormalized = async (): Promise<any> => {
       address: row.address,
       loyaltyBalance: Number(row.loyalty_balance),
       purchaseCount: Number(row.purchase_count),
+      billingMode: row.billing_mode || undefined,
       creditLimit: Number(row.credit_limit || 0),
       creditBalance: Number(row.credit_balance || 0),
     })),
@@ -929,9 +932,9 @@ export const seedDatabase = async (initialState: any) => {
     // Customers
     for (const c of initialState.customers) {
       await client.query(
-        `INSERT INTO customers (id, shop_id, name, phone, email, address, loyalty_balance, purchase_count, credit_limit, credit_balance)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (id) DO NOTHING`,
-        [c.id, c.shopId || 'shop-main', c.name, c.phone || null, c.email || null, c.address || null, c.loyaltyBalance, c.purchaseCount, c.creditLimit || 0, c.creditBalance || 0]
+        `INSERT INTO customers (id, shop_id, name, phone, email, address, loyalty_balance, purchase_count, credit_limit, credit_balance, billing_mode)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (id) DO NOTHING`,
+        [c.id, c.shopId || 'shop-main', c.name, c.phone || null, c.email || null, c.address || null, c.loyaltyBalance, c.purchaseCount, c.creditLimit || 0, c.creditBalance || 0, c.billingMode || null]
       );
     }
 
@@ -1063,7 +1066,7 @@ export const updateProductWithAudit = async (
   try {
     await client.query('BEGIN');
     const locked = await client.query(
-      'SELECT quantity, variants_json, shared_stock_units FROM products WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+      'SELECT quantity, variants_json, shared_stock_units, selling_price, wholesale_price, dealer_price FROM products WHERE id = $1 AND shop_id = $2 FOR UPDATE',
       [product.id, product.shopId]
     );
     if (!locked.rowCount) throw new Error('Product not found in this shop.');
@@ -1109,6 +1112,18 @@ export const updateProductWithAudit = async (
        product.location || null, product.status || 'Active', JSON.stringify(variants),
        product.id, product.shopId]
     );
+    const rateSnapshot=(p:{sellingPrice:number;wholesalePrice?:number;dealerPrice?:number},rows:ProductVariant[])=>({
+      retail:p.sellingPrice,wholesale:p.wholesalePrice||0,dealer:p.dealerPrice||0,
+      variants:rows.map(v=>({id:v.id,retail:v.sellingPrice,wholesale:v.wholesalePrice||0,dealer:v.dealerPrice||0})).sort((a,b)=>a.id.localeCompare(b.id))
+    });
+    const prior=locked.rows[0];
+    const before=rateSnapshot({sellingPrice:Number(prior.selling_price),wholesalePrice:Number(prior.wholesale_price),dealerPrice:Number(prior.dealer_price)},oldVariants);
+    const after=rateSnapshot(product,variants);
+    if(JSON.stringify(before)!==JSON.stringify(after)){
+      await client.query(
+        "INSERT INTO activity_logs (id,shop_id,date,user_name,role,action,details) VALUES ($1,$2,NOW(),$3,$4,'Product prices changed',$5)",
+        ['rates-'+product.id+'-'+Date.now(),product.shopId,actor,role,JSON.stringify({productId:product.id,before,after})]);
+    }
     const delta = product.quantity - previousQty;
     if (delta !== 0) {
       await client.query(
@@ -1325,17 +1340,17 @@ export const insertSupplier = async (s: Supplier) => {
 
 export const insertCustomer = async (c: Customer) => {
   await pool.query(
-    `INSERT INTO customers (id, shop_id, name, phone, email, address, loyalty_balance, purchase_count, credit_limit, credit_balance)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-    [c.id, c.shopId || null, c.name, c.phone, c.email, c.address, c.loyaltyBalance || 0, c.purchaseCount || 0, c.creditLimit || 0, c.creditBalance || 0]
+    `INSERT INTO customers (id, shop_id, name, phone, email, address, loyalty_balance, purchase_count, credit_limit, credit_balance, billing_mode)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [c.id, c.shopId || null, c.name, c.phone, c.email, c.address, c.loyaltyBalance || 0, c.purchaseCount || 0, c.creditLimit || 0, c.creditBalance || 0, c.billingMode || null]
   );
 };
 
-/** Edit contact fields only; financial balances and historical invoice snapshots are immutable here. */
+/** Edit contacts and the default price list only; financial balances and historical invoice snapshots are immutable here. */
 export const updateCustomerContact = async (
   customerId: string,
   shopId: string,
-  details: Pick<Customer, 'name' | 'phone' | 'email' | 'address'>,
+  details: Pick<Customer, 'name' | 'phone' | 'email' | 'address'> & {billingMode?:Customer['billingMode']|''},
   actor: string,
   role: string,
   retainRevocation?:(scope:{shopId:string;customerId:string;preferenceRevision:string})=>Promise<unknown>
@@ -1344,9 +1359,10 @@ export const updateCustomerContact = async (
   try {
     await client.query('BEGIN');
     const updated = await client.query(
-      `UPDATE customers SET name=$1, phone=$2, email=$3, address=$4, updated_at=NOW()
+      `UPDATE customers SET name=$1, phone=$2, email=$3, address=$4, updated_at=NOW(),
+         billing_mode=CASE WHEN $7::text IS NULL THEN billing_mode ELSE NULLIF($7,'') END
        WHERE id=$5 AND shop_id=$6 RETURNING id`,
-      [details.name, details.phone, details.email, details.address, customerId, shopId]
+      [details.name, details.phone, details.email, details.address, customerId, shopId, details.billingMode??null]
     );
     if (!updated.rowCount) throw new Error('Customer not found in this shop.');
     await invalidateChangedCustomerEmail(client,shopId,customerId,details.email,actor,retainRevocation);
@@ -1354,7 +1370,7 @@ export const updateCustomerContact = async (
       `INSERT INTO activity_logs (id, shop_id, date, user_name, role, action, details)
        VALUES ($1,$2,NOW(),$3,$4,'Updated Customer',$5)`,
       ['customer-edit-' + customerId + '-' + Date.now(), shopId, actor, role,
-       'Updated customer contact details: ' + customerId]
+       'Updated customer contact details: ' + customerId + (details.billingMode===undefined?'':' · Price list '+(details.billingMode||'manual'))]
     );
     await client.query('COMMIT');
   } catch (error) {
@@ -1765,6 +1781,14 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         await client.query('COMMIT');return {replayed:true};
       }
     }
+    if(tx.wholesaleMeta?.billingMode){
+      checkSaleMode(tx.wholesaleMeta.billingMode,tx.customerId,tx.paymentMethod,tx.paymentStatus,
+        !!request,['Super Admin','Store Manager'].includes(cashierRole));
+      if(!tx.customerId || tx.total<=0 || tx.wholesaleMeta.lineMathVersion!==1)
+        throw Error('Invalid priced invoice.');
+      if(tx.paymentMethod==='Cash'&&cashTender(String(tx.cashReceived),tx.total).change!==tx.changeDue)
+        throw Error('Cash and change do not reconcile.');
+    }
     if(tx.wholesaleMeta?.lineMathVersion===1){
       if(![tx.subtotal,tx.tax,tx.discountAmount,tx.total].every(validStoredMoney)||tx.discountAmount>tx.subtotal||
         tx.items.some(item=>!Number.isSafeInteger(item.quantity)||item.quantity<1||!validStoredMoney(item.sellingPrice)||!validStoredMoney(item.costPrice??0)||!validStoredMoney(item.discount)||item.discount>100||!validStoredMoney(item.discountAmount??0)||
@@ -1838,13 +1862,26 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       }
       const variantsList = Array.isArray(dbProduct.variants_json) ? dbProduct.variants_json as ProductVariant[] : [];
 
+      const lockedVariant=variantsList.find(v=>v.id===item.variantId);
+      const lockedUnit=dbProduct.shared_stock_units?.units?.find((u:any)=>u.id===item.sellingUnitId);
+      const rates=lockedUnit??lockedVariant??{sellingPrice:Number(dbProduct.selling_price),
+        wholesalePrice:Number(dbProduct.wholesale_price),dealerPrice:Number(dbProduct.dealer_price)};
+      if(tx.wholesaleMeta?.billingMode){
+        try{
+          if((variantsList.length&&!lockedVariant)||(dbProduct.shared_stock_units&&!lockedUnit))throw Error();
+          checkBillRate(rates,tx.wholesaleMeta.billingMode,{
+            unitPrice:item.priceOverride?.standardPrice??item.sellingPrice,priceTier:item.priceOverride?.tier,
+            customUnitPrice:item.priceOverride?item.sellingPrice:undefined,priceOverrideReason:item.priceOverride?.reason
+          });
+        }catch{throw Error('Billing prices changed. Review the invoice again.');}
+      }
       if (item.priceOverride) {
         const override = item.priceOverride;
         const unit = dbProduct.shared_stock_units?.units?.find((u:any)=>u.id===item.sellingUnitId);
         const variant = variantsList.find(v=>v.id===item.variantId);
         const currentPrice = Number(unit?.sellingPrice ?? variant?.sellingPrice ?? dbProduct.selling_price);
         if (quotationId || !request || !['Super Admin','Store Manager'].includes(cashierRole) || !Number.isFinite(item.sellingPrice) || item.sellingPrice<=0 || item.sellingPrice>1_000_000_000 || Math.round(item.sellingPrice*100)/100!==item.sellingPrice || typeof override.reason!=='string' || override.reason.length>250 || !Number.isFinite(currentPrice) || Math.round(currentPrice*100)!==Math.round(override.standardPrice*100)) throw Error('Custom price authorization or catalog price changed.');
-        if(override.tier!==undefined&&(!unit||!['wholesale','dealer'].includes(override.tier)||sellingTierRate(unit,override.tier)!==item.sellingPrice))throw Error('Configured price tier changed. Reload product.');
+        if(override.tier!==undefined&&((!unit&&!tx.wholesaleMeta?.billingMode)||!['wholesale','dealer'].includes(override.tier)||catalogRate(rates,override.tier)!==item.sellingPrice))throw Error('Configured price tier changed. Reload product.');
       }
       let quoteTierPrice:number|undefined;
       if(item.quotationPriceTier!==undefined){
@@ -1929,7 +1966,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         tx.shopId || null,
         tx.invoiceNumber,
         tx.date,
-        tx.customerId || 'cust-walkin',
+        tx.customerId==='cust-walkin'&&tx.wholesaleMeta?.billingMode==='retail'?null:tx.customerId || 'cust-walkin',
         tx.customerName,
         tx.customerPhone || null,
         tx.customerAddress || null,
@@ -2081,7 +2118,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
     // Any stale draft revision rolls back the entire sale.
     if(retireDraft)await retireDraft(client);
     // Queue only the final sale snapshot. Existing request replays return above.
-    if(customerEmailHeldStaging()&&tx.shopId&&tx.customerId)await holdCustomerInvoiceEmail(client,{shopId:tx.shopId,customerId:tx.customerId,invoiceId:tx.id});
+    if(customerEmailHeldStaging()&&tx.shopId&&tx.customerId&&tx.customerId!=='cust-walkin')await holdCustomerInvoiceEmail(client,{shopId:tx.shopId,customerId:tx.customerId,invoiceId:tx.id});
     if(queueOwnerEmail)await queueOwnerEmail(client,{...tx,wholesaleMeta:savedWholesaleMeta,paymentStatus:mixedPlan?'PARTIALLY PAID':tx.paymentStatus});
     await client.query('COMMIT');
     tx.wholesaleMeta=savedWholesaleMeta;

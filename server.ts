@@ -136,6 +136,7 @@ import { renderArsPaymentReceiptPdf } from './src/utils/arsPaymentReceiptPdf';
 import { purchaseVariant } from './backend/purchaseVariant';
 import { parsePackagingDraft, initPackagingDrafts, activatePackaging, checkPackagingActivation, getPackagingDraft, savePackagingDraft, updatePackagingPrices, convertLegacyPackaging, listLegacyInvoiceLines, sharedStockActivationEnabled } from './backend/packagingDrafts';
 import { initSharedStockSchema } from './backend/sharedStock';
+import {catalogRate,checkBillRate,checkSaleMode,cashTender,isBillingMode} from './src/utils/billingMode';
 import { baseQuantity, sellingTierRate } from './src/utils/unitConversion';
 import { initPartialReceivingTables, receivePartialOrder } from './backend/partialReceiving';
 import {initImportShipmentTables} from './backend/importShipmentSchema';
@@ -2761,7 +2762,8 @@ const initPostgres = async (database:Pool|PoolClient=pool) => {
     ALTER TABLE sales_transaction_items ADD COLUMN IF NOT EXISTS variant_unit TEXT;
     ALTER TABLE sales_transaction_items ADD COLUMN IF NOT EXISTS variant_sku TEXT;
     ALTER TABLE sales_transaction_items ADD COLUMN IF NOT EXISTS variant_barcode TEXT;
-    ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_limit NUMERIC(12,2) NOT NULL DEFAULT 0;
+    ALTER TABLE customers ADD COLUMN IF NOT EXISTS billing_mode TEXT CHECK (billing_mode IN ('retail','wholesale','dealer'));
+      ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_limit NUMERIC(12,2) NOT NULL DEFAULT 0;
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_balance NUMERIC(12,2) NOT NULL DEFAULT 0;
     ALTER TABLE products ADD COLUMN IF NOT EXISTS internal_code TEXT;
     ALTER TABLE products ADD COLUMN IF NOT EXISTS qr_code TEXT;
@@ -3013,10 +3015,10 @@ const saveStateToNormalized = async (client: PoolClient, state: DBState) => {
   for (const customer of state.customers) {
     await client.query(
       `
-      INSERT INTO customers (id, shop_id, name, phone, email, address, loyalty_balance, purchase_count, credit_limit, credit_balance)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      INSERT INTO customers (id, shop_id, name, phone, email, address, loyalty_balance, purchase_count, credit_limit, credit_balance, billing_mode)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       `,
-      [customer.id, customer.shopId || null, customer.name, customer.phone, customer.email, customer.address, customer.loyaltyBalance, customer.purchaseCount, customer.creditLimit || 0, customer.creditBalance || 0]
+      [customer.id, customer.shopId || null, customer.name, customer.phone, customer.email, customer.address, customer.loyaltyBalance, customer.purchaseCount, customer.creditLimit || 0, customer.creditBalance || 0, customer.billingMode || null]
     );
   }
 
@@ -7065,6 +7067,9 @@ app.post('/api/products', requireRole(['Super Admin', 'Store Manager', 'Inventor
       normalizedPayload.sharedStockUnits=parsePackagingDraft(req.body.sharedStockUnits);
     }catch(error){return res.status(400).json({error:(error as Error).message});}
   }
+  if(!(normalizedPayload.sellingPrice>0)||normalizedPayload.variants?.some(v=>!(v.sellingPrice>0))||
+    normalizedPayload.sharedStockUnits?.units.some(u=>!(u.sellingPrice>0)))
+    return res.status(400).json({error:'New products require positive retail prices.'});
   const payloadError = validateProductPayload(normalizedPayload);
   if (payloadError) {
     return res.status(400).json({ error: payloadError });
@@ -7267,17 +7272,24 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   }else if(req.body.immediatePaymentConfirmed!==undefined)return res.status(400).json({error:'No mixed payment details supplied.'});
   if(creditTerms&&creditTerms.dueDate<reportDay(new Date()))return res.status(400).json({error:'Due date cannot precede the invoice date.'});
 
+  const mode=wholesaleMeta?.billingMode;
+  let walkIn=false;
+  try {
+    walkIn=checkSaleMode(mode,customerId,paymentMethod,paymentStatus,!!request,
+      ['Super Admin','Store Manager'].includes((req as AppRequest).authUser?.role||''));
+    if(wholesaleMeta?.receiptFormat!==undefined&&(!mode||!['thermal','thermal58','a4'].includes(wholesaleMeta.receiptFormat)))
+      throw Error('Invalid receipt format.');
+  }catch(error){return res.status(400).json({error:(error as Error).message});}
   // Sales Representative is explicitly selected from registered ARS staff.
   // The signed-in operator stays separate for internal audit purposes only.
   const rep = db.employees.find(employee =>
     employee.id === String(salesRepId || '') && employee.shopId === activeShopId);
-  if (!rep || !rep.name?.trim()) {
+  if ((mode!=='retail'||salesRepId) && (!rep || !rep.name?.trim())) {
     return res.status(400).json({ error: 'Select a registered Sales Representative for this invoice.' });
   }
 
-  // ARS distributes exclusively to registered trade customers.
-  // Enforce this on the server, not just with the browser's shop selector.
-  if (!customerId || customerId === 'cust-walkin') {
+  // No anonymous debt. Only an explicitly paid retail bill can use the walk-in identity.
+  if (!customerId || (customerId === 'cust-walkin'&&!walkIn)) {
     return res.status(400).json({ error: 'Select a registered wholesale customer shop before issuing an invoice.' });
   }
   // Checkout is always tied to the signed-in operator's active shop.
@@ -7287,7 +7299,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   if (customerId && customerId !== 'cust-walkin' && !checkoutCustomer) {
     return res.status(400).json({ error: 'Customer is not available in this shop' });
   }
-  const buyerName = checkoutCustomer?.name?.trim();
+  const buyerName = walkIn?'Walk-in Customer':checkoutCustomer?.name?.trim();
   if (!buyerName) {
     return res.status(400).json({ error: 'Wholesale buyer requires a valid registered shop name.' });
   }
@@ -7362,6 +7374,11 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
 
     const discountPct = Math.min(100, Math.max(0, Number(item.discount) || 0));
     const standardUnitPrice = sellingUnit ? sellingUnit.sellingPrice : targetVariant ? Number(targetVariant.sellingPrice || 0) : Number(dbProduct.sellingPrice || 0);
+    const rateSource=sellingUnit??targetVariant??dbProduct;
+    if(mode){
+      try{checkBillRate(rateSource,mode,item);}
+      catch(error){return res.status(409).json({error:dbProduct.name+': '+(error as Error).message});}
+    }
     let unitSellingPrice = standardUnitPrice;
     let priceOverride: { standardPrice: number; reason: string; tier?:'wholesale'|'dealer' } | undefined;
     if (item.customUnitPrice !== undefined || item.priceOverrideReason !== undefined || item.priceTier !== undefined) {
@@ -7372,8 +7389,8 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
       if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0 || price > 1_000_000_000 || roundMoney(price) !== price || (item.priceOverrideReason !== undefined && typeof item.priceOverrideReason !== 'string') || reason.length > 250) return res.status(400).json({error:'Enter a valid custom unit price. Optional reason must be at most 250 characters.'});
       unitSellingPrice = price;
       if(item.priceTier!==undefined){
-        if(!sellingUnit||!['wholesale','dealer'].includes(item.priceTier))return res.status(400).json({error:'Invalid configured price tier.'});
-        try{if(sellingTierRate(sellingUnit,item.priceTier)!==price)throw Error('Configured price changed. Reload product.');}
+        if((!sellingUnit&&!mode)||!['wholesale','dealer'].includes(item.priceTier))return res.status(400).json({error:'Invalid configured price tier.'});
+        try{if(catalogRate(rateSource,item.priceTier)!==price)throw Error('Configured price changed. Reload product.');}
         catch(error){return res.status(409).json({error:(error as Error).message});}
       }
       priceOverride = { standardPrice: standardUnitPrice, reason,...(item.priceTier!==undefined?{tier:item.priceTier}:{}) };
@@ -7461,6 +7478,13 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   if(!Number.isFinite(requestedInvoiceDiscount)||requestedInvoiceDiscount<0||requestedInvoiceDiscount>1_000_000_000||roundMoney(requestedInvoiceDiscount)!==requestedInvoiceDiscount)return res.status(400).json({error:'Enter a valid invoice discount with at most two decimal places.'});
   const appliedDiscount=appliedInvoiceDiscount(subtotal,requestedInvoiceDiscount);
   const { tax, total } = invoiceTotals(subtotal, shopProfile?.taxRate ?? db.settings.taxRate, appliedDiscount);
+  if(mode){
+    if(req.body.reviewedTotal!==total||total<=0)return res.status(409).json({error:'Review the current bill total before payment.'});
+    if(paymentMethod==='Cash'){
+      try{if(typeof cashReceived!=='number')throw Error('Confirm cash received.');cashTender(String(cashReceived),total);}
+      catch(error){return res.status(400).json({error:(error as Error).message});}
+    }
+  }
   const cashPaid = paymentMethod === 'Cash' ? Math.round(Number(cashReceived ?? total) * 100) / 100 : undefined;
   const cashChange = paymentMethod === 'Cash' ? Math.round(Math.max(0, (cashPaid ?? 0) - total) * 100) / 100 : undefined;
   const normalizedPaymentStatus = (paymentMethod === 'Credit Account' ? 'CREDIT SALE' : normalizePaymentStatus(paymentStatus))
@@ -7509,10 +7533,9 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     customerName: buyerName,
     customerPhone: checkoutCustomer?.phone || undefined,
     customerAddress: checkoutCustomer?.address || undefined,
-    customerId: checkoutCustomer.id,
+    customerId: walkIn?'cust-walkin':checkoutCustomer!.id,
     cashierName: (req as AppRequest).authUser?.name || 'System',
-    salesRepId: rep.id,
-    salesRepName: rep.name,
+    ...(rep?{salesRepId: rep.id, salesRepName: rep.name}:{}),
     items: completedItems,
     subtotal: Math.round(subtotal * 100) / 100,
     tax: tax,
@@ -7570,6 +7593,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     if(error instanceof Error&&error.message==='Saved invoice draft changed or access denied.')return res.status(409).json({error:error.message});
     if(error instanceof Error&&(error.message.startsWith('Credit sale blocked:')||error.message.startsWith('Credit limit exceeded.')))return res.status(409).json({error:error.message});
     if(error instanceof Error&&error.message==='Invoice request identifier already used for different details.')return res.status(409).json({error:error.message});
+    if(error instanceof Error&&error.message==='Billing prices changed. Review the invoice again.')return res.status(409).json({error:error.message});
     console.error('Checkout database transaction failed:', error);
     return res.status(500).json({error:'Invoice could not be saved. Check the server log and database schema before retrying.'});
   }
@@ -8357,7 +8381,7 @@ app.post('/api/admin/test-records/:operation',requireRole(['Super Admin']),requi
       'Cleanup blocked. Refresh and review the record, linked history and account access.'});
   }finally{c?.release();}
 });
-// Customer profile edits are deliberately limited to contact details.
+// Only managers may change a customer’s default price list.
 // Existing invoice snapshots, credit balances and payments are never rewritten.
 app.put('/api/customers/:id/profile', requireRole(['Super Admin', 'Store Manager']), async (req, res) => {
   const { activeShopId } = getActiveShopContext(db, req);
@@ -8366,7 +8390,11 @@ app.put('/api/customers/:id/profile', requireRole(['Super Admin', 'Store Manager
   if (customer.id === 'cust-walkin') {
     return res.status(400).json({ error: 'Default walk-in customer cannot be edited.' });
   }
+  const preference=req.body?.billingMode;
+  if(preference!==undefined&&preference!==''&&!isBillingMode(preference))
+    return res.status(400).json({error:'Invalid customer price list.'});
   const details = {
+    billingMode:preference,
     name: String(req.body?.name ?? '').trim(),
     phone: String(req.body?.phone ?? '').trim(),
     email: String(req.body?.email ?? '').trim(),

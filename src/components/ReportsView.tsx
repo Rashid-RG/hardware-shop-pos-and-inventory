@@ -128,7 +128,7 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
     const base = {filename:'ars-'+activeTab+'-'+fromDate+'-to-'+toDate,period:fromDate+' to '+toDate+(selectedCustomer?' | Customer: '+(customerName||selectedCustomer):' | All customers')};
     if(activeTab==='collections')return {...base,title:'Customer payment collections',headers:['Date','Receipt reference','Customer','Invoice','Method','Recorded by','Amount (LKR)'],rows:collections.map(p=>[reportDay(p.date),p.id,p.customerName,p.receiptSnapshot?.invoiceNumber||p.invoiceId||'Account payment',p.paymentMethod,p.createdBy||'Not recorded',p.amount]),moneyColumns:[6],summary:[{label:'Credit collections (LKR)',value:collectionTotal},{label:'Payment records',value:collections.length}]};
     const operationalNote='Operational estimate: excludes fully refunded invoices from totals; partial returns not deducted; missing historical costs may use catalogue estimates. Not reconciled accounting profit.';
-    if(activeTab==='sales') return {...base,title:'Sales performance report',period:base.period+' | '+operationalNote,csvPreamble:[['Scope',operationalNote]],headers:['Invoice','Date','Customer','Sales Representative','Items','Subtotal (LKR)','Tax (LKR)','Discount (LKR)','Invoice total incl. tax (LKR)','Estimated profit (LKR)','Payment','Status'],rows:filteredTx.map(t=>[t.invoiceNumber,reportDay(t.date),t.customerName,t.salesRepName||'Not recorded',t.items.length,t.subtotal,t.tax,t.discountAmount,t.total,calcProfit(t),t.paymentMethod,t.status||'Completed']),moneyColumns:[5,6,7,8,9],summary:[{label:'Invoice value incl. tax (LKR, excluding full refunds)',value:totalRevenue},{label:'Estimated gross profit (LKR)',value:totalProfit},{label:'Refunded invoices',value:refundCount},{label:'Invoices in report',value:filteredTx.length}]};
+    if(activeTab==='sales') return {...base,title:'Sales performance report',period:base.period+' | '+operationalNote,csvPreamble:[['Scope',operationalNote]],headers:['Invoice','Date','Customer','Sales Representative','Items','Subtotal (LKR)','Tax (LKR)','Discount (LKR)','Invoice total incl. tax (LKR)','Estimated profit (LKR)','Payment','Status','Billing prices'],rows:filteredTx.map(t=>[t.invoiceNumber,reportDay(t.date),t.customerName,t.salesRepName||'Not recorded',t.items.length,t.subtotal,t.tax,t.discountAmount,t.total,calcProfit(t),t.paymentMethod,t.status||'Completed',t.wholesaleMeta?.billingMode||'Item prices']),moneyColumns:[5,6,7,8,9],summary:[{label:'Invoice value incl. tax (LKR, excluding full refunds)',value:totalRevenue},{label:'Estimated gross profit (LKR)',value:totalProfit},{label:'Refunded invoices',value:refundCount},{label:'Invoices in report',value:filteredTx.length}]};
     if(activeTab==='products')return {...base,title:'Product performance report',period:base.period+' | '+operationalNote+' Before invoice-wide discounts.',csvPreamble:[['Scope',operationalNote+' Before invoice-wide discounts.']],headers:['Product','U/M','Qty Sold','Base Qty','Line sales (LKR)','Estimated profit (LKR)'],rows:productSales.map(p=>[p.name,p.unit,p.qty,p.factor===null?'Unverified':p.qty*p.factor,p.revenue,p.profit]),moneyColumns:[4,5],summary:[{label:'Product / unit groups',value:productSales.length},{label:'Product revenue before invoice discounts (LKR)',value:productSales.reduce((s,p)=>s+p.revenue,0)}]};
     return {...base,title:'Expense report',headers:['Date','Description','Category','Amount (LKR)'],rows:filteredExpenses.map(e=>[reportDay(e.date),e.desc,e.category,e.amount]),moneyColumns:[3],summary:[{label:'Total expenses (LKR)',value:totalExpenses},{label:'Expense records',value:filteredExpenses.length}]};
   };
@@ -200,6 +200,14 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
         </div>
 
         <div className="max-h-[58dvh] overflow-auto overscroll-contain">
+          {activeTab==='sales'&&<div className="flex flex-wrap gap-3 p-2 text-xs" aria-label="Invoice totals by pricing mode">
+            {['retail','wholesale','dealer','Item prices'].map(mode=>{
+              const sales=filteredTx.filter(t=>t.status!=='Refunded'&&(t.wholesaleMeta?.billingMode||'Item prices')===mode);
+              return sales.length?<div key={mode} className="rounded-lg bg-slate-100 px-3 py-2">
+                <span className="capitalize">{mode}</span> ({sales.length}) · <strong>Rs. {amount(sumMoney(sales.map(t=>t.total)))}</strong>
+              </div>:null;
+            })}
+          </div>}
           {activeTab === 'sales' && (
             <table className="w-full min-w-[780px] text-sm text-left">
               <thead className="sticky top-0 z-10 bg-slate-100 text-slate-600 uppercase tracking-wide text-xs">
@@ -224,7 +232,7 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
                     <tr key={t.id} className="hover:bg-slate-50/50">
                       <td className="px-4 py-2.5 font-mono text-indigo-600 font-semibold"><button type="button" aria-label={`View invoice ${t.invoiceNumber}`} onClick={()=>{if(taxConfig.activeShopId&&t.shopId===taxConfig.activeShopId)setInvoiceSelection({id:t.id,shopId:taxConfig.activeShopId});}} className="rounded text-left underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-indigo-500">{t.invoiceNumber}</button></td>
                       <td className="px-4 py-2.5 text-slate-500">{reportDay(t.date)}</td>
-                      <td className="px-4 py-2.5 font-medium text-slate-800">{t.customerName}</td>
+                      <td className="px-4 py-2.5 font-medium text-slate-800">{t.customerName}<div className="text-xs capitalize text-slate-500">{t.wholesaleMeta?.billingMode||'Item prices'}</div></td>
                       <td className="px-4 py-2.5 text-slate-500">{t.salesRepName || 'Not recorded'}</td>
                       <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-slate-900">Rs. {amount(t.total)}</td>
                       <td className={`px-4 py-2.5 text-right tabular-nums font-semibold ${p >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>

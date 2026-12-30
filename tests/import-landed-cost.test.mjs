@@ -90,7 +90,7 @@ test('wholesale import planner is exposed only to manager role in navigation', (
   const sidebar = readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(sidebar, /id: 'imports', label: 'Import Landed Costs', icon: Ship, roles: MANAGERS/);
-  assert.match(sidebar, /Wholesale Invoices/);
+  assert.match(sidebar, /id: 'pos', label: 'Billing & Invoices', icon: ShoppingCart, roles: SALES_ROLES/);
   assert.match(app, /<ImportCostPlanner/);
   assert.doesNotMatch(sidebar, /New Sale \/ POS/);
 });

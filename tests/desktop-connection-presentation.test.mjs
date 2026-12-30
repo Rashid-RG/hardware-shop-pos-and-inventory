@@ -90,6 +90,7 @@ test('a paid invoice confirmation cannot cross a billing pause, even after recon
  for(const scenario of ['normal','paused','resumed','uncertain']){
   let submitted=0,confirm,warning='';
   const deps={
+   billingMode:undefined,walkIn:false,retail:false,tender:{paid:10,change:0},tenderError:'',pricingIssue:()=>'',
    billingPaused:scenario==='paused',pauseGeneration:{current:0},cart:[{}],isSubmitting:false,
    checkoutUncertain:scenario==='uncertain',checkoutLock:{current:false},draftCanCheckout:true,
    prepareCheckout:async()=>({revision:'test'}),savedAction:{current:false},notify:{warning:text=>{warning=text;}},stockIssue:()=>null,
@@ -232,7 +233,7 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
   let submitting=false,uncertain=false,receipt,prints=0,audits=0,removed=0;
   const deps={
    readCheckoutReply:(pending,body)=>readCheckoutReply(pending,body,delayed?5:45000),
-   pauseGeneration:{current:0},AbortSignal,checkoutLock,pendingPrint,billingPaused:false,epson:{target:scenario==='epson'},activeShopName:'TEST',draftKey:'draft',
+   defaultPrintFormat:'a4',pauseGeneration:{current:0},AbortSignal,checkoutLock,pendingPrint,billingPaused:false,epson:{target:scenario==='epson'},activeShopName:'TEST',draftKey:'draft',
    setCheckoutUncertain:v=>{uncertain=v;},setIsSubmitting:v=>{submitting=v;},setReceiptModel:v=>{receipt=v;},
    createPrintWindow:()=>{
     previews++;

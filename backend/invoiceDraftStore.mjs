@@ -28,7 +28,7 @@ function optionalTexts(v,names,max=200){
  return Object.fromEntries(names.filter(k=>v[k]!==undefined).map(k=>[k,text(v[k],max)]));
 }
 const methods=['Cash','Credit Card','Debit Card','QR Code','Bank Transfer','Mobile Wallet','Credit Account'];
-const shipping=['transportCharges','deliveryCharges','warrantyInformation','dispatchMethod','vehicleNumber','deliveryNoteNumber','batchNumber','supplierReference','deliveryStatus'];
+const shipping=['billingMode','receiptFormat','cashTendered','transportCharges','deliveryCharges','warrantyInformation','dispatchMethod','vehicleNumber','deliveryNoteNumber','batchNumber','supplierReference','deliveryStatus'];
 const lineFields=['productId','sellingUnitId','variantId','quantity','discount','discountAmount','customUnitPrice','priceTier','priceOverrideReason','invoiceDescription','catalogUnitPrice','baseUnitsPerSaleUnit'];
 export function parseEditableInvoiceDraft(raw){
  keys(raw,['schema','lines','customerId','salesRepId','customerName','customerPhone','customerAddress','discountMode','discountInput','paymentMethod','invoiceAccountId','creditDueDate','creditEvidence','wholesaleMeta','chequeSelected','chequeRows','multipleChequeAmounts','mixedSelected','mixedCash','mixedBank','mixedCashAccount','mixedBankAccount']);
@@ -51,7 +51,10 @@ export function parseEditableInvoiceDraft(raw){
  for(const k of ['chequeSelected','multipleChequeAmounts','mixedSelected']){
   if(raw[k]!==undefined){if(typeof raw[k]!=='boolean')throw Error('Invalid invoice draft flag.');draft[k]=raw[k];}
  }
- if(raw.wholesaleMeta!==undefined){keys(raw.wholesaleMeta,shipping);draft.wholesaleMeta=optionalTexts(raw.wholesaleMeta,shipping,1000);}
+ if(raw.wholesaleMeta!==undefined){keys(raw.wholesaleMeta,shipping);
+  if(raw.wholesaleMeta.billingMode&&!['retail','wholesale','dealer'].includes(raw.wholesaleMeta.billingMode))throw Error('Invalid billing mode.');
+  if(raw.wholesaleMeta.receiptFormat&&!['thermal','thermal58','a4'].includes(raw.wholesaleMeta.receiptFormat))throw Error('Invalid receipt format.');
+  draft.wholesaleMeta=optionalTexts(raw.wholesaleMeta,shipping,1000);}
  if(raw.chequeRows!==undefined){
   if(!Array.isArray(raw.chequeRows)||raw.chequeRows.length>20)throw Error('Invalid draft cheque count.');
   draft.chequeRows=raw.chequeRows.map(row=>{

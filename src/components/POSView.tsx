@@ -1,3 +1,4 @@
+import {billingModes,isBillingMode,repriceInvoice,cashTender,catalogRate,checkBillRate,priceSource,type BillingMode} from '../utils/billingMode';
 import {CreditWarning} from './CustomerCheques';
 import {readDraftMutation,checkCheckoutOutcome,resolveInvoiceDraft,readCheckoutReply} from '../utils/checkoutOutcome.mjs';
 import {useEpsonPaper} from './useEpsonPaper';
@@ -162,7 +163,7 @@ export default function POSView({
   const isWholesaleShop = String(activeShopProfile?.id || '') === 'shop-2'
     || normalizedShopName.includes('wholesale')
     || normalizedShopName.includes('ars pvt') || isArsPrintBrand(activeShopName);
-  const effectivePrintFormat: 'a4' | 'thermal' = isWholesaleShop ? 'a4' : (printFormat === 'thermal' ? 'thermal' : 'a4');
+  const defaultPrintFormat: 'a4' | 'thermal' = isWholesaleShop ? 'a4' : (printFormat === 'thermal' ? 'thermal' : 'a4');
   const printableShopLogoUrl = shopLogoUrl
     ? (() => {
         try {
@@ -251,7 +252,7 @@ export default function POSView({
   const [discountInput, setDiscountInput] = useState<string>(restoredDraft?.discountInput || '0');
   const managerFinancialPosting=['Super Admin','Store Manager'].includes(currentRole);
   const restoredPayment=restoreLocalInvoicePayment(restoredDraft,managerFinancialPosting);
-  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Credit Card' | 'Debit Card' | 'QR Code' | 'Bank Transfer' | 'Mobile Wallet' | 'Credit Account'>(restoredPayment.method);
+  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Credit Card' | 'Debit Card' | 'QR Code' | 'Bank Transfer' | 'Mobile Wallet' | 'Credit Account'>(!restoredDraft&&selectedCustomer.billingMode==='retail'?'Cash':restoredPayment.method);
   const [chequeSelected,setChequeSelected]=useState<boolean>(managerFinancialPosting&&restoredDraft?.chequeSelected===true);
   type ChequeDraft={chequeNumber:string;issuingBank:string;drawerName:string;dueDate:string;note:string;amount:string};
   const blankCheque=():ChequeDraft=>({chequeNumber:'',issuingBank:'',drawerName:'',dueDate:'',note:'',amount:''});
@@ -291,7 +292,7 @@ export default function POSView({
     }).catch(e=>{if(!controller.signal.aborted)setInvoiceAccountsError(e.message);}).finally(()=>{if(!controller.signal.aborted)setInvoiceAccountsLoading(false);});
     return ()=>controller.abort();
   },[needsInvoiceAccount,mixedCheckout,paymentMethod,authFetch]);
-  const [wholesaleMetaDraft, setWholesaleMetaDraft] = useState({
+  const [wholesaleMetaDraft, setWholesaleMetaDraft] = useState<Record<string,string>>({
     transportCharges: '',
     deliveryCharges: '',
     warrantyInformation: '',
@@ -301,8 +302,35 @@ export default function POSView({
     batchNumber: '',
     supplierReference: '',
     deliveryStatus: '',
+    ...(!restoredDraft&&selectedCustomer.billingMode&&(isAdminSeller||selectedCustomer.billingMode==='retail')
+       ?{billingMode:selectedCustomer.billingMode,receiptFormat:selectedCustomer.billingMode==='retail'?'thermal':'a4'}:{}),
     ...restoredDraft?.wholesaleMeta,
   });
+  const billingMode=isBillingMode(wholesaleMetaDraft.billingMode)?wholesaleMetaDraft.billingMode:undefined;
+  const retail=billingMode==='retail';
+  const walkIn=retail&&!selectedCustomer.id;
+  const receiptFormat=wholesaleMetaDraft.receiptFormat==='thermal58'?'thermal58':wholesaleMetaDraft.receiptFormat==='thermal'?'thermal':
+    wholesaleMetaDraft.receiptFormat==='a4'?'a4':retail?'thermal':defaultPrintFormat;
+  const catalogLabel=(source:Parameters<typeof catalogRate>[0])=>{
+    try{return formatMoney(billingMode?catalogRate(source,billingMode):source.sellingPrice);}
+    catch{return 'Price missing';}
+  };
+  const switchMode=async(mode:BillingMode)=>{
+    if(billingPaused||checkoutLock.current||checkoutUncertain||isSubmitting||savedAction.current||savedBusy)return false;
+    if(mode==='retail'&&!selectedCustomer.id&&(chequeSelected||mixedSelected||creditDueDate||creditEvidence)){
+      notify.warning('Clear credit arrangements or select a registered customer before switching.');return false;
+    }
+    try{
+      const next=repriceInvoice(cart,mode,isAdminSeller,products);
+      if(cart.some(line=>!line.priceTier&&line.customUnitPrice!==undefined)&&
+        !await confirmation.ask({title:'Replace agreed prices?',message:'Switching to '+mode+' replaces manually agreed prices on this bill. Quantities and discounts stay the same.',confirmLabel:'Replace prices'}))return false;
+      if(checkoutLock.current||savedAction.current)return false;
+      setCart(next);
+      setWholesaleMetaDraft(old=>({...old,billingMode:mode,receiptFormat:mode==='retail'?'thermal':'a4',cashTendered:''}));
+      if(mode==='retail'&&paymentMethod==='Credit Account'&&!chequeSelected&&!mixedSelected&&!creditDueDate&&!creditEvidence)setPaymentMethod('Cash');
+      return true;
+    }catch(error){notify.warning((error as Error).message);return false;}
+  };
   const persistDraft = (pending = checkoutUncertain, requestBody = pendingCheckoutBody, printAfterSave=pendingPrint) => {
     if (!draftKey) return false;
     try {
@@ -321,6 +349,7 @@ export default function POSView({
 
   // Completed transaction receipt modal
   const [receiptModel, setReceiptModel] = useState<SalesTransaction | null>(null);
+  const effectivePrintFormat=receiptModel?(receiptModel.wholesaleMeta?.receiptFormat??defaultPrintFormat):receiptFormat;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isReviewOpen, setIsReviewOpen] = useState(false);
 
@@ -702,7 +731,7 @@ export default function POSView({
 
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [products, cart, selectedVariantByProduct,isSubmitting,checkoutUncertain]);
+  }, [products, cart, selectedVariantByProduct,isSubmitting,checkoutUncertain,billingMode,isAdminSeller]);
 
   const getCartKey = (item: CartItem) => `${item.product.id}::${item.sellingUnitId ? 'unit:'+item.sellingUnitId : item.variantId || 'base'}`;
 
@@ -850,6 +879,14 @@ export default function POSView({
     const requestedVariantId = variant?.id;
     variant = requestedVariantId ? product.variants?.find(v => v.id === requestedVariantId) : getSelectedVariant(product);
     if (requestedVariantId && !variant) { notify.warning(product.name + ': selected variant is no longer available.'); return false; }
+    const configuredTier=billingMode&&billingMode!=='retail'?billingMode:undefined;
+    if(billingMode){
+      try{
+        const rate=catalogRate(priceSource(product,variant?.id,sellingUnitId||getDefaultSellingUnit(product)?.id),billingMode);
+        if(configuredTier&&!isAdminSeller)throw Error('Manager access is required.');
+        if(configuredTier)customPrice=rate;
+      }catch(error){notify.warning(product.name+': '+(error as Error).message);return false;}
+    }
     const available = availableToAdd(product, variant, cart, sellingUnitId);
     if (!Number.isSafeInteger(requestedQty) || requestedQty < 1 || requestedQty > available) { notify.warning(product.name + ': only ' + available + ' available to add.'); return false; }
     if (product.sharedStockUnits) {
@@ -859,7 +896,7 @@ export default function POSView({
       if (existing && (existing.customUnitPrice ?? unit.sellingPrice)!==(customPrice ?? unit.sellingPrice)) { notify.warning('This unit is already on the invoice at another price. Use the same rate or edit its existing line price and quantity.'); return false; }
       const next: CartItem[] = existing ? cart.map(entry=>entry===existing?{...entry,quantity:entry.quantity+requestedQty}:entry) : [...cart,{
         product, quantity:requestedQty, discount:0, sellingUnitId:unit.id, variantUnit:unit.label,
-        unitPrice:unit.sellingPrice, customUnitPrice:customPrice, priceOverrideReason:customPrice!==undefined?reason?.trim():undefined, unitCostPrice:moneyTimesQuantity(product.costPrice,unit.baseUnits),
+        unitPrice:unit.sellingPrice, priceTier:configuredTier, customUnitPrice:customPrice, priceOverrideReason:customPrice!==undefined?reason?.trim():undefined, unitCostPrice:moneyTimesQuantity(product.costPrice,unit.baseUnits),
         invoiceDescription:String(product.description || product.longDescription || '').trim().slice(0,250)
       }];
       if (!fitsSharedStock(product,next)) { notify.warning('Insufficient shared stock.'); return; }
@@ -895,7 +932,7 @@ export default function POSView({
         variantSku: resolvedVariant?.sku,
         variantBarcode: resolvedVariant?.barcode,
         unitPrice: resolvedVariant?.sellingPrice ?? product.sellingPrice,
-        customUnitPrice: customPrice,
+        priceTier:configuredTier, customUnitPrice: customPrice,
         priceOverrideReason: customPrice !== undefined ? reason?.trim() : undefined,
         unitCostPrice: resolvedVariant?.costPrice,
       },
@@ -930,7 +967,7 @@ export default function POSView({
     const existing = cart.filter(line=>line.product.id===pickerProduct.id);
     const plan=planSharedUnitAddition(pickerProduct.sharedStockUnits,pickerProduct.quantity,
       existing.map(line=>({unitId:line.sellingUnitId || '',quantity:line.quantity})),
-      pickerProduct.sharedStockUnits.units.map(u=>({unitId:u.id,quantity:pickerQuantities[u.id] ?? '',rate:pickerRates[u.id] ?? '',tier:pickerTiers[u.id]??'standard'})),isAdminSeller);
+      pickerProduct.sharedStockUnits.units.map(u=>({unitId:u.id,quantity:pickerQuantities[u.id] ?? '',rate:pickerRates[u.id] ?? '',tier:billingMode?(retail?'standard':billingMode):pickerTiers[u.id]??'standard'})),isAdminSeller);
     for(const line of plan.lines){
       const prior=existing.find(item=>item.sellingUnitId===line.unit.id);
       if(prior && ((prior.customUnitPrice ?? prior.unitPrice ?? line.unit.sellingPrice)!==line.rate || (prior.priceTier??'standard')!==line.tier))
@@ -984,11 +1021,13 @@ export default function POSView({
     const existing = cart.find(entry => entry.product.id === product.id && entry.variantId === variant.id);
     if (existing) { notify.warning('This selling unit is already on the invoice. Adjust its quantity separately.'); return; }
     if (Number(variant.quantity) < item.quantity) { notify.warning('Insufficient stock for the selected selling unit.'); return; }
-    setCart(current => current.map(entry => getCartKey(entry) === itemKey ? {
+    const next=cart.map(entry => getCartKey(entry) === itemKey ? {
       ...entry, product, variantId: variant.id, variantName: variant.name, variantUnit: variant.unit,
       variantSku: variant.sku, variantBarcode: variant.barcode, unitPrice: variant.sellingPrice, customUnitPrice:undefined, priceOverrideReason:undefined,
       unitCostPrice: variant.costPrice, discount: 0, discountAmount: 0,
-    } : entry));
+    } : entry);
+    try{setCart(next.map((line,i)=>billingMode&&cart[i]===item?repriceInvoice([line],billingMode,isAdminSeller,products)[0]:line));}
+    catch(error){notify.warning((error as Error).message);}
   };
 
   const changeSharedSellingUnit = (itemKey: string, unitId: string) => {
@@ -1002,7 +1041,8 @@ export default function POSView({
     const next = cart.map(entry=>entry===item?{...entry,product,sellingUnitId:unit.id,variantUnit:unit.label,
       unitPrice:unit.sellingPrice,customUnitPrice:undefined,priceTier:undefined,priceOverrideReason:undefined,unitCostPrice:moneyTimesQuantity(product.costPrice,unit.baseUnits),discount:0,discountAmount:0}:entry);
     if (!fitsSharedStock(product,next)) { notify.warning('Insufficient shared stock for this unit.'); return; }
-    setCart(next);
+    try{setCart(next.map((line,i)=>billingMode&&cart[i]===item?repriceInvoice([line],billingMode,isAdminSeller,products)[0]:line));}
+    catch(error){notify.warning((error as Error).message);}
   };
 
   // Modify cart item quantity
@@ -1070,6 +1110,23 @@ export default function POSView({
       ? moneyPercent(subtotal, Math.min(100, normalizedDiscountInput))
       : normalizedDiscountInput);
   const { tax, total } = invoiceTotals(subtotal, taxConfig.taxRate, cashDiscount);
+  let tender={paid:total,change:0},tenderError='';
+  if(billingMode&&paymentMethod==='Cash'){
+    try{tender=cashTender(wholesaleMetaDraft.cashTendered||'',total);}
+    catch(error){tenderError=(error as Error).message;}
+  }
+  const pricingIssue=()=>{
+    if(!billingMode)return '';
+    try{
+      for(const line of cart){
+        const current=products.find(p=>p.id===line.product.id&&p.shopId===taxConfig.activeShopId);
+        if(!current)throw Error('Product is no longer available.');
+        checkBillRate(priceSource(current,line.variantId,line.sellingUnitId),billingMode,line);
+      }
+      if(total<=0)return 'Check the invoice total before payment.';
+    }catch(e){return (e as Error).message;}
+    return '';
+  };
   const chequeAllocations=chequeRows.map(({amount,...details})=>({...details,amount:multipleChequeAmounts?Number(amount):total}));
   const chequePendingCents=chequeAllocations.reduce((sum,row)=>sum+Math.round(row.amount*100),0);
   const immediateCandidates=[{method:'Cash' as const,accountId:mixedCashAccount,amount:Number(mixedCash||0)},{method:'Bank Transfer' as const,accountId:mixedBankAccount,amount:Number(mixedBank||0)}];
@@ -1361,7 +1418,9 @@ export default function POSView({
     const copyLabel = printMeta?.copyType || 'Original Copy';
     const watermarkLabel = printMeta?.watermarkText || copyLabel.toUpperCase();
 
-    if (effectivePrintFormat === 'thermal') {
+    const paper=tx.wholesaleMeta?.receiptFormat??defaultPrintFormat;
+    if (paper==='thermal'||paper==='thermal58') {
+      const paperWidth=paper==='thermal58'?58:80;
       const thermalRows = tx.items
         .map((itm) => {
           const discountPct = Number(itm.discount || 0);
@@ -1390,8 +1449,8 @@ export default function POSView({
             <meta charset="utf-8" />
             <title>Receipt ${escapeHtml(tx.invoiceNumber)}</title>
             <style>
-              @page { size: 80mm 220mm; margin: 2mm; }
-              html, body { width: 80mm; margin: 0; padding: 0; }
+              @page { size: ${paperWidth}mm 220mm; margin: 2mm; }
+              html, body { width: ${paperWidth-4}mm; margin: 0; padding: 0; }
               body {
                 font-family: 'Courier New', monospace;
                 color: #111;
@@ -1401,7 +1460,8 @@ export default function POSView({
                 background: #fff;
               }
               .receipt {
-                width: 76mm;
+                width: ${paperWidth-4}mm;
+                overflow-wrap: anywhere;
                 margin: 0 auto;
                 padding: 4mm 2mm 3mm;
                 box-sizing: border-box;
@@ -1524,7 +1584,7 @@ export default function POSView({
               <div class="meta-grid">
                 <div><strong>Invoice:</strong> ${escapeHtml(tx.invoiceNumber)}</div>
                 <div><strong>Date:</strong> ${escapeHtml(new Date(tx.date).toLocaleString())}</div>
-                <div><strong>Sales Representative:</strong> ${escapeHtml(tx.salesRepName || 'Not recorded')}</div>
+                ${tx.salesRepName?`<div><strong>Sales Representative:</strong> ${escapeHtml(tx.salesRepName)}</div>`:''}
               </div>
               <div class="customer-line">
                 <div><strong>Customer:</strong> ${escapeHtml(tx.customerName)}</div>
@@ -1542,7 +1602,8 @@ export default function POSView({
               <div class="sum-row"><span>Tax</span><strong>${escapeHtml(formatMoney(tx.tax))}</strong></div>
               <div class="sum-row grand"><span>Total</span><strong>${escapeHtml(formatMoney(tx.total))}</strong></div>
 
-              <div class="sign-wrap">
+              ${tx.paymentMethod==='Cash'&&tx.cashReceived!=null?`<div class="sum-row"><span>Cash received</span><strong>${escapeHtml(formatMoney(tx.cashReceived))}</strong></div><div class="sum-row"><span>Change</span><strong>${escapeHtml(formatMoney(tx.changeDue??0))}</strong></div>`:''}
+              ${tx.wholesaleMeta?.billingMode==='retail'?'':`<div class="sign-wrap">
                 <div class="sig-box">
                   <div class="sig-line">________________</div>
                   <div>Sales Representative</div>
@@ -1553,8 +1614,7 @@ export default function POSView({
                   <div>RUBBER STAMP</div>
                   <div>${escapeHtml(activeShopName)}</div>
                 </div>
-              </div>
-
+              </div>`}
               <div class="center muted" style="margin-top: 8px;">${invoiceFooter.goods}<br>${invoiceFooter.thanks}<br><small>${invoiceFooter.credit}</small></div>
             </section>
             <script>
@@ -1673,14 +1733,19 @@ export default function POSView({
     if(billingPaused)return;
     const atConfirmation=pauseGeneration?.current;
     if (cart.length === 0 || isSubmitting || checkoutUncertain || checkoutLock.current) return;
+    if(!billingMode&&selectedCustomer.billingMode&&selectedCustomer.billingMode!=='retail'&&!isAdminSeller){
+      notify.warning('This customer has trade pricing. Ask a manager or select Retail explicitly.');return;
+    }
     if(!draftCanCheckout||savedAction.current){notify.warning('Resolve the saved invoice draft before checkout.');return;}
     const issue = stockIssue(cart);
     if (issue) { notify.warning(issue); setIsReviewOpen(false); return; }
-    if (!selectedCustomer.id || !customers.some((customer) => customer.id === selectedCustomer.id && customer.id !== 'cust-walkin' && customer.shopId === taxConfig.activeShopId)) {
+    const billingIssue=pricingIssue()||tenderError;
+    if(billingIssue){notify.warning(billingIssue);return;}
+    if (!walkIn&&(!selectedCustomer.id || !customers.some((customer) => customer.id === selectedCustomer.id && customer.id !== 'cust-walkin' && customer.shopId === taxConfig.activeShopId))) {
       notify.warning('Select a registered wholesale customer shop before creating the invoice. Add new shops in Customers.');
       return;
     }
-    if (!activeSalesReps.some(rep => rep.id === selectedSalesRepId)) {
+    if ((!retail||selectedSalesRepId)&&!activeSalesReps.some(rep => rep.id === selectedSalesRepId)) {
       notify.warning('Select the Sales Representative responsible for this invoice.');
       return;
     }
@@ -1691,7 +1756,7 @@ export default function POSView({
     if(mixedCheckout&&mixedPlan&&!await confirmation.ask({title:'Confirm mixed-payment invoice',message:'Confirm that the listed cash and bank funds have actually been received. Pending cheques remain outstanding until cleared. Invoice, receipts and cheques will be saved together.',confirmLabel:printAfterSave?'Save & print':'Save invoice',facts:[...immediateAllocations.map(row=>({label:row.method+' · '+(invoiceAccounts.find(a=>a.id===row.accountId)?.name||''),value:formatMoney(row.amount)})),{label:'Pending cheques',value:formatMoney(mixedPlan.pendingCents/100)},{label:'Other credit',value:formatMoney(mixedPlan.otherCreditCents/100)},{label:'Outstanding at issue',value:formatMoney(mixedPlan.outstandingCents/100)}]}))return;
     if(directCheque&&!mixedCheckout&&!await confirmation.ask({title:'Register pending cheques and invoice',message:'Pending cheques are not cleared funds. All cheques and the invoice are recorded together; the full invoice remains outstanding until payments clear.',confirmLabel:printAfterSave?'Save & print':'Save invoice',facts:[{label:'Number of cheques',value:String(chequeRows.length)},{label:'Pending cheque total',value:formatMoney(chequePendingCents/100)},{label:'Other credit',value:formatMoney(chequeCreditRemainder)},{label:'Total outstanding',value:formatMoney(total)}]}))return;
     if(needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0)){notify.warning('Select an active receiving account for the paid invoice.');return;}
-    if (paymentMethod !== 'Credit Account' && !await confirmation.ask({title:'Confirm payment received',message:'Confirm that full payment has already been received. Otherwise choose Pay later.',confirmLabel:printAfterSave?'Confirm & print':'Confirm & save',facts:[{label:'Amount received',value:formatMoney(total)},{label:'Payment method',value:paymentMethod},...(selectedInvoiceAccount?[{label:'Receiving account',value:selectedInvoiceAccount.name}]:[])]})) return;
+    if (paymentMethod !== 'Credit Account' && !await confirmation.ask({title:'Confirm payment received',message:'Confirm that full payment has already been received. Otherwise choose Pay later.',confirmLabel:printAfterSave?'Confirm & print':'Confirm & save',facts:[{label:'Invoice total',value:formatMoney(total)},...(tender.change?[{label:'Cash received',value:formatMoney(tender.paid)},{label:'Change due',value:formatMoney(tender.change)}]:[]),{label:'Payment method',value:paymentMethod},...(selectedInvoiceAccount?[{label:'Receiving account',value:selectedInvoiceAccount.name}]:[])]})) return;
     if(atConfirmation!==pauseGeneration?.current){
       notify.warning('The connection changed. Check any payment already received before confirming this invoice again.');
       return;
@@ -1703,7 +1768,8 @@ export default function POSView({
     if(!prepared||atConfirmation!==pauseGeneration?.current||checkoutLock.current)return;
     const requestBody=JSON.stringify({requestId:prepared.revision,draftRevision:prepared.revision,recoveryVersion:1,
           cartItems: cart,
-          customerId: selectedCustomer.id,
+          customerId: walkIn?'cust-walkin':selectedCustomer.id,
+          reviewedTotal:billingMode?total:undefined,
           customerName: (billingCustomerName || '').trim() || selectedCustomer.name,
           customerPhone: (billingCustomerPhone || '').trim() || undefined,
           customerAddress: (billingCustomerAddress || '').trim() || undefined,
@@ -1718,6 +1784,7 @@ export default function POSView({
             ? 'CREDIT SALE'
             : 'PAID',
           wholesaleMeta: {
+            billingMode,receiptFormat:billingMode?receiptFormat:undefined,
             invoiceDiscountMode: discountMode,
             invoiceDiscountPercent: discountMode === 'percent' ? Math.min(100, normalizedDiscountInput) : undefined,
             ...(isWholesaleShop ? {
@@ -1733,7 +1800,7 @@ export default function POSView({
               } : {}),
           },
           discountAmount: cashDiscount,
-          cashReceived: paymentMethod === 'Cash' ? total : undefined,
+          cashReceived: paymentMethod === 'Cash' ? tender.paid : undefined,
 
     });
     if (!persistDraft(true,requestBody,printAfterSave)) {
@@ -1750,7 +1817,8 @@ export default function POSView({
     checkoutLock.current=true;
     setCheckoutUncertain(true);
     const submittedAt=pauseGeneration?.current;
-    const direct=!!epson.target&&printAfterSave;
+    const submittedFormat=JSON.parse(requestBody)?.wholesaleMeta?.receiptFormat??defaultPrintFormat;
+    const direct=submittedFormat==='a4'&&!!epson.target&&printAfterSave;
     let printWindow:Window|null=null;
     let confirmedInvoice='';
     const closePreview=()=>{try{printWindow?.close();}catch{/* A closed preview cannot change checkout. */}};
@@ -1987,14 +2055,14 @@ export default function POSView({
             const displayUnit = unitAvailability.find(row=>row.unit.id===getDefaultSellingUnit(p)?.id && row.remaining>0) || unitAvailability.find(row=>row.remaining>0) || unitAvailability[0];
             const activeStock = displayUnit ? displayUnit.remaining : availableToAdd(p, selectedVariant);
             const activeReorderLevel = Number(selectedVariant?.reorderLevel ?? p.reorderLevel);
-            const activePrice = Number(displayUnit?.unit.sellingPrice ?? selectedVariant?.sellingPrice ?? p.sellingPrice);
+            const activePrice = catalogLabel(displayUnit?.unit ?? selectedVariant ?? p);
             const isLowStock = (p.sharedStockUnits ? unitAvailability.reduce((max,row)=>Math.max(max,row.remaining*row.unit.baseUnits),0) : activeStock) <= activeReorderLevel;
             const isOut = activeStock <= 0;
 
             if(wholesaleLayout)return <div key={p.id} id={`pos-product-${p.id}`} className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs">
               {sanitizeImageSrc(p.imageUrl)&&<BillingProductPhoto product={p} compact/>}
               <div className="min-w-0 flex-1"><p className="font-semibold break-words text-slate-900">{p.name}</p><p className="break-all text-slate-500">{p.sku}</p>
-              {p.sharedStockUnits?<div className="mt-1 flex flex-wrap gap-x-2 gap-y-1">{unitAvailability.map(row=><span key={row.unit.id} className="text-slate-600">{row.unit.label}: <strong>{row.remaining}</strong> · {formatMoney(row.unit.sellingPrice)}</span>)}</div>:<p className="mt-1 text-slate-600">Available: {activeStock} · {formatMoney(activePrice)}</p>}
+              {p.sharedStockUnits?<div className="mt-1 flex flex-wrap gap-x-2 gap-y-1">{unitAvailability.map(row=><span key={row.unit.id} className="text-slate-600">{row.unit.label}: <strong>{row.remaining}</strong> · {catalogLabel(row.unit)}</span>)}</div>:<p className="mt-1 text-slate-600">Available: {activeStock} · {activePrice}</p>}
               {!!p.variants?.length&&<select aria-label={'Variant for '+p.name} value={selectedVariant?.id||''} onChange={e=>setSelectedVariantByProduct(old=>({...old,[p.id]:e.target.value}))} className="mt-1 max-w-full rounded border p-1">{p.variants.map(v=><option key={v.id} value={v.id}>{v.name} ({v.unit})</option>)}</select>}
               </div><button type="button" disabled={isOut||isSubmitting||checkoutUncertain} onClick={()=>openUnitPicker(p,selectedVariant)} className="shrink-0 rounded bg-[#182a45] px-3 py-2 font-semibold text-white disabled:opacity-40" aria-label={'Add '+p.name}>{isOut?'Out':'Add'}</button>
             </div>;
@@ -2062,7 +2130,7 @@ export default function POSView({
 
                 <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap gap-1 items-center justify-between">
                   <span className="text-sm font-bold text-slate-950 font-mono">
-                    {formatMoney(activePrice)}{displayUnit && <span className="ml-1 text-[10px] font-normal">/ {displayUnit.unit.label}</span>}
+                    {activePrice}{displayUnit && <span className="ml-1 text-[10px] font-normal">/ {displayUnit.unit.label}</span>}
                   </span>
                   <span
                     className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
@@ -2110,9 +2178,16 @@ export default function POSView({
               <p className="font-medium text-slate-800">Operator: <span className="text-indigo-600 font-semibold">{cashierName}</span></p>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
+              {retail&&selectedCustomer.id&&<button type="button" className="rounded-lg border p-2 text-xs font-semibold" disabled={isSubmitting||checkoutUncertain||savedBusy}
+                onClick={()=>{
+                  if(chequeSelected||mixedSelected||creditDueDate||creditEvidence){notify.warning('Clear credit arrangements before switching to walk-in.');return;}
+                  setSelectedCustomer({id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
+                  setPaymentMethod('Cash');
+                  setWholesaleMetaDraft(old=>({...old,cashTendered:''}));
+                }}>Use walk-in</button>}
               <button type="button" id="pos-new-invoice" disabled={isSubmitting||checkoutUncertain||savedBusy} onClick={()=>window.dispatchEvent(new Event('ars:new-invoice'))} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-50 disabled:opacity-40"><Plus className="h-4 w-4" aria-hidden="true"/>New invoice</button>
             <div className="bill-layout p-1 px-2.5 bg-slate-50 rounded-md border border-slate-150 text-slate-600 text-[11px] font-mono">
-              <div role="group" aria-label="Billing layout" className="hidden lg:flex gap-1">{(['wholesale','grid','quick'] as const).map(mode=><button key={mode} type="button" aria-pressed={billingLayout===mode} onClick={()=>{setBillingLayout(mode);setActiveMobileView('cart');setShowInvoiceProducts(false);}} className={'rounded px-2 py-1 font-semibold '+(billingLayout===mode?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-200')}>{({wholesale:'Wholesale',grid:'Product grid',quick:'Quick billing'})[mode]}</button>)}</div>
+              <div role="group" aria-label="Billing layout" className="hidden lg:flex gap-1">{(['wholesale','grid','quick'] as const).map(mode=><button key={mode} type="button" aria-pressed={billingLayout===mode} onClick={()=>{setBillingLayout(mode);setActiveMobileView('cart');setShowInvoiceProducts(false);}} className={'rounded px-2 py-1 font-semibold '+(billingLayout===mode?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-200')}>{({wholesale:'Invoice list',grid:'Product grid',quick:'Quick billing'})[mode]}</button>)}</div>
               <span className="lg:hidden">Invoice</span>
             </div>
             </div>
@@ -2125,18 +2200,31 @@ export default function POSView({
             </div>
           )}
 
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="Billing prices" className="flex flex-1 gap-1 rounded-xl bg-slate-100 p-1">
+              {billingModes.map(mode=><button type="button" key={mode} aria-pressed={billingMode===mode}
+                disabled={billingPaused||isSubmitting||checkoutUncertain||savedBusy||(!isAdminSeller&&mode!=='retail')}
+                onClick={()=>void switchMode(mode)}
+                className={'flex-1 rounded-lg px-2 py-2 text-sm font-semibold capitalize disabled:opacity-50 '+(billingMode===mode?'bg-[#182a45] text-white border-b-2 border-amber-400':'text-slate-700 hover:bg-white')}>
+                {billingMode===mode?'✓ ':''}{mode}</button>)}
+            </div>
+            {billingMode?<select aria-label="Receipt format" className="rounded-lg border p-2 text-xs" value={receiptFormat}
+              disabled={isSubmitting||checkoutUncertain||savedBusy} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,receiptFormat:e.target.value})}>
+              <option value="thermal">Thermal · 80 mm</option><option value="thermal58">Thermal · 58 mm</option><option value="a4">A4 invoice</option>
+            </select>:<span className="text-xs text-slate-600">Using item prices</span>}
+          </div>
           {/* Required bill assignment is shown in summary, edited in focused dialogs. */}
           <div className="bill-assignment mb-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2" aria-label="Invoice assignment">
             <button type="button" id="pos-open-customer" onClick={() => {setCustomerSearch('');setDraftCustomerId(selectedCustomer.id === 'cust-walkin' ? '' : selectedCustomer.id);setSetupDialog('customer');}}
               className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-left transition hover:border-indigo-300 hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500">
-              <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">1 · Customer shop *</span>
-              <span className="mt-0.5 block break-words text-xs font-semibold text-slate-900">{selectedCustomer.id && selectedCustomer.id !== 'cust-walkin' ? selectedCustomer.name : 'Choose customer shop'}</span>
+              <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">{retail?'1 · Customer (optional)':'1 · Customer shop *'}</span>
+              <span className="mt-0.5 block break-words text-xs font-semibold text-slate-900">{selectedCustomer.id && selectedCustomer.id !== 'cust-walkin' ? selectedCustomer.name : walkIn?'Walk-in Customer':'Choose customer shop'}</span>
               <span className="mt-0.5 block text-[10px] text-indigo-600">{selectedCustomer.id && selectedCustomer.id !== 'cust-walkin' ? 'Change shop' : 'Tap to select shop'} →</span>
               {selectedCustomer.id&&selectedCustomer.id!=='cust-walkin'&&<span className="mt-1 block text-[10px] text-slate-600">Outstanding: {formatMoney(currentCreditBalance)} · Credit available: {formatMoney(Math.max(0,creditLimit-currentCreditBalance))}</span>}
             </button>
             <button type="button" id="pos-open-representative" onClick={() => {setDraftRepId(selectedSalesRepId);setSetupDialog('representative');}}
               className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-left transition hover:border-indigo-300 hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500">
-              <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">2 · Sales Representative *</span>
+              <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">2 · Sales Representative {retail?'(optional)':'*'}</span>
               <span className="mt-0.5 block break-words text-xs font-semibold text-slate-900">{activeSalesReps.find(rep=>rep.id===selectedSalesRepId)?.name || 'Choose representative'}</span>
               <span className="mt-0.5 block text-[10px] text-indigo-600">{selectedSalesRepId ? 'Change representative' : 'Tap to select rep'} →</span>
             </button>
@@ -2161,7 +2249,7 @@ export default function POSView({
                     return <div key={product.id} className="flex flex-wrap items-center gap-2 border-t border-slate-100 p-2 text-xs">
                       <BillingProductPhoto product={product} compact/><span className="flex-1 min-w-[120px] font-medium">{product.name}<span className="block text-slate-500">{product.sku} · {stock > 0 ? (unitAvailability.length ? unitAvailability.map(row=>`${row.unit.label}: ${row.remaining}`).join(' · ') : 'Available to add: '+stock) : 'No stock left to add'}</span></span>
                       {!!product.variants?.length && <select aria-label={`Variant for ${product.name}`} value={variant?.id || ''} onChange={event => setSelectedVariantByProduct(old => ({...old, [product.id]: event.target.value}))} className="max-w-[160px] rounded border px-1 py-1">{product.variants.map(v => <option key={v.id} value={v.id}>{v.name} ({v.unit})</option>)}</select>}
-                      <span>{formatMoney(Number(displayUnit?.unit.sellingPrice ?? variant?.sellingPrice ?? product.sellingPrice))}{displayUnit && ` / ${displayUnit.unit.label}`}</span>
+                      <span>{catalogLabel(displayUnit?.unit ?? variant ?? product)}{displayUnit && ` / ${displayUnit.unit.label}`}</span>
                       <button type="button" disabled={stock <= 0} onClick={() => { if(openUnitPicker(product, variant)) { setSearchTerm(''); setShowInvoiceProducts(false); } }} className="rounded bg-amber-400 px-3 py-1.5 font-semibold text-slate-900 disabled:opacity-40">{stock <= 0 ? "Unavailable" : "Add"}</button>
                     </div>;
                   })}
@@ -2210,6 +2298,7 @@ export default function POSView({
               const lineKey = getCartKey(item);
               const basePrice = Number(item.customUnitPrice ?? item.unitPrice ?? item.product.sellingPrice);
               const pricing = getLinePricing(item);
+              const belowCost=isAdminSeller&&pricing.lineTotal<moneyTimesQuantity(item.unitCostPrice??item.product.costPrice,item.quantity);
 
               return (
                 <div key={lineKey} className={`grid gap-2 items-center border-b border-slate-100 py-1 text-xs font-sans ${wideInvoice ? (wholesaleLayout ? "2xl:grid-cols-[minmax(0,1fr)_75px_80px_75px_55px_65px_95px]" : "lg:grid-cols-[minmax(0,1fr)_110px_105px_100px_75px_90px_115px]") : "grid-cols-1"}`}>
@@ -2218,6 +2307,8 @@ export default function POSView({
                     <p className="font-semibold text-slate-800 break-words" title={item.product.name}>
                       {item.product.name}
                     </p>
+                    {belowCost&&<p className="text-xs font-semibold text-red-700">Below cost after line discounts</p>}
+                    {item.customUnitPrice!==undefined&&!item.priceTier&&<p className="text-xs font-semibold text-amber-800">Agreed rate</p>}
                     {item.variantName && (
                       <p className="text-[10px] text-indigo-600 font-semibold mt-0.5">
                         {item.variantName}{item.variantUnit ? ` (${item.variantUnit})` : ''}
@@ -2325,11 +2416,12 @@ export default function POSView({
           </div>
           <button type="button" id="pos-review-trigger" disabled={cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout}
             onClick={() => {
-              if (!selectedCustomer.id || selectedCustomer.id === 'cust-walkin' ||
-                  !customers.some(c => c.id === selectedCustomer.id && c.shopId === taxConfig.activeShopId)) {
+              const problem=pricingIssue();if(problem){notify.warning(problem);return;}
+              if (!walkIn&&(!selectedCustomer.id || selectedCustomer.id === 'cust-walkin' ||
+                  !customers.some(c => c.id === selectedCustomer.id && c.shopId === taxConfig.activeShopId))) {
                 notify.warning('Select a registered customer shop before reviewing this invoice.'); return;
               }
-              if (!activeSalesReps.some(rep => rep.id === selectedSalesRepId)) {
+              if ((!retail||selectedSalesRepId)&&!activeSalesReps.some(rep => rep.id === selectedSalesRepId)) {
                 notify.warning('Select the Sales Representative before reviewing this invoice.'); return;
               }
               const issue = stockIssue(cart);
@@ -2351,11 +2443,11 @@ export default function POSView({
               <div className="grid gap-2 sm:grid-cols-2">{[...pickerProduct.sharedStockUnits.units].sort((a,b)=>b.baseUnits-a.baseUnits).map((u,index)=>{
                 const available=sharedUnitSelectionLimit(pickerProduct.sharedStockUnits!,pickerProduct.quantity,pickerExisting,pickerQuantities,u.id);
                 return <div key={u.id} className="rounded-xl border border-slate-200 p-3 space-y-2">
-                  <div><strong>{u.label}</strong><p className="text-xs text-slate-600">{u.baseUnits} {pickerProduct.sharedStockUnits?.baseUnit} per unit · {available} available for this selection</p><p className="font-semibold">{formatMoney(u.sellingPrice)}</p></div>
+                  <div><strong>{u.label}</strong><p className="text-xs text-slate-600">{u.baseUnits} {pickerProduct.sharedStockUnits?.baseUnit} per unit · {available} available for this selection</p><p className="font-semibold">{catalogLabel(u)}</p></div>
                   <label className="block text-sm font-semibold">Quantity ({u.label})<input autoFocus={index===0} type="number" min="0" max={available} step="1" value={pickerQuantities[u.id] ?? ''} placeholder="0" onChange={e=>setPickerQuantities(old=>({...old,[u.id]:e.target.value}))} className="mt-1 w-full rounded-lg border p-2"/></label>
                   <div className="flex gap-1">{[1,2,5].filter(q=>q<=available).map(q=><button key={q} type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:String(q)}))} className="rounded border px-2 py-1 text-xs">{q}</button>)}<button type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:'0'}))} className="rounded border px-2 py-1 text-xs">Clear</button></div>
-                  {isAdminSeller&&(u.wholesalePrice!==undefined||u.dealerPrice!==undefined)&&<label className="block text-xs font-semibold">Price tier<select value={pickerTiers[u.id]??'standard'} onChange={e=>{setPickerTiers(old=>({...old,[u.id]:e.target.value as SellingPriceTier}));setPickerRates(old=>({...old,[u.id]:''}));}} className="mt-1 w-full rounded-lg border p-2"><option value="standard">Standard · {formatMoney(u.sellingPrice)}</option>{u.wholesalePrice!==undefined&&<option value="wholesale">Wholesale · {formatMoney(u.wholesalePrice)}</option>}{u.dealerPrice!==undefined&&<option value="dealer">Dealer · {formatMoney(u.dealerPrice)}</option>}</select></label>}
-                  {isAdminSeller&&<label className="block text-xs font-semibold">Custom rate (optional)<input type="number" min="0.01" step="0.01" value={pickerRates[u.id] ?? ''} placeholder={String(u.sellingPrice)} onChange={e=>{setPickerRates(old=>({...old,[u.id]:e.target.value}));setPickerTiers(old=>({...old,[u.id]:'standard'}));}} className="mt-1 w-full rounded-lg border p-2"/></label>}
+                  {!billingMode&&isAdminSeller&&(u.wholesalePrice!==undefined||u.dealerPrice!==undefined)&&<label className="block text-xs font-semibold">Price tier<select value={pickerTiers[u.id]??'standard'} onChange={e=>{setPickerTiers(old=>({...old,[u.id]:e.target.value as SellingPriceTier}));setPickerRates(old=>({...old,[u.id]:''}));}} className="mt-1 w-full rounded-lg border p-2"><option value="standard">Standard · {catalogLabel(u)}</option>{u.wholesalePrice!==undefined&&<option value="wholesale">Wholesale · {formatMoney(u.wholesalePrice)}</option>}{u.dealerPrice!==undefined&&<option value="dealer">Dealer · {formatMoney(u.dealerPrice)}</option>}</select></label>}
+                  {!billingMode&&isAdminSeller&&<label className="block text-xs font-semibold">Custom rate (optional)<input type="number" min="0.01" step="0.01" value={pickerRates[u.id] ?? ''} placeholder={String(u.sellingPrice)} onChange={e=>{setPickerRates(old=>({...old,[u.id]:e.target.value}));setPickerTiers(old=>({...old,[u.id]:'standard'}));}} className="mt-1 w-full rounded-lg border p-2"/></label>}
                   <p className="text-sm font-semibold text-right">{formatMoney(pickerPlan?.lines.find(line=>line.unit.id===u.id)?.amount ?? 0)}</p>
                 </div>;
               })}</div>
@@ -2372,7 +2464,7 @@ export default function POSView({
         <div className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-950/60 p-4">
           <section role="dialog" aria-modal="true" aria-label="Edit invoice rate" className="w-full max-w-md max-h-[90dvh] rounded-2xl bg-white shadow-xl overflow-y-auto">
             <header className="bg-[#182a45] p-4 text-white"><div className="flex justify-between"><p className="text-xs font-bold text-amber-300">{activeShopName} · INVOICE PRICING</p><button type="button" aria-label="Close" onClick={()=>setPriceEditKey(null)}><X className="h-5 w-5"/></button></div><h3 className="mt-2 text-lg font-bold">Edit selling rate</h3><p className="text-sm text-slate-300">{priceLine.product.name} · {priceLine.variantUnit || 'Unit'}</p></header>
-            <div className="space-y-3 p-4"><p className="text-sm">Standard rate: <strong>{formatMoney(priceLine.unitPrice ?? priceLine.product.sellingPrice)}</strong></p><label className="block text-sm font-semibold">Agreed price per unit<input autoFocus type="number" min="0.01" step="0.01" value={priceDraft} onChange={e=>setPriceDraft(e.target.value)} className="mt-1 w-full rounded-lg border p-3"/></label><label className="block text-sm font-semibold">Reason (optional)<input value={priceReason} maxLength={250} onChange={e=>setPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-3" placeholder="Customer negotiated price"/></label><div className="rounded-xl bg-slate-100 p-3 text-sm flex justify-between"><span>Line subtotal before discounts</span><strong>{formatMoney((Number(priceDraft)||0)*priceLine.quantity)}</strong></div><p className="text-xs text-slate-500">Catalog price remains unchanged. Changes are recorded in the invoice audit.</p><button type="button" disabled={!validCustomPrice(priceDraft,priceReason)} onClick={()=>{setCart(old=>old.map(line=>getCartKey(line)===priceEditKey?{...line,customUnitPrice:Number(priceDraft),priceTier:undefined,priceOverrideReason:priceReason.trim()}:line));setPriceEditKey(null);}} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Apply custom rate</button><button type="button" onClick={()=>{setCart(old=>old.map(line=>getCartKey(line)===priceEditKey?{...line,customUnitPrice:undefined,priceTier:undefined,priceOverrideReason:undefined}:line));setPriceEditKey(null);}} className="w-full rounded-lg border p-2 text-sm">Restore standard rate</button></div>
+            <div className="space-y-3 p-4"><p className="text-sm">Standard rate: <strong>{formatMoney(priceLine.unitPrice ?? priceLine.product.sellingPrice)}</strong></p><label className="block text-sm font-semibold">Agreed price per unit<input autoFocus type="number" min="0.01" step="0.01" value={priceDraft} onChange={e=>setPriceDraft(e.target.value)} className="mt-1 w-full rounded-lg border p-3"/></label><label className="block text-sm font-semibold">{billingMode?'Reason required':'Reason (optional)'}<input value={priceReason} maxLength={250} onChange={e=>setPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-3" placeholder="Customer negotiated price"/></label><div className="rounded-xl bg-slate-100 p-3 text-sm flex justify-between"><span>Line subtotal before discounts</span><strong>{formatMoney((Number(priceDraft)||0)*priceLine.quantity)}</strong></div><p className="text-xs text-slate-500">Catalog price remains unchanged. Changes are recorded in the invoice audit.</p><button type="button" disabled={!validCustomPrice(priceDraft,priceReason)||!!billingMode&&!priceReason.trim()} onClick={()=>{setCart(old=>old.map(line=>getCartKey(line)===priceEditKey?{...line,customUnitPrice:Number(priceDraft),priceTier:undefined,priceOverrideReason:priceReason.trim()}:line));setPriceEditKey(null);}} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Apply custom rate</button><button type="button" onClick={()=>{try{setCart(cart.map(line=>getCartKey(line)!==priceEditKey?line:billingMode?repriceInvoice([line],billingMode,isAdminSeller,products)[0]:{...line,customUnitPrice:undefined,priceTier:undefined,priceOverrideReason:undefined}));setPriceEditKey(null);}catch(error){notify.warning((error as Error).message);}}} className="w-full rounded-lg border p-2 text-sm">Restore selected rate</button></div>
           </section>
         </div>,document.body
       )}
@@ -2492,10 +2584,11 @@ export default function POSView({
                 disabled={setupDialog === 'customer'
                   ? !customers.some(c=>c.id===draftCustomerId && c.shopId===taxConfig.activeShopId && c.id!=='cust-walkin')
                   : !activeSalesReps.some(rep=>rep.id===draftRepId)}
-                onClick={()=>{
+                onClick={async()=>{
                   if(setupDialog === 'customer'){
                     const buyer=customers.find(c=>c.id===draftCustomerId && c.shopId===taxConfig.activeShopId && c.id!=='cust-walkin');
                     if(!buyer)return;
+                    if(buyer.id!==selectedCustomer.id&&buyer.billingMode&&!await switchMode(buyer.billingMode))return;
                     if(buyer.id!==selectedCustomer.id){setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();}
                     setSelectedCustomer(buyer);
                   } else {
@@ -2519,7 +2612,7 @@ export default function POSView({
             <header className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 px-4 py-2 sm:px-5">
               <div><p className="text-[10px] font-semibold uppercase tracking-wider text-indigo-600">Final review · no invoice saved yet</p>
                 <h2 id="pos-review-title" className="text-lg font-bold text-slate-900">Review & issue invoice</h2>
-                <p className="mt-0.5 text-xs text-slate-600">{selectedCustomer.name} · {activeSalesReps.find(rep => rep.id === selectedSalesRepId)?.name || 'Representative not selected'}</p></div>
+                <p className="mt-0.5 text-xs text-slate-600">{walkIn?'Walk-in Customer':selectedCustomer.name} · {billingMode||'Item prices'} · {activeSalesReps.find(rep => rep.id === selectedSalesRepId)?.name || (retail?'Counter sale':'Representative not selected')}</p></div>
               <button type="button" aria-label="Close payment review" disabled={isSubmitting} onClick={() => setIsReviewOpen(false)}
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"><X className="h-5 w-5"/></button>
             </header>
@@ -2643,7 +2736,7 @@ export default function POSView({
               { id: 'QR Code', label: 'QR Pay', icon: QrCode },
               { id: 'Bank Transfer', label: 'Bank transfer', icon: DollarSign },
               ...(managerFinancialPosting?[{id:'Cheque',label:'Cheque',icon:BookUser},{id:'Mixed',label:'Mixed payment',icon:DollarSign}]:[]),
-            ].filter(pm=>!managerFinancialPosting||['Credit Account','Cash','Bank Transfer','Cheque','Mixed'].includes(pm.id)).map((pm) => {
+            ].filter(pm=>!walkIn||!['Credit Account','Cheque','Mixed'].includes(pm.id)).filter(pm=>!managerFinancialPosting||['Credit Account','Cash','Bank Transfer','Cheque','Mixed'].includes(pm.id)).map((pm) => {
               const Icon = pm.icon;
               const isSel = pm.id==='Mixed'?mixedCheckout:pm.id==='Cheque'?directCheque&&!mixedCheckout:paymentMethod===pm.id&&!directCheque&&!mixedCheckout;
               return (
@@ -2688,8 +2781,16 @@ export default function POSView({
           {chequeRows.map((row,index)=><section key={index} className="rounded-lg border p-2 space-y-2"><div className="flex justify-between items-center"><strong>Cheque {index+1}</strong>{chequeRows.length>1&&<button type="button" className="text-rose-700" onClick={()=>setChequeRows(old=>old.filter((_,i)=>i!==index))}>Remove</button>}</div><div className="grid grid-cols-2 gap-2">{([{key:'chequeNumber',label:'Cheque number',max:80},{key:'issuingBank',label:'Issuing bank',max:120},{key:'drawerName',label:'Drawer name',max:160}] as const).map(field=><label key={field.key} className="block font-medium">{field.label} *<input required maxLength={field.max} value={row[field.key]} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,[field.key]:e.target.value}:r))} className="w-full rounded border p-2"/></label>)}<label>Cheque date *<input required type="date" min={creditToday} max="9999-12-31" value={row.dueDate} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,dueDate:e.target.value}:r))} className="w-full rounded border p-2"/></label>{multipleChequeAmounts?<label>Amount (LKR) *<input type="number" min="0.01" step="0.01" required value={row.amount} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,amount:e.target.value}:r))} className="w-full rounded border p-2"/></label>:<p>Amount: <strong>{formatMoney(total)}</strong></p>}<label>Note<input maxLength={500} value={row.note} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,note:e.target.value}:r))} className="w-full rounded border p-2"/></label></div></section>)}
           {multipleChequeAmounts&&<button type="button" disabled={chequeRows.length>=20} className="rounded border px-3 py-2" onClick={()=>setChequeRows(old=>[...old,blankCheque()])}>+ Add cheque</button>}
           <p>Pending cheques: <strong>{formatMoney(chequePendingCents/100)}</strong></p><p>Other credit: <strong>{formatMoney(chequeCreditRemainder)}</strong></p>{invalidCheque&&<p role="alert" className="text-rose-700">{chequeError}</p>}</fieldset>}
+          {isAdminSeller&&subtotal-cashDiscount<sumMoney(cart.map(line=>moneyTimesQuantity(line.unitCostPrice??line.product.costPrice,line.quantity)))&&
+            <p role="alert" className="rounded-lg bg-red-50 p-2 text-sm font-semibold text-red-800">Below cost after discounts. Check prices before confirming.</p>}
+          {billingMode&&paymentMethod==='Cash'&&<div className="rounded-xl border bg-white p-3 text-sm">
+            <label>Cash received (Rs.)<input type="number" min={total} step="0.01" inputMode="decimal"
+              disabled={isSubmitting||checkoutUncertain} placeholder={total.toFixed(2)+' (exact)'} className="mt-1 w-full rounded border p-2"
+              value={wholesaleMetaDraft.cashTendered||''} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,cashTendered:e.target.value})}/></label>
+            <p aria-live="polite" className="mt-2 font-semibold">{tenderError||'Change due · '+formatMoney(tender.change)}</p>
+          </div>}
           {needsInvoiceAccount&&<div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><label className="block font-semibold" htmlFor="invoice-financial-account">Received into *</label><select id="invoice-financial-account" required value={invoiceAccountId} disabled={invoiceAccountsLoading||isSubmitting||checkoutUncertain} onChange={e=>setInvoiceAccountId(e.target.value)} className="w-full rounded border border-slate-300 p-2"><option value="">{invoiceAccountsLoading?'Loading accounts…':'Select receiving account'}</option>{matchingInvoiceAccounts.map(a=><option key={a.id} value={a.id}>{a.name} · {formatMoney(a.balance)}</option>)}</select>{invoiceAccountsError&&<p role="alert" className="text-red-700">{invoiceAccountsError}</p>}{!invoiceAccountsLoading&&!invoiceAccountsError&&!matchingInvoiceAccounts.length&&<p className="text-amber-800">Create a matching account in Accounting first, or choose Pay later if payment has not been received.</p>}{selectedInvoiceAccount&&<p>Estimated balance after receipt: <strong>{formatMoney(selectedInvoiceAccount.balance+total)}</strong></p>}</div>}
-          {managerFinancialPosting&&taxConfig.activeShopId&&selectedCustomer.id!=='cust-walkin'&&paymentMethod==='Credit Account'&&
+          {!walkIn&&managerFinancialPosting&&taxConfig.activeShopId&&selectedCustomer.id!=='cust-walkin'&&paymentMethod==='Credit Account'&&
             <CreditWarning token={authToken} shop={taxConfig.activeShopId} customer={selectedCustomer.id}/>}
                         {paymentMethod === 'Credit Account' && (
                 <div role="status"  className={`mb-3 rounded-lg border px-3 py-2 text-xs ${creditAccountAllowed?'border-amber-200 bg-amber-50 text-amber-900':'border-rose-200 bg-rose-50 text-rose-800'}`}>
@@ -2783,12 +2884,12 @@ export default function POSView({
           <div className="flex flex-wrap items-center gap-2">
           <button type="button" disabled={!draftCanCheckout||isSubmitting||checkoutUncertain} onClick={()=>void saveEditableDraft()} className="rounded-lg border border-indigo-200 px-4 py-2.5 text-sm font-semibold text-indigo-800 disabled:opacity-40">Save draft</button>
           <button type="button" id="pos-save-only-trigger"
-            disabled={cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
+            disabled={!!tenderError||cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
             onClick={()=>void handleCheckout(false)}
             className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-900 disabled:opacity-40">Save invoice</button>
           <button
             id="pos-pay-trigger" type="button"
-            disabled={epson.checking || cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
+            disabled={!!tenderError||epson.checking || cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
             onClick={()=>void handleCheckout(true)}
             className={`w-full sm:w-auto px-5 py-2.5 rounded-lg text-sm font-sans font-bold transition flex items-center justify-center gap-2 shadow-sm ${
               billingPaused || cart.length === 0 || isSubmitting || checkoutUncertain || (paymentMethod === 'Credit Account' && !creditAccountAllowed)
@@ -2832,7 +2933,7 @@ export default function POSView({
                 {effectivePrintFormat === 'a4' && (
                   <div key={taxConfig.activeShopId + ':' + receiptModel.id}><A4InvoicePreview id={receiptModel.id} request={authFetch} /></div>
                 )}
-                <details key={receiptModel.id} open={effectivePrintFormat === 'thermal'}>
+                <details key={receiptModel.id} open={effectivePrintFormat !== 'a4'}>
                   <summary className="my-2 cursor-pointer text-sm font-semibold text-slate-700">Transaction details</summary>
                 <div className="rounded-xl border border-slate-200 overflow-hidden">
                   <div className="bg-slate-50 p-4 border-b border-slate-200">
@@ -3221,7 +3322,7 @@ export default function POSView({
                     onClick={async () => {
                       try {
                         setIsLoggingPrint(true);
-                        const direct=!!epson.target;
+                        const direct=effectivePrintFormat==='a4'&&!!epson.target;
                         const invoiceWindow = direct?null:createPrintWindow();
                         if(!direct&&!invoiceWindow) return;
                         const printAudit = await logInvoicePrint(receiptModel, selectedCopyType,direct);

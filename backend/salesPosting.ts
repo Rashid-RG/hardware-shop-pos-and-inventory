@@ -9,7 +9,7 @@ export async function postInvoiceJournal(client:PoolClient,shopId:string,invoice
  const config=(await client.query('SELECT posting_enabled,cutover_date::text AS day FROM ars_gl_cutover WHERE shop_id=$1 FOR SHARE',[shopId])).rows[0];
  if(!config?.posting_enabled)return {posted:false};
  if(!actor?.trim())throw Error('Authenticated invoice actor required for accounting.');
- const invoice=(await client.query(`SELECT id,invoice_number,customer_id,total::text,tax::text,payment_method,payment_status,status,
+ const invoice=(await client.query(`SELECT id,invoice_number,wholesale_meta->>'billingMode' AS billing_mode,customer_id,total::text,tax::text,payment_method,payment_status,status,
  (date AT TIME ZONE 'Asia/Colombo')::date::text AS day FROM sales_transactions WHERE shop_id=$1 AND id=$2`,[shopId,invoiceId])).rows[0];
  if(!invoice||invoice.status!=='Completed'||invoice.day<config.day)throw Error('Invoice cannot be posted to the general ledger.');
  const mapping=async(kind:string,source:string,classification:string)=>{
@@ -46,6 +46,6 @@ export async function postInvoiceJournal(client:PoolClient,shopId:string,invoice
   const remainder=moneyCents(invoice.total)-advance;
   lines.splice(0,1,...(remainder>0n?[{accountCode:destination,debit:decimal(remainder),credit:'0.00'}]:[]),{accountCode:advanceAccount,debit:decimal(advance),credit:'0.00'});
  }
- const result=await postJournal(client,{id:'sale:'+invoiceId,shopId,postingDate:invoice.day,sourceKind:'Sale',sourceId:invoiceId,description:'Wholesale invoice '+invoice.invoice_number,actor,lines});
+ const result=await postJournal(client,{id:'sale:'+invoiceId,shopId,postingDate:invoice.day,sourceKind:'Sale',sourceId:invoiceId,description:(invoice.billing_mode==='retail'?'Retail':invoice.billing_mode==='dealer'?'Dealer':'Wholesale')+' invoice '+invoice.invoice_number,actor,lines});
  return {posted:true,...result};
 }

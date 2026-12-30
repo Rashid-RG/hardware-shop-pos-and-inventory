@@ -880,7 +880,7 @@ export default function App() {
 
   const handleUpdateCustomer = async (
     customerId: string,
-    details: Pick<Customer, 'name' | 'phone' | 'email' | 'address'>
+    details: Pick<Customer, 'name' | 'phone' | 'email' | 'address'> & {billingMode?:string}
   ) => {
     const res = await apiRequest(`/api/customers/${encodeURIComponent(customerId)}/profile`, {
       method: 'PUT',

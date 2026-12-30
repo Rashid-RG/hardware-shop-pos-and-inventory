@@ -10,6 +10,8 @@ export type InvoiceCopyType =
   | 'Reprinted Invoice';
 
 export interface WholesaleInvoiceMeta {
+  billingMode?: 'retail'|'wholesale'|'dealer';
+  receiptFormat?: 'thermal'|'thermal58'|'a4';
   /** Server-assigned arithmetic version; absent on legacy documents. */
   lineMathVersion?: 1;
   /** Server-generated immutable amounts at issue, not current collection balances. */
@@ -96,6 +98,7 @@ export interface Supplier {
 }
 
 export interface Customer {
+  billingMode?: 'retail'|'wholesale'|'dealer';
   id: string;
   shopId?: string;
   name: string;

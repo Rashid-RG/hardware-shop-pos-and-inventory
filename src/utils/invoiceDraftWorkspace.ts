@@ -1,5 +1,5 @@
 import type {CartItem,Customer,Product} from '../types';
-import {sellingTierRate} from './unitConversion.ts';
+import {catalogRate, isBillingMode} from './billingMode.ts';
 export type DraftPaymentMethod='Cash'|'Credit Card'|'Debit Card'|'QR Code'|'Bank Transfer'|'Mobile Wallet'|'Credit Account';
 export type EditableDraftLine={productId:string;sellingUnitId?:string;variantId?:string;quantity:number;discount:number;discountAmount?:number;customUnitPrice?:number;priceTier?:'wholesale'|'dealer';priceOverrideReason?:string;invoiceDescription?:string;catalogUnitPrice?:number;baseUnitsPerSaleUnit?:number};
 export type EditableInvoiceDraft={
@@ -53,8 +53,8 @@ export function restoreInvoiceLines(draft:EditableInvoiceDraft,products:Product[
   if(line.catalogUnitPrice===undefined||line.catalogUnitPrice!==rate)warnings.push(product.name+': review current catalog price.');
   if(unit&&line.baseUnitsPerSaleUnit!==unit.baseUnits)warnings.push(product.name+': review current '+unit.label+' unit size.');
   if(line.priceTier){
-   if(!unit)throw Error(product.name+': saved configured price tier is no longer available.');
-   try{if(sellingTierRate(unit,line.priceTier)!==line.customUnitPrice)warnings.push(product.name+': configured price tier changed; review the line rate.');}
+   if(!unit&&!isBillingMode(draft.wholesaleMeta?.billingMode))throw Error(product.name+': saved configured price tier is no longer available.');
+   try{if(catalogRate(unit??variant??product,line.priceTier)!==line.customUnitPrice)warnings.push(product.name+': configured price tier changed; review the line rate.');}
    catch{warnings.push(product.name+': configured price tier unavailable; review the line rate.');}
   }
   cart.push({product,quantity:line.quantity,discount:line.discount,discountAmount:line.discountAmount,

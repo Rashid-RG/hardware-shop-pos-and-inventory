@@ -37,13 +37,13 @@ const MANAGERS: Role[] = ['Super Admin', 'Store Manager'];
 
 const pinnedItems: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ALL_ROLES },
-  { id: 'pos', label: 'Wholesale Invoices', icon: ShoppingCart, roles: SALES_ROLES },
+  { id: 'pos', label: 'Billing & Invoices', icon: ShoppingCart, roles: SALES_ROLES },
   { id: 'customer-outstandings', label: 'Customer Outstandings', icon: Users2, roles: MANAGERS },
   { id: 'outstandings', label: 'Outstandings', icon: Landmark, roles: MANAGERS },
   { id: 'my-collections', label: 'My Collections', icon: Landmark, roles: ['Cashier'] },
 ];
 const groups: NavGroup[] = [
-  { id: 'sales', title: 'Wholesale & Billing', items: [
+  { id: 'sales', title: 'Sales & Billing', items: [
     { id: 'quotations', label: 'Quotations', icon: FileText, roles: SALES_ROLES },
     { id: 'shifts', label: 'Cash Shifts', icon: Timer, roles: SALES_ROLES },
   ] },

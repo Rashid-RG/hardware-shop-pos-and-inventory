@@ -638,6 +638,7 @@ export default function ProductManagementView({
     setCategory(p.category);
     setCostPrice(p.costPrice);
     setSellingPrice(p.sellingPrice);
+    setNewTierPrices({pieceWholesale:String(p.wholesalePrice||''),pieceDealer:String(p.dealerPrice||''),boxWholesale:'',boxDealer:''});
     setQuantity(p.quantity);
     setReorderLevel(p.reorderLevel);
     setWarranty(p.warranty);
@@ -738,6 +739,14 @@ export default function ProductManagementView({
       ]};
       try{validateSharedStock(newSharedStock);}catch(error){notify.warning(String(error));return;}
     }
+    if(!editingProduct&&(!hasVariants?sellingPrice<=0:cleanedVariants.some(v=>v.sellingPrice<=0))){
+      notify.warning('A positive retail price is required for every new product and variant.');return;
+    }
+    const simplePrices=!hasVariants&&!editingProduct?.sharedStockUnits&&!newSharedStock
+      ? {wholesalePrice:Number(newTierPrices.pieceWholesale),dealerPrice:Number(newTierPrices.pieceDealer)}:undefined;
+    if(simplePrices&&Object.values(simplePrices).some(v=>!Number.isFinite(v)||v<0||v>1e9||Math.round(v*100)/100!==v)){
+      notify.warning('Check optional prices. Use positive amounts with up to two decimals, or leave a price blank.');return;
+    }
     const finalVariants = hasVariants 
       ? cleanedVariants 
       : (hasSimpleAttributes || existingSynthetic
@@ -750,8 +759,8 @@ export default function ProductManagementView({
                 barcode: barcode,
                 costPrice: Number(costPrice),
                 sellingPrice: Number(sellingPrice),
-                wholesalePrice: Number(editingProduct?.wholesalePrice || 0),
-                dealerPrice: Number(editingProduct?.dealerPrice || 0),
+                wholesalePrice: simplePrices?.wholesalePrice??Number(editingProduct?.wholesalePrice || 0),
+                dealerPrice: simplePrices?.dealerPrice??Number(editingProduct?.dealerPrice || 0),
                 quantity: Number(quantity),
                 reorderLevel: Number(reorderLevel),
                 attributes: cleanedSimpleAttributes,
@@ -770,6 +779,7 @@ export default function ProductManagementView({
       sellingPrice: Number(primaryVariant?.sellingPrice ?? sellingPrice),
       wholesalePrice: Number(primaryVariant?.wholesalePrice ?? editingProduct?.wholesalePrice ?? 0),
       dealerPrice: Number(primaryVariant?.dealerPrice ?? editingProduct?.dealerPrice ?? 0),
+      ...simplePrices,
       quantity: newSharedStock ? newOpeningStock! : totalVariantQty,
       ...(newSharedStock?{sharedStockUnits:newSharedStock}:{}),
       reorderLevel: Number(primaryVariant?.reorderLevel ?? reorderLevel),
@@ -1212,7 +1222,7 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-sell">Selling price{!editingProduct&&newProductMultipleUnits?' per piece':editingProduct?.sharedStockUnits?' per '+editingProduct.sharedStockUnits.baseUnit.toLowerCase():''} ({currencySymbol})</label>
+                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-sell">Retail price{!editingProduct&&newProductMultipleUnits?' per piece':editingProduct?.sharedStockUnits?' per '+editingProduct.sharedStockUnits.baseUnit.toLowerCase():''} ({currencySymbol})</label>
                       <input
                         id="input-prod-sell"
                         readOnly={!!editingProduct?.sharedStockUnits}
@@ -1237,10 +1247,26 @@ export default function ProductManagementView({
                       />
                     </div>
 
+                    {!variants.length&&!newProductMultipleUnits&&!editingProduct?.sharedStockUnits&&<>
+                      {(['pieceWholesale','pieceDealer'] as const).map(key=><label key={key} className="text-xs font-semibold text-slate-700">
+                        {key==='pieceWholesale'?'Wholesale':'Dealer'} price ({currencySymbol})
+                        <input type="number" step="0.01" min="0.01" max="1000000000" placeholder="Optional"
+                          value={newTierPrices[key]} onChange={e=>setNewTierPrices({...newTierPrices,[key]:e.target.value})}
+                          className="mt-1 w-full rounded border bg-slate-50 p-2 font-mono"/>
+                      </label>)}
+                      <div className="col-span-2 rounded-lg bg-slate-50 p-2 text-xs">
+                        <p className="mb-1 font-semibold">Gross profit per unit · Margin</p>
+                        {[['Retail',sellingPrice],['Wholesale',Number(newTierPrices.pieceWholesale)],['Dealer',Number(newTierPrices.pieceDealer)]].map(([label,rate])=>{
+                          const price=Number(rate),profit=price-costPrice;
+                          return price>0?<div key={label} className={'flex justify-between '+(profit<0?'text-red-700':'text-slate-700')}>
+                            <span>{label}{profit<0?' · Below cost':''}</span><span>{currencySymbol}{moneyValue(profit)} · {(profit/price*100).toFixed(2)}%</span></div>:null;
+                        })}
+                      </div>
+                    </>}
                     {editingProduct?.sharedStockUnits&&<div className="col-span-2 rounded-lg border bg-white p-3 text-xs"><p className="font-semibold">Active selling units</p>{editingProduct.sharedStockUnits.units.map(u=><div key={u.id} className="mt-1 flex justify-between"><span>{u.label} · {u.baseUnits} {editingProduct.sharedStockUnits?.baseUnit}</span><strong>{currencySymbol}{moneyValue(u.sellingPrice)}</strong></div>)}<p className="mt-2 text-slate-600">Use Edit selling unit prices below to change rates. Stock is stored in the base unit.</p></div>}
                     {!editingProduct&&newProductMultipleUnits&&<div className="col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3 grid grid-cols-2 gap-2">
                       <label className="text-xs font-semibold">Pieces per box<input type="number" min="2" step="1" required value={newBoxFactor} onChange={e=>setNewBoxFactor(e.target.value)} placeholder="e.g. 12" className="mt-1 w-full rounded border p-2"/><span className="mt-1 block font-normal text-slate-600">Number of loose pieces in one box.</span></label>
-                      <label className="text-xs font-semibold">Box selling price ({currencySymbol})<input type="number" min="0" step="0.01" required value={newBoxPrice} onChange={e=>setNewBoxPrice(e.target.value)} className="mt-1 w-full rounded border p-2"/></label>
+                      <label className="text-xs font-semibold">Box retail price ({currencySymbol})<input type="number" min="0" step="0.01" required value={newBoxPrice} onChange={e=>setNewBoxPrice(e.target.value)} className="mt-1 w-full rounded border p-2"/></label>
                       <label className="text-xs font-semibold">Opening boxes<input type="number" min="0" step="1" value={newBoxCount} onChange={e=>setNewBoxCount(Number(e.target.value))} className="mt-1 w-full rounded border p-2"/></label>
                       <div className="text-xs text-slate-700 self-center">Buying cost per box <strong className="block">{currencySymbol}{(costPrice*(Number(newBoxFactor)||0)).toFixed(2)}</strong></div>
                       <details className="col-span-2 rounded border bg-white p-2"><summary className="cursor-pointer text-xs font-semibold">Wholesale / dealer prices (optional)</summary><div className="mt-2 grid grid-cols-2 gap-2">{(['pieceWholesale','pieceDealer','boxWholesale','boxDealer'] as const).map(key=><label key={key} className="text-xs">{({pieceWholesale:'Piece wholesale',pieceDealer:'Piece dealer',boxWholesale:'Box wholesale',boxDealer:'Box dealer'})[key]}<input type="number" min="0.01" step="0.01" value={newTierPrices[key]} onChange={e=>setNewTierPrices(old=>({...old,[key]:e.target.value}))} className="mt-1 w-full rounded border p-2" placeholder="Not configured"/></label>)}</div></details>

@@ -63,7 +63,7 @@ interface CustomerEmployeeViewProps {
   transactions: SalesTransaction[];
   currentRole: Role;
   onAddCustomer: (custData: Omit<Customer, 'id' | 'purchaseCount'>) => Promise<void>;
-  onUpdateCustomer: (customerId: string, details: Pick<Customer, 'name' | 'phone' | 'email' | 'address'>) => Promise<void>;
+  onUpdateCustomer: (customerId: string, details: Pick<Customer, 'name' | 'phone' | 'email' | 'address'> & {billingMode?:string}) => Promise<void>;
   onAddEmployee: (empData: Omit<Employee, 'id' | 'performanceScore'>) => Promise<void>;
   onUpdateStaffContact?: (id:string,update:StaffContactUpdate)=>Promise<void>;
   onSetCreditLimit: (customerId: string, creditLimit: number) => Promise<void>;
@@ -112,7 +112,7 @@ export default function CustomerEmployeeView({
   useEffect(()=>{if(!selectedCustomerId){setCustomerFileTab('overview');setEmailPreferencesId(null);}},[selectedCustomerId]);
   const [isReportsOpen, setIsReportsOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
-  const [editDetails, setEditDetails] = useState({ name: '', phone: '', email: '', address: '' });
+  const [editDetails, setEditDetails] = useState({ billingMode:'', name: '', phone: '', email: '', address: '' });
   const [isEditingCustomer, setIsEditingCustomer] = useState(false);
 
   const fileScroll=useRef<HTMLDivElement>(null);
@@ -251,10 +251,10 @@ export default function CustomerEmployeeView({
   const addCustomerDirty=!!(custName||custPhone||custEmail||custAddress||custBalance!==0);
   const employeeDirty=!!(empName||empPhone||empEmail||empRole!=='Cashier'||empSalary!==3000||empAttendance!=='Present');
   const finishCustomerDraft=useWorkCopy('Customer',isCustOpen,{custName,custPhone,custEmail,custAddress,custBalance},undefined,false,addCustomerDirty);
-  const finishCustomerProfileDraft=useWorkCopy('Customer profile',!!editingCustomer,{editDetails,id:editingCustomer?.id,original:editingCustomer&&{name:editingCustomer.name,phone:editingCustomer.phone,email:editingCustomer.email,address:editingCustomer.address}},d=>{
+  const finishCustomerProfileDraft=useWorkCopy('Customer profile',!!editingCustomer,{editDetails,id:editingCustomer?.id,original:editingCustomer&&{billingMode:editingCustomer.billingMode,name:editingCustomer.name,phone:editingCustomer.phone,email:editingCustomer.email,address:editingCustomer.address}},d=>{
     if(!canOnboard||pendingCollection||viewMode!=='customers')return false;
     const person=customers.find(c=>c.id===d.id&&c.id!=='cust-walkin'&&(!collectionShopId||c.shopId===collectionShopId));
-    if(!person||!d.original||(['name','phone','email','address'] as const).some(k=>person[k]!==d.original?.[k]))return false;
+    if(!person||!d.original||person.billingMode!==d.original.billingMode||(['name','phone','email','address'] as const).some(k=>person[k]!==d.original?.[k]))return false;
     setEditingCustomer(person);
     setEditDetails(d.editDetails);
   },!!pendingCollection);
@@ -275,7 +275,7 @@ export default function CustomerEmployeeView({
   const beginCustomerEdit = (customer: Customer) => {
     if(isCustOpen||editingCustomer||customerSaveLock.current||customerExit||!['Super Admin','Store Manager'].includes(currentRole)||customer.id==='cust-walkin')return;
     setEditingCustomer(customer);
-    setEditDetails({ name: customer.name, phone: customer.phone, email: customer.email, address: customer.address });
+    setEditDetails({ billingMode:customer.billingMode||'',name: customer.name, phone: customer.phone, email: customer.email, address: customer.address });
   };
 
   const saveCustomerEdit = async (event: React.FormEvent) => {
@@ -289,6 +289,7 @@ export default function CustomerEmployeeView({
     setIsEditingCustomer(true);
     try {
       await onUpdateCustomer(editingCustomer.id, {
+        billingMode: editDetails.billingMode,
         name: editDetails.name.trim(),
         phone: editDetails.phone.trim(),
         email: editDetails.email.trim(),
@@ -360,7 +361,8 @@ export default function CustomerEmployeeView({
 
   // Only the contact editor and registration draft are compared here.
   // Credit changes and collection settlement retain their separate handlers.
-  const editCustomerDirty=!!editingCustomer&&(['name','phone','email','address'] as const).some(key=>editDetails[key]!==editingCustomer[key]);
+  const editCustomerDirty=!!editingCustomer&&(['name','phone','email','address'] as const).some(key=>editDetails[key]!==editingCustomer[key])
+    ||!!editingCustomer&&(editDetails.billingMode||'')!==(editingCustomer.billingMode||'');
   const customerEditorBusy=isCustSubmitting||isEditingCustomer||customerSaveLock.current;
   const discardCustomerEditor=(kind:'add'|'edit')=>{
     if(kind==='add'){
@@ -1214,14 +1216,20 @@ export default function CustomerEmployeeView({
       {customerExit&&<UnsavedEditorDialog title="Save customer changes?" onDecision={settleCustomerExit}/>}
       {editingCustomer && createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
-          <EditorDialogFrame compact title="Edit customer shop" subtitle={editingCustomer.name+' · Contact details only. Invoice history and balances stay unchanged.'} section="Customers" closeLabel="Close customer editor" busy={isEditingCustomer} onClose={()=>requestCustomerClose('edit')}>
+          <EditorDialogFrame compact title="Edit customer shop" subtitle={editingCustomer.name+' · Contact details and default pricing. Invoice history and balances stay unchanged.'} section="Customers" closeLabel="Close customer editor" busy={isEditingCustomer} onClose={()=>requestCustomerClose('edit')}>
           <form id="ars-edit-customer-editor" aria-label="Edit customer shop details" onSubmit={saveCustomerEdit} className="min-h-0 flex flex-1 flex-col text-sm">
             <fieldset disabled={customerEditorBusy} className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto overscroll-contain p-4 sm:grid-cols-2">
               <div className="sm:col-span-2"><label htmlFor="customer-edit-name" className="mb-1 block text-sm font-semibold">Shop name *</label>
                 <input id="customer-edit-name" required maxLength={160} value={editDetails.name}
                   onChange={(e) => setEditDetails((d) => ({ ...d, name: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 p-3 text-sm" /></div>
-              <div><label htmlFor="customer-edit-phone" className="mb-1 block text-sm font-semibold">Phone</label>
+              <label className="sm:col-span-2 text-sm font-semibold">Default billing prices
+                <select className="mt-1 w-full rounded-lg border p-2" value={editDetails.billingMode||''} onChange={e=>setEditDetails({...editDetails,billingMode:e.target.value})}>
+                  <option value="">Choose on each bill</option><option value="retail">Retail</option>
+                  <option value="wholesale">Wholesale</option><option value="dealer">Dealer</option>
+                </select>
+              </label>
+              <div><label htmlFor="customer-edit-phone"  className="mb-1 block text-sm font-semibold">Phone</label>
                 <input id="customer-edit-phone" maxLength={60} value={editDetails.phone}
                   onChange={(e) => setEditDetails((d) => ({ ...d, phone: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 p-3 text-sm" /></div>

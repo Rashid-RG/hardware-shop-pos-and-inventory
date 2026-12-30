@@ -349,6 +349,36 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     assert.equal(Number((await pool.query('SELECT quantity FROM products WHERE id=$1',[productId])).rows[0].quantity),stockBeforeFresh);
     assert.deepEqual((await pool.query("SELECT m.amount::text FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE p.invoice_id=$1 AND m.movement_kind='Invoice Refund' ORDER BY m.amount",[fresh.id])).rows.map(r=>r.amount),['-20.00','-15.00','-10.00']);
     await assert.rejects(()=>refundTransaction(fresh.id,shopId,'CI duplicate','CI Manager','Store Manager',true),/already been refunded/);
+    // Exercise protected walk-in and trade checkout against a separate SKU.
+    const fixture='ci-billing-'+suffix;
+    await pool.query(`INSERT INTO products
+      (id,shop_id,name,sku,brand,category,cost_price,selling_price,wholesale_price,dealer_price,quantity,reorder_level,warranty,description,variants_json)
+      VALUES ($1,$2,'Counter pipe',$1,'CI','Pipes',60,100,90,80,10,2,'None','Price fixture','[]')`,[fixture,shopId]);
+    const counterSale=(mode,rate)=>({
+      ...tx(1,'counter-'+randomUUID()),customerId:mode==='retail'?'cust-walkin':customerId,
+      customerName:mode==='retail'?'Walk-in Customer':'CI Trade Customer',
+      items:[{productId:fixture,productName:'Counter pipe',quantity:1,sellingPrice:rate,costPrice:60,discount:0,
+        priceOverride:mode==='retail'?undefined:{standardPrice:100,tier:mode,reason:''}}],
+      wholesaleMeta:{lineMathVersion:1,billingMode:mode,receiptFormat:mode==='retail'?'thermal':'a4'},
+      subtotal:rate,total:rate,paymentMethod:'Cash',paymentStatus:'PAID',cashReceived:200,changeDue:200-rate
+    });
+    const postCounter=sale=>checkoutTransaction(sale,'Store Manager','CI Shop',undefined,destination,
+      {actor:'CI Manager',fingerprint:'counter-'+sale.id});
+    const counterStart=await balance(cash);
+    const walkIn=counterSale('retail',100);
+    assert.equal((await postCounter(walkIn)).replayed,false);
+    assert.equal((await postCounter(walkIn)).replayed,true);
+    const stored=(await pool.query('SELECT customer_id,wholesale_meta,cash_received,change_due FROM sales_transactions WHERE id=$1',[walkIn.id])).rows[0];
+    assert.equal(stored.customer_id,null);
+    assert.equal(stored.wholesale_meta.billingMode,'retail');
+    assert.equal(Number(stored.change_due),100);
+    assert.equal(Number(stored.cash_received),200);
+    await postCounter(counterSale('wholesale',90));
+    await postCounter(counterSale('dealer',80));
+    await pool.query('UPDATE products SET dealer_price=85 WHERE id=$1',[fixture]);
+    await assert.rejects(postCounter(counterSale('dealer',80)),/Billing prices changed/);
+    assert.equal(Number((await pool.query('SELECT quantity FROM products WHERE id=$1',[fixture])).rows[0].quantity),7);
+    assert.equal((await balance(cash))-counterStart,270);
     // Both mixed invoices were refunded, restoring their original stock for the archive check.
     // Historical invoices and returned stock must survive archiving a SKU.
     await assert.rejects(

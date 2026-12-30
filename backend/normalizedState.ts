@@ -247,6 +247,7 @@ export const reconstructNormalizedState = (results:QueryResult<any>[]): DBState 
       address: row.address,
       loyaltyBalance: Number(row.loyalty_balance),
       purchaseCount: Number(row.purchase_count),
+      billingMode: row.billing_mode || undefined,
       creditLimit: Number(row.credit_limit || 0),
       creditBalance: Number(row.credit_balance || 0),
     })),
