@@ -50,7 +50,7 @@ export async function listEmployeeAdvanceRequests(db:Pool,shopId:string){
  return (await db.query('SELECT a.*,a.amount::text,a.requested_date::text,r.decision,r.evidence AS review_evidence,r.reviewed_by,r.reviewed_at FROM ars_gl_employee_advance_requests a LEFT JOIN ars_gl_employee_advance_reviews r ON r.shop_id=a.shop_id AND r.request_id=a.id WHERE a.shop_id=$1 ORDER BY a.requested_date DESC,a.submitted_at DESC,a.id',[shopId])).rows;
 }
 
-/** Internal only until reconciliation, permissions and integration tests are complete. */
+/** Disburse an approved request once against uncommitted funds. */
 export async function disburseEmployeeAdvance(db:Pool,shopId:string,actor:string,i:{id:string;requestId:string;accountId:string;expectedAmount:string;postingDate:string;currentBusinessDate:string;evidence:string}){
  if(!i||![shopId,actor,i.id,i.requestId,i.accountId].every(identity)||!evidence(i.evidence)||!day(i.postingDate)||!day(i.currentBusinessDate)||i.postingDate>i.currentBusinessDate)throw Error('Valid current-day employee advance disbursement required.');
  const amount=moneyCents(i.expectedAmount);
@@ -74,7 +74,7 @@ export async function disburseEmployeeAdvance(db:Pool,shopId:string,actor:string
   if(!(await c.query('SELECT 1 FROM employees WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,request.employee_id])).rowCount)throw Error('Employee not found in this shop.');
   const account=(await c.query("SELECT id FROM ars_financial_accounts WHERE shop_id=$1 AND id=$2 AND active AND kind IN ('Office Cash','Bank') FOR UPDATE",[shopId,i.accountId])).rows[0];
   if(!account)throw Error('Active bank or office cash account required.');
-  const funds=(await c.query("SELECT (SELECT COALESCE(SUM(amount),0) FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2 AND effective_date<=$4)-(SELECT COALESCE(SUM(amount),0) FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND status='Issued') >= $3::numeric AS sufficient, NOT EXISTS(SELECT 1 FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2 AND effective_date>$4) AS no_future",[shopId,i.accountId,value,i.postingDate])).rows[0];
+  const funds=(await c.query("SELECT (SELECT COALESCE(SUM(amount),0) FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2 AND effective_date<=$4)-(SELECT COALESCE(SUM(amount),0) FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND status='Issued')-(SELECT COALESCE(SUM(amount),0) FROM ars_cash_handovers WHERE shop_id=$1 AND from_account_id=$2 AND status='Pending') >= $3::numeric AS sufficient, NOT EXISTS(SELECT 1 FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2 AND effective_date>$4) AS no_future",[shopId,i.accountId,value,i.postingDate])).rows[0];
   if(!funds?.sufficient||!funds.no_future)throw Error('Insufficient uncommitted funds or future movements require reconciliation.');
   const map=async(kind:string,source:string)=>{
    const a=(await c.query("SELECT a.code FROM ars_gl_account_mappings m JOIN ars_gl_accounts a ON a.shop_id=m.shop_id AND a.code=m.account_code WHERE m.shop_id=$1 AND m.mapping_kind=$2 AND m.source_id=$3 AND a.kind='Asset' AND a.active FOR SHARE OF a",[shopId,kind,source])).rows[0];
@@ -102,7 +102,7 @@ export async function listEmployeeAdvanceBalances(db:Pool,shopId:string,employee
  FROM ars_gl_employee_advance_recoveries WHERE shop_id=d.shop_id AND disbursement_id=d.id) r ON TRUE
  WHERE d.shop_id=$1 AND ($2::text IS NULL OR d.employee_id=$2) ORDER BY d.posting_date,d.id`,[shopId,employeeId??null])).rows;
 }
-/** Internal only. Direct cash receipts are distinct from payroll deductions. */
+/** Direct cash receipts are distinct from payroll deductions. */
 export async function repayEmployeeAdvance(db:Pool,shopId:string,actor:string,i:{id:string;disbursementId:string;accountId:string;amount:string;expectedOutstanding:string;postingDate:string;currentBusinessDate:string;evidence:string}){
  if(!i||![shopId,actor,i.id,i.disbursementId,i.accountId].every(identity)||!evidence(i.evidence)||!day(i.postingDate)||!day(i.currentBusinessDate)||i.postingDate>i.currentBusinessDate)throw Error('Valid employee advance repayment required.');
  const amount=moneyCents(i.amount),expected=moneyCents(i.expectedOutstanding);

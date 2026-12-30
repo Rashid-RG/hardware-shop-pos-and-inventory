@@ -40,7 +40,7 @@ export default function StatutorySettlementPanel({shopId,authToken}:{shopId:stri
  if(controlView)return <div className="space-y-2"><button className={button} onClick={()=>setControlView(false)}>Back to monthly settlements</button><StatutoryControlPanel shopId={shopId} authToken={authToken}/></div>;
  return <section aria-label="Statutory settlements" className="rounded-xl border bg-white p-3 space-y-3">
   <header className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-bold">EPF / ETF settlements</h3><p className="text-xs text-slate-500">Monthly posted liabilities · confidential · LKR</p></div><div className="flex flex-wrap gap-2"><button className={button} onClick={()=>setVersion(v=>v+1)}>Refresh</button><button className={button} onClick={()=>{setDraft(false);setDetail(null);setControlView(true);}}>Control accounts</button></div></header>
-  <p className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900">Read-only until accounting acceptance. Unposted payroll is not included. No payment can be submitted here.</p>
+  <p className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900">Only posted liabilities are shown. Use the official receipt to record a completed remittance.</p>
   <div className="flex flex-wrap items-end gap-2"><label className="text-xs font-semibold">Payroll month<input className={field} type="month" value={period} onChange={e=>{setPeriod(e.target.value);setPage(0);setDetail(null);}}/></label><button className={button} disabled={!current} onClick={()=>setDraft(true)}>Prepare remittance</button></div>
   {error?<p role="alert" className="rounded-lg bg-rose-50 p-2 text-sm text-rose-800">{error}</p>:!current?<p role="status" className="text-xs text-slate-500">Loading statutory register…</p>:<>
    <div className="grid gap-2 md:grid-cols-2">{current.register.summary.map(s=><article key={s.fund} className="rounded-xl border bg-slate-50 p-3 space-y-2"><div className="flex justify-between items-center"><strong>{s.fund}</strong><span className="text-xs text-slate-600">{s.employee_count} payroll records</span></div>
@@ -53,7 +53,7 @@ export default function StatutorySettlementPanel({shopId,authToken}:{shopId:stri
    <div className="flex items-center gap-2 text-xs"><span>{total} records</span><button className={button} disabled={!page} onClick={()=>setPage(p=>p-1)}>Previous</button><button className={button} disabled={(page+1)*12>=total} onClick={()=>setPage(p=>p+1)}>Next</button></div>
    </>}
   </>}
-  {draft&&current&&<StatutoryRemittanceDraft key={key} shopId={shopId} authToken={authToken} period={period} allocations={current.register.allocations} onClose={()=>setDraft(false)}/>}
+  {draft&&current&&<StatutoryRemittanceDraft key={key} shopId={shopId} authToken={authToken} period={period} allocations={current.register.allocations} onPosted={()=>{setDraft(false);setVersion(v=>v+1);}} onClose={()=>setDraft(false)}/>}
   {selected&&<div className="rounded-lg border bg-slate-50 p-3 space-y-1 text-xs break-words"><div className="flex items-center justify-between"><strong>Settlement evidence · {selected.receipt_reference}</strong><button className={button} onClick={()=>setDetail(null)}>Close</button></div><p>Journal: {selected.journal_id}</p><p>Recorded by: {selected.recorded_by}</p><p>Bank account: {selected.financial_account_id}</p><p>Evidence: {selected.evidence}</p></div>}
  </section>;
 }

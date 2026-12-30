@@ -97,7 +97,7 @@ test('real login, logout and password rotation revoke previous session tokens', 
       assert.equal(forbidden.status,403,action+' must reject cashier access');
     }
     // Confidential payroll endpoints must reject anonymous and cashier requests.
-    const payrollPaths=['policies','policies/effective?period=2026-11','proposals?period=2026-11','statutory-settlements/reconciliation?period=2026-11','statutory-settlements/banks','statutory-settlements/balances?period=2026-11','statutory-settlements?period=2026-11','advances/reconciliation','statutory-settlements/controls','salary-payable/reconciliation','accounting-overview','reconciliation?period=2026-11','monthly-report/pdf?period=2026-11','monthly-report?period=2026-11','payslips/ci-missing/pdf','salary-payments/balances?period=2026-11','salary-payments?period=2026-11','advances','advances/balances','eligibility','eligibility/effective?period=2026-11'];
+    const payrollPaths=['posting-options','policies','policies/effective?period=2026-11','proposals?period=2026-11','statutory-settlements/reconciliation?period=2026-11','statutory-settlements/banks','statutory-settlements/balances?period=2026-11','statutory-settlements?period=2026-11','advances/reconciliation','statutory-settlements/controls','salary-payable/reconciliation','accounting-overview','reconciliation?period=2026-11','monthly-report/pdf?period=2026-11','monthly-report?period=2026-11','payslips/ci-missing/pdf','salary-payments/balances?period=2026-11','salary-payments?period=2026-11','advances','advances/balances','eligibility','eligibility/effective?period=2026-11'];
     const payrollWrites=['policies','policies/ci-missing/review','statutory-settlements','salary-payments','advances','advances/ci-missing/review','advances/ci-missing/disburse','advances/ci-missing/repay','eligibility','eligibility/ci-missing/review','calculate-statutory','calculate','proposals','proposals/ci-missing/review','proposals/ci-missing/post'];
     for(const [method,paths] of [['GET',payrollPaths],['POST',payrollWrites]])for(const path of paths){
       const endpoint=origin+'/api/ars/payroll/'+path;
@@ -147,9 +147,12 @@ test('real login, logout and password rotation revoke previous session tokens', 
       const denied=await fetch(origin+'/api/ars/payroll/'+path,{headers:{...adminHeaders,'X-Shop-Id':'ci-unauthorized-shop-'+suffix}});
       assert.equal(denied.status,403,path+' must reject unauthorized shop header');await denied.text();
     }
+    const postingOptions=await fetch(origin+'/api/ars/payroll/posting-options',{headers:adminHeaders});
+    assert.equal(postingOptions.status,200);assert.equal((await postingOptions.json()).enabled,false);
+    assert.equal((await fetch(origin+'/api/ars/payroll/posting-options',{headers:{...adminHeaders,'X-Shop-Id':'denied-'+suffix}})).status,403);
     for(const path of ['salary-payments','statutory-settlements','advances/ci-missing/disburse','advances/ci-missing/repay','proposals/ci-missing/post']){
       const response=await fetch(origin+'/api/ars/payroll/'+path,{method:'POST',headers:adminHeaders});
-      assert.equal(response.status,409,path+' posting must remain locked');await response.text();
+      assert.equal(response.status,409,path+' unconfirmed posting must be rejected');await response.text();
     }
     // Exercise the real authenticated GRN route using committed, isolated CI fixtures.
     const poId='ci-grn-po-'+suffix,batchId='ci-grn-'+suffix,otherPo='ci-other-po-'+suffix,otherBatch='ci-other-grn-'+suffix;

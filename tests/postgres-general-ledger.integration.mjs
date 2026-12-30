@@ -676,3 +676,101 @@ test('customer refund email reads real posted sale, collection and reversal evid
   await db.query('ROLLBACK').catch(()=>{});await db.query('SET search_path TO public');await db.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await db.end();
  }
 });
+
+test('stock counts, damage, approved payroll and payments post only once with active accounting',{timeout:60000},async()=>{
+ const {postPayrollAction,payrollOptions}=await import('../backend/payrollPosting.ts');
+ const {prepareEmployeeAdvance,reviewEmployeeAdvance}=await import('../backend/employeeAdvances.ts');
+ const {preparePayroll,reviewPayroll}=await import('../backend/payrollPreparation.ts');
+ const {initShopRegister,saveRecord}=await import('../backend/shopRegister.ts');
+ const {reportDay}=await import('../src/utils/reporting.ts');
+ const day=reportDay(new Date()),period=day.slice(0,7),shop='practice',schema='entries_'+randomUUID().replaceAll('-','');
+ const admin=new pg.Client({connectionString:url.toString()});
+ await admin.connect();let pool;
+ try{
+ await admin.query('CREATE SCHEMA '+schema);
+ pool=new pg.Pool({connectionString:url.toString(),options:'-c search_path='+schema});
+ await initGeneralLedger(pool);
+ await pool.query(`
+ CREATE TABLE ars_financial_accounts(id text,shop_id text,kind text,active boolean,name text,PRIMARY KEY(shop_id,id));
+ CREATE TABLE ars_financial_movements(id text PRIMARY KEY,shop_id text,account_id text,amount numeric(14,2),movement_kind text,source_id text,recorded_by text,effective_date date,note text);
+ `);
+ const id=shop;
+ await initShopRegister(pool);
+ await pool.query(`
+ CREATE TABLE employees(id text,shop_id text,name text,salary numeric(12,2));
+ CREATE TABLE ars_supplier_cheques(id text PRIMARY KEY,shop_id text,bank_account_id text,status text,amount numeric(14,2));
+ CREATE TABLE ars_cash_handovers(shop_id text,from_account_id text,status text,amount numeric(14,2));
+ CREATE TABLE products(id text,shop_id text,name text,quantity integer,cost_price numeric(12,2),variants_json jsonb,status text,updated_at timestamptz);
+ CREATE TABLE stock_logs(id text primary key,shop_id text,date timestamptz,product_id text,product_name text,type text,quantity integer,reason text,user_name text,reference_id text);
+ CREATE TABLE activity_logs(id text primary key,shop_id text,date timestamptz,user_name text,role text,action text,details text);
+ INSERT INTO products VALUES ('p','practice','Hammer',5,12.34,null,'Active'),('v','practice','Nails',3,2,'[{"id":"red","name":"Red","quantity":3,"costPrice":1.65}]','Active');
+ INSERT INTO employees VALUES('e1','practice','Synthetic employee',50000);
+ INSERT INTO ars_financial_accounts VALUES('bank','practice','Bank',true,'Example');
+ INSERT INTO ars_financial_movements(id,shop_id,account_id,amount,effective_date) VALUES('funds','practice','bank',90000,CURRENT_DATE-1);
+ `);
+ assert.equal((await payrollOptions(pool,shop)).enabled,false);
+ await pool.query("INSERT INTO ars_gl_accounts(shop_id,code,name,kind) VALUES($1,'1000','Bank','Asset'),($1,'1200','Employee advances','Asset'),($1,'2100','Salary payable','Liability'),($1,'2110','EPF','Liability'),($1,'2120','ETF','Liability'),($1,'5000','Salary','Expense')",[id]);
+ await pool.query("INSERT INTO ars_gl_account_mappings(shop_id,mapping_kind,source_id,account_code,evidence,recorded_by) VALUES($1,'financialAccount','bank','1000','CI','CI'),($1,'employeeAdvances','control','1200','CI','CI'),($1,'salaryPayable','control','2100','CI','CI'),($1,'epfPayable','control','2110','CI','CI'),($1,'etfPayable','control','2120','CI','CI'),($1,'salary','control','5000','CI','CI')",[id]);
+ await pool.query("INSERT INTO ars_gl_cutover(shop_id,cutover_date,evidence,approved_by,posting_enabled) VALUES($1,$2,'CI','CI',true)",[id,day]);
+ assert.equal((await payrollOptions(pool,shop)).accounts.length,1);
+ const save=input=>saveRecord(pool,{shopId:shop,role:'Store Manager',recordedBy:'CI'},input);
+ const count={kind:'Stock count',id:randomUUID(),day,productId:'p',reference:'A',expected:5,quantity:7,note:'Counted'};
+ await assert.rejects(()=>save(count),/Map active/);
+ await pool.query(`INSERT INTO ars_gl_accounts(shop_id,code,name,kind) VALUES ('practice','1300','Stock','Asset'),('practice','5051','Operations','Expense');
+ INSERT INTO ars_gl_account_mappings(shop_id,mapping_kind,source_id,account_code,evidence,recorded_by) VALUES ('practice','inventory','control','1300','CI','CI'),('practice','operatingExpense','control','5051','CI','CI')`);
+ const [first,retry]=await Promise.all([save(count),save(count)]);
+ assert.deepEqual(first,retry);assert.equal(first.journal.value,'24.68');
+ await assert.rejects(()=>save({...count,id:randomUUID(),reference:'B'}),/Stock changed/);
+ const loss=await save({...count,kind:'Damage',id:randomUUID(),reference:'C',productId:'v',variantId:'red',quantity:1,expected:3});
+ assert.equal(loss.journal.value,'1.65');
+ await assert.rejects(()=>save({...count,id:randomUUID(),quantity:8,expected:7}),/Duplicate/);
+ assert.equal((await pool.query("SELECT quantity FROM products WHERE id='p'")).rows[0].quantity,7);
+ assert.equal((await pool.query('SELECT count(*)::int n FROM stock_logs')).rows[0].n,2);
+ assert.equal((await pool.query("SELECT sum(debit-credit)::text n FROM ars_gl_lines WHERE account_code='1300'")).rows[0].n,'23.03');
+ const post=(op,source,fields)=>postPayrollAction(pool,shop,'CI',op,source,{accountId:'bank',confirm:true,postingDate:day,evidence:'CI',...fields});
+ const advance=randomUUID(),issueId=randomUUID();
+ await prepareEmployeeAdvance(pool,shop,'submitter',{id:advance,amount:'5000.00',employeeId:'e1',evidence:'CI',requestedDate:day,currentBusinessDate:day});
+ const issue=()=>post('issue',advance,{requestId:issueId,expectedOutstanding:'5000.00',amount:'5000.00'});
+ await assert.rejects(issue,/approved/);
+ await reviewEmployeeAdvance(pool,shop,'reviewer',{id:advance,decision:'Approved',evidence:'CI'});
+ await pool.query("INSERT INTO ars_cash_handovers VALUES('practice','bank','Pending',88000)");
+ await assert.rejects(issue,/Insufficient/);
+ await pool.query('DELETE FROM ars_cash_handovers');
+ assert.equal((await issue()).replayed,false);assert.equal((await issue()).replayed,true);
+ const recovery={requestId:randomUUID(),amount:'999.98',expectedOutstanding:'5000.00'};
+ await post('repay',issueId,recovery);
+ assert.equal((await post('repay',issueId,recovery)).replayed,true);
+ const proposal=randomUUID();
+ const {calculateStatutoryPayroll}=await import('../backend/payrollCalculation.ts');
+ const rules={version:1,employeeEligibility:'StandardCoveredEmployee',exceptions:'None',epf:{included:['Base'],subtractUnpaidLeave:false},etf:{included:['Base'],subtractUnpaidLeave:false}};
+ const policy={id:'policy-ci',employee_epf_bp:800,employer_epf_bp:1200,employer_etf_bp:300,eligibility_rules:rules,authority_reference:'Synthetic CI policy'};
+ const sourceInputs={baseSalary:'50000.00',earnings:[],deductions:[{id:'advance:'+issueId,kind:'AdvanceRecovery',amount:'4000.02',evidence:'CI recovery'}],contributions:[],policyReference:'CI'};
+ const {inputs,results}=calculateStatutoryPayroll(sourceInputs,policy);
+ const eligibilityEvidence='Synthetic eligibility';
+ await pool.query("INSERT INTO ars_gl_accounts(shop_id,code,name,kind) VALUES($1,'5100','Employer contributions','Expense')",[shop]);
+ await pool.query("INSERT INTO ars_gl_account_mappings(shop_id,mapping_kind,source_id,account_code,evidence,recorded_by) VALUES($1,'employerContributions','control','5100','CI','CI')",[shop]);
+ await pool.query("INSERT INTO ars_gl_payroll_policies(shop_id,id,effective_month,employee_epf_bp,employer_epf_bp,employer_etf_bp,eligibility_rules,authority_reference,evidence,submitted_by) VALUES($1,$2,$3,800,1200,300,$4,'Synthetic CI policy','CI','submitter')",[shop,policy.id,period,JSON.stringify(rules)]);
+ await pool.query("INSERT INTO ars_gl_payroll_policy_reviews(shop_id,policy_id,decision,evidence,reviewed_by) VALUES($1,$2,'Approved','CI','reviewer')",[shop,policy.id]);
+ await pool.query("INSERT INTO ars_gl_payroll_eligibility(shop_id,id,employee_id,employee_name,effective_month,classification,authority_reference,evidence,submitted_by) VALUES($1,'elig-ci','e1','Synthetic employee',$2,'StandardCoveredEmployee','CI',$3,'submitter')",[shop,period,eligibilityEvidence]);
+ await pool.query("INSERT INTO ars_gl_payroll_eligibility_reviews(shop_id,eligibility_id,decision,evidence,reviewed_by) VALUES($1,'elig-ci','Approved','CI','reviewer')",[shop]);
+ await preparePayroll(pool,shop,'submitter',{id:proposal,employeeId:'e1',period,postingDate:day,currentBusinessDate:day,expectedBaseSalary:'50000.00',evidence:'CI',
+  statutory:{policyId:policy.id,eligibilityId:'elig-ci',eligibilityEvidence,sourceInputs,expectedResults:results}});
+ await assert.rejects(()=>post('accrue',proposal,{}),/approved/);
+ await reviewPayroll(pool,shop,'reviewer',{proposalId:proposal,decision:'Approved',evidence:'CI'});
+ assert.equal((await post('accrue',proposal,{})).replayed,false);
+ assert.equal((await post('accrue',proposal,{})).replayed,true);
+ const salary={requestId:randomUUID(),accrualId:proposal,amount:'200.00',expectedOutstanding:results.netSalary};
+ await post('salary','',salary);
+ assert.equal((await post('salary','',salary)).replayed,true);
+ await assert.rejects(()=>post('salary','',{...salary,requestId:randomUUID()}),/balance changed/);
+ for(const [fund,amount] of [['EPF','10000.00'],['ETF','1500.00']]){
+  const receipt={requestId:randomUUID(),fund,period,receiptReference:'test-'+fund,allocations:[{accrualId:proposal,amount,expectedOutstanding:amount}]};
+  await post('remit','',receipt);
+  assert.equal((await post('remit','',receipt)).replayed,true);
+  await assert.rejects(()=>post('remit','',{...receipt,requestId:randomUUID()}),/receipt/i);
+ }
+ assert.equal((await pool.query('SELECT count(*)::int n FROM ars_gl_journals')).rows[0].n,8);
+ assert.equal((await pool.query('SELECT sum(amount)::text n FROM ars_financial_movements')).rows[0].n,'74299.98');
+ assert.equal((await payrollAccountingOverview(pool,shop)).checksPassed,true);
+ }finally{if(pool)await pool.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await admin.end();}
+});

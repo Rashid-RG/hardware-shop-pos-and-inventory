@@ -985,6 +985,10 @@ export const seedDatabase = async (initialState: any) => {
 };
 
 // Incremental Write Helpers
+async function accountingActive(client:import('pg').PoolClient,shopId:string){
+  return (await client.query('SELECT posting_enabled FROM ars_gl_cutover WHERE shop_id=$1 FOR SHARE',[shopId])).rows[0]?.posting_enabled===true;
+}
+
 /** Archive instead of deleting product rows referenced by invoices and stock history. */
 export const archiveProduct = async (
   productId: string, shopId: string, archivedBy: string, actorRole: string
@@ -993,10 +997,11 @@ export const archiveProduct = async (
   try {
     await client.query('BEGIN');
     const result = await client.query(
-      'SELECT id, name, status FROM products WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+      'SELECT id, name, status, quantity FROM products WHERE id = $1 AND shop_id = $2 FOR UPDATE',
       [productId, shopId]
     );
     if (!result.rowCount) throw new Error('Product not found in this shop.');
+    if (Number(result.rows[0].quantity)>0 && await accountingActive(client,shopId)) throw Error('Reconcile remaining stock before archiving a product.');
     if (result.rows[0].status === 'Inactive') {
       throw new Error('Product is already archived.');
     }
@@ -1073,7 +1078,7 @@ export const updateProductWithAudit = async (
   try {
     await client.query('BEGIN');
     const locked = await client.query(
-      'SELECT quantity, variants_json, shared_stock_units, sale_rules, selling_price, wholesale_price, dealer_price FROM products WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+      'SELECT quantity, cost_price, status, variants_json, shared_stock_units, sale_rules, selling_price, wholesale_price, dealer_price FROM products WHERE id = $1 AND shop_id = $2 FOR UPDATE',
       [product.id, product.shopId]
     );
     if (!locked.rowCount) throw new Error('Product not found in this shop.');
@@ -1090,6 +1095,13 @@ export const updateProductWithAudit = async (
     }
     const oldVariants: ProductVariant[] = Array.isArray(locked.rows[0].variants_json)
       ? locked.rows[0].variants_json : [];
+    if(await accountingActive(client,product.shopId)){
+      const carryingChanged=previousQty>0 && (Number(locked.rows[0].cost_price)!==product.costPrice ||
+        (product.status==='Inactive')!==(locked.rows[0].status==='Inactive') || variants.length!==oldVariants.length);
+      if(carryingChanged || previousQty!==product.quantity || oldVariants.some(v=>!variants.some(n=>n.id===v.id &&
+        n.quantity===v.quantity && (!v.quantity||n.costPrice===v.costPrice))))
+        throw Error('Use purchases or Manual Entry Center for stock changes. Reconcile carrying costs before editing.');
+    }
     if(expectedVariantStock&&(oldVariants.length!==expectedVariantStock.length||oldVariants.some(old=>!expectedVariantStock.some(v=>v.id===old.id&&v.quantity===old.quantity))))throw Error('Product variant stock changed since it was opened. Reload before editing.');
     const activePackaging=locked.rows[0].shared_stock_units as Product['sharedStockUnits'];
     if(activePackaging){
@@ -1188,6 +1200,8 @@ export const createProductWithIntake = async (
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    if((product.quantity>0||product.variants?.some(v=>v.quantity>0)) && await accountingActive(client,product.shopId))
+      throw Error('Start new products at zero and receive stock through purchases or Manual Entry Center.');
     await assertUniqueProductCodes(client, product);
     await client.query(
       `INSERT INTO products

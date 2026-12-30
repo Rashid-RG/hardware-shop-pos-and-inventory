@@ -26,6 +26,7 @@ export function countedBalance(old:number,expected:number,value:number,kind:Kind
   return old-value;
 }
 export type RegisterItem={
+ journal?:{journalId:string;postingDate:string;unitCost:string;value:string};
  id:string;kind:Kind;status:string;reference:string;day:string;due:string;note:string;actor:string;version:number;
  invoice:string;product:string;serial:string;driver:string;vehicle:string;quantity?:number;before?:number;after?:number;
  history:{at:string;actor:string;status:string;note:string}[]

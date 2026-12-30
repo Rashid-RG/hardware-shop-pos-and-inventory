@@ -28,7 +28,7 @@ export default function PayrollEligibilityPanel({shopId,authToken,owner,employee
    if(!r.ok)throw Error(d.error||'Eligibility request not confirmed.');
    if(d.id!==(p.kind==='prepare'?p.body.requestId:p.id)||typeof d.replayed!=='boolean')throw Error('Eligibility response not verified.');
    if(localStorage.getItem(storageKey)!==JSON.stringify(p))throw Error('Saved request changed. Administrator review required.');
-   localStorage.removeItem(storageKey);setPending(null);finishPayrollEligibilityDraft();setDialog(null);setNotice('Eligibility evidence recorded. Financial posting remains disabled.');setRevision(v=>v+1);
+   localStorage.removeItem(storageKey);setPending(null);finishPayrollEligibilityDraft();setDialog(null);setNotice('Eligibility evidence recorded. Saving evidence creates no financial entry.');setRevision(v=>v+1);
   }catch(e){setError(e instanceof Error?e.message:'Eligibility request not confirmed.');}finally{lock.current=false;setBusy(false);}
  };
  const selfReview=dialog&&dialog!=='prepare'&&dialog.submitted_by.trim().toLowerCase()===owner.trim().toLowerCase();
@@ -45,7 +45,7 @@ export default function PayrollEligibilityPanel({shopId,authToken,owner,employee
  const filtered=(rows||[]).filter(p=>p.employee_name.toLowerCase().includes(search.trim().toLowerCase())&&(filter==='all'||(p.decision||'Pending')===filter));
  return <section aria-label="Employee statutory eligibility" className="rounded-xl border bg-white p-3 space-y-3">
  <header className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-bold">Employee eligibility register</h3><p className="text-xs text-slate-500">Confidential · Effective-dated documentary records</p></div><button className={button} disabled={!ready||!!pending||busy||!rows} onClick={()=>{setDialog('prepare');setEmployeeId('');setMonth(reportDay(new Date()).slice(0,7));setClassification('RequiresSpecialReview');setAuthority('');setEvidence('');setError('');}}>Register eligibility</button></header>
- <p className="rounded bg-amber-50 p-2 text-xs text-amber-900">Only independently approved standard eligibility can be used for provisional statutory calculation. Special cases require separate review. Posting remains locked.</p>
+ <p className="rounded bg-amber-50 p-2 text-xs text-amber-900">Only independently approved standard eligibility can be used for provisional statutory calculation. Special cases require separate review. Saving evidence creates no financial entry.</p>
  {error&&<p role="alert" className="text-xs text-rose-700">{error}</p>}{notice&&<p role="status" className="text-xs text-emerald-700">{notice}</p>}
  {pending&&<div className="rounded border border-amber-300 p-2 text-xs">A saved request needs confirmation. <button className={button} disabled={busy} onClick={()=>void send(pending)}>Retry exact request</button></div>}
  <div className="grid sm:grid-cols-2 gap-2"><label className="text-xs">Employee search<input className={field} value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/></label><label className="text-xs">Review status<select className={field} value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}>{['all','Pending','Approved','Rejected'].map(v=><option key={v}>{v}</option>)}</select></label></div>

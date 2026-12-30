@@ -111,6 +111,7 @@ import {setupLogo} from './backend/setupLogo.mjs';
 import {businessPhones,businessEmail} from './src/utils/billContacts';
 import {firstBusiness,type FirstBusiness} from './src/utils/firstBusiness';
 import {normalizeState,reconstructNormalizedState,reconstructProtectedState,type DBState} from './backend/normalizedState';
+import {postPayrollAction,payrollOptions,PayrollConflict,type PayrollOperation} from './backend/payrollPosting';
 import {payrollAccountingOverview} from './backend/payrollAccountingOverview';
 import {reconcileSalaryPayable} from './backend/salaryPayableReconciliation';
 import {reconcileStatutoryControls} from './backend/statutoryControlReconciliation';
@@ -11109,11 +11110,31 @@ app.get('/api/ars/payroll/statutory-settlements',requireRole(['Super Admin']),as
  try{return res.json(await listStatutorySettlementHistory(pool,scope.shopId,period));}
  catch(error){console.error('Statutory settlement history failed',error);return res.status(503).json({error:'Unable to confirm statutory settlement history.'});}
 });
-app.post('/api/ars/payroll/statutory-settlements',requireRole(['Super Admin']),(req,res)=>{
- res.setHeader('Cache-Control','no-store');
- if(!chequeShopAccess(req))return res.status(403).json({error:'Accounting access denied.'});
- return res.status(409).json({error:'Statutory payment posting is disabled pending accounting verification.'});
+app.get('/api/ars/payroll/posting-options',requireRole(['Super Admin']),async(req,res)=>{
+ const scope=chequeShopAccess(req);res.setHeader('Cache-Control','no-store');
+ if(!scope)return res.status(403).json({error:'Accounting access denied.'});
+ try{return res.json(await payrollOptions(pool,scope.shopId));}
+ catch{return res.status(503).json({error:'Unable to verify payroll accounts.'});}
 });
+const payrollHandler=(op:PayrollOperation):import('express').RequestHandler=>async(req,res)=>{
+ const scope=chequeShopAccess(req);res.setHeader('Cache-Control','no-store');
+ if(!scope){res.status(403).json({error:'Accounting access denied.'});return;}
+ if(!databaseWriteHealthy){res.status(503).json({error:'Database recovery required.'});return;}
+ try{
+  const result=await postPayrollAction(pool,scope.shopId,scope.recordedBy,op,String(req.params.id||''),req.body||{});
+  res.status(result.replayed?200:201).json(result);
+ }catch(error){
+  if(error instanceof PayrollConflict || (error instanceof Error && error.constructor===Error && !('code' in error))){
+    res.status(409).json({error:error.message});return;
+  }
+  if(['23505','23514'].includes(String((error as {code?:string})?.code))){
+    res.status(409).json({error:'Review the existing entries, receipt and accounting period.'});return;
+  }
+  console.error('Payroll posting could not be confirmed',op,(error as {code?:string})?.code);
+  res.status(503).json({error:'Posting unconfirmed. Check the register and retry the same request.'});
+ }
+};
+app.post('/api/ars/payroll/statutory-settlements',requireRole(['Super Admin']),payrollHandler('remit'));
 app.get('/api/ars/payroll/advances/reconciliation',requireRole(['Super Admin']),async(req,res)=>{
  const scope=chequeShopAccess(req);res.setHeader('Cache-Control','no-store');if(!scope)return res.status(403).json({error:'Accounting access denied.'});
  try{return res.json(await reconcileEmployeeAdvances(pool,scope.shopId));}catch(e){console.error('Employee advance reconciliation failed',e);return res.status(503).json({error:'Unable to verify employee advance reconciliation.'});}
@@ -11185,11 +11206,7 @@ app.get('/api/ars/payroll/salary-payments',requireRole(['Super Admin']),async(re
  try{return res.json(await listSalaryPayments(pool,scope.shopId,accrualId as string|undefined));}
  catch(error){console.error('Salary payment history failed',error);return res.status(503).json({error:'Unable to confirm salary payment history.'});}
 });
-app.post('/api/ars/payroll/salary-payments',requireRole(['Super Admin']),(req,res)=>{
- res.setHeader('Cache-Control','no-store');
- if(!chequeShopAccess(req))return res.status(403).json({error:'Accounting access denied.'});
- return res.status(409).json({error:'Salary payment posting is disabled pending accounting verification.'});
-});
+app.post('/api/ars/payroll/salary-payments',requireRole(['Super Admin']),payrollHandler('salary'));
 const employeeAdvanceErrors=new Set(['Valid employee advance request and evidence required.','Positive employee advance amount required.','Advance request identifier already used with different details.','Employee not found in this shop.','Valid employee advance review required.','Advance request not found in this shop.','Advance request already reviewed.','Independent advance reviewer required.','Valid payroll shop required.','Valid payroll shop and employee required.','Use a non-negative decimal amount with at most two decimal places.']);
 app.get('/api/ars/payroll/advances',requireRole(['Super Admin']),async(req,res)=>{
  const scope=chequeShopAccess(req);res.setHeader('Cache-Control','no-store');
@@ -11223,16 +11240,8 @@ app.post('/api/ars/payroll/advances/:id/review',requireRole(['Super Admin']),asy
  try{const result=await reviewEmployeeAdvance(pool,scope.shopId,scope.recordedBy,{id,decision,evidence});return res.status(result.replayed?200:201).json(result);}
  catch(error){const message=error instanceof Error?error.message:'';if(employeeAdvanceErrors.has(message))return res.status(409).json({error:message});console.error('Employee advance review failed',error);return res.status(503).json({error:'Unable to confirm advance review. Retry identical decision.'});}
 });
-app.post('/api/ars/payroll/advances/:id/disburse',requireRole(['Super Admin']),(req,res)=>{
- res.setHeader('Cache-Control','no-store');
- if(!chequeShopAccess(req))return res.status(403).json({error:'Accounting access denied.'});
- return res.status(409).json({error:'Employee advance disbursement is disabled pending accounting verification.'});
-});
-app.post('/api/ars/payroll/advances/:id/repay',requireRole(['Super Admin']),(req,res)=>{
- res.setHeader('Cache-Control','no-store');
- if(!chequeShopAccess(req))return res.status(403).json({error:'Accounting access denied.'});
- return res.status(409).json({error:'Employee advance repayment is disabled pending accounting verification.'});
-});
+app.post('/api/ars/payroll/advances/:id/disburse',requireRole(['Super Admin']),payrollHandler('issue'));
+app.post('/api/ars/payroll/advances/:id/repay',requireRole(['Super Admin']),payrollHandler('repay'));
 const payrollEligibilityErrors=new Set(['Valid employee eligibility proposal and evidence required.','Eligibility request identifier already used with different details.','Employee not found in this shop.','Pending or approved eligibility record already exists for this month.','Valid eligibility review and evidence required.','Eligibility record not found in this shop.','Eligibility record already reviewed.','Independent eligibility reviewer required.','Approved eligibility already exists for this month.','Approved payroll requires eligibility reconciliation before retrospective approval.','Valid payroll shop required.','Valid employee and payroll month required.','No employee eligibility record for this month.','Conflicting eligibility records require reconciliation.','Latest employee eligibility requires independent approval.','Employee requires special statutory review.']);
 app.get('/api/ars/payroll/eligibility',requireRole(['Super Admin']),async(req,res)=>{
  const scope=chequeShopAccess(req);res.setHeader('Cache-Control','no-store');
@@ -11313,11 +11322,7 @@ app.post('/api/ars/payroll/proposals/:id/review',requireRole(['Super Admin']),as
  try{const result=await reviewPayroll(pool,scope.shopId,scope.recordedBy,{proposalId,decision,evidence});return res.status(result.replayed?200:201).json(result);}
  catch(error){const message=error instanceof Error?error.message:'';if(payrollErrors.has(message)||payrollPolicyErrors.has(message)||payrollEligibilityErrors.has(message)||statutorySnapshotErrors.has(message))return res.status(409).json({error:message});console.error('Payroll review failed',error);return res.status(503).json({error:'Unable to confirm payroll review. Retry identical decision.'});}
 });
-app.post('/api/ars/payroll/proposals/:id/post',requireRole(['Super Admin']),(req,res)=>{
- res.setHeader('Cache-Control','no-store');
- if(!chequeShopAccess(req))return res.status(403).json({error:'Accounting access denied.'});
- return res.status(409).json({error:'Payroll posting is disabled pending statutory payroll and deduction verification.'});
-});
+app.post('/api/ars/payroll/proposals/:id/post',requireRole(['Super Admin']),payrollHandler('accrue'));
 app.get('/api/ars/partners/:partnerId/capital-statement/export',requireRole(['Super Admin']),async(req,res)=>{
  const scope=chequeShopAccess(req);
  if(!scope)return res.status(403).json({error:'Accounting access denied.'});

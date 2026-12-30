@@ -112,6 +112,7 @@ export default function ShopRegister({authToken,shopId,products,transactions,set
       <label>Reference<input required maxLength={80} className={field} value={form.reference} onChange={e=>update({reference:e.target.value})}/></label>
       <label>Record date<input required type="date" max={today} className={field} value={form.day} onChange={e=>update({day:e.target.value})}/></label>
      </div>
+     {stock&&<p className="text-xs text-slate-600">With accounting active, differences post today at stored cost against operating expenses. Use purchases for supplier receipts.</p>}
      {(stock||linked)&&<input type="search" aria-label="Filter choices" className={field} placeholder={linked?'Find invoice or customer':'Find product or SKU'} value={find} onChange={e=>setFind(e.target.value)}/>}
      {linked&&<label className="block">Completed invoice<select className={field} required value={form.invoiceId} onChange={e=>update({invoiceId:e.target.value,productId:'',variantId:''})}>
       <option value="">Select invoice</option>{bills.filter(b=>b===bill||matches(b.invoiceNumber+' '+b.customerName)).map(b=><option key={b.id} value={b.id}>{b.invoiceNumber} · {b.customerName}</option>)}</select></label>}
@@ -147,6 +148,7 @@ export default function ShopRegister({authToken,shopId,products,transactions,set
     {filtered.slice(page*10,page*10+10).map(r=><article className="break-words border-t pt-3" key={r.id}>
      <div className="flex flex-wrap items-center justify-between gap-2"><strong>{r.kind} · {r.reference}</strong><span className="rounded bg-slate-100 px-2 py-1">{r.status}</span></div>
      <p>{[r.day,r.invoice,r.product,r.serial,r.driver,r.vehicle].filter(Boolean).join(' · ')} {r.before!==undefined&&<strong>{r.before} → {r.after}</strong>}</p>
+     {r.journal&&<p className="text-xs text-teal-800">Inventory {Number(r.after)>Number(r.before)?'gain':'loss'} · Rs. {r.journal.value} · Posted {r.journal.postingDate} · {r.journal.journalId}</p>}
      {r.due&&<p className={overdue(r)?'text-red-700':''}>{r.kind==='Warranty'?'Warranty until':'Due'} {r.due}</p>}
      <p className="text-slate-600">{r.history.at(-1)?.note}</p>
      <details><summary className="cursor-pointer py-1 text-xs">History ({r.history.length})</summary>{r.history.map((h,i)=><p key={i} className="py-1">{reportDay(h.at)} · {h.actor} · {h.status} · {h.note}</p>)}</details>

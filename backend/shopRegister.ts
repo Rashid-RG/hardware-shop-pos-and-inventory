@@ -1,3 +1,6 @@
+import {postJournal} from './ledgerPosting';
+import {moneyCents} from './generalLedger';
+import {decimal} from './supplierAdvance';
 import type {Pool,PoolClient} from 'pg';
 import {workflows,nextStates,countedBalance,type Kind} from '../src/utils/shopRegister';
 import {reportDay} from '../src/utils/reporting';
@@ -49,6 +52,7 @@ export async function saveRecord(db:Pool,{shopId,recordedBy:actor,role}:Scope,in
     const status=workflows[kind][0],day=field(input.day,10,true),reference=field(input.reference,80,true);
     const due=field(input.due,10,kind==='Warranty'||kind==='Delivery');
     requireValue(validDay(day)&&day<=reportDay(at)&&(!due||(validDay(due)&&due>=day)),'Check the original and due dates.');
+    let journal: {journalId:string;postingDate:string;unitCost:string;value:string}|undefined;
     let product='',invoice='',before:number|undefined,after:number|undefined,quantity:number|undefined;
     const serial=field(input.serial,120,kind==='Warranty'),driver=field(input.driver,100,kind==='Delivery'),vehicle=field(input.vehicle,60,kind==='Delivery');
     const productId=field(input.productId),invoiceId=field(input.invoiceId),variantId=field(input.variantId);
@@ -62,7 +66,7 @@ export async function saveRecord(db:Pool,{shopId,recordedBy:actor,role}:Scope,in
       }
     }
     if(kind==='Stock count'||kind==='Damage'){
-      const row=(await client.query("SELECT name,quantity,variants_json FROM products WHERE shop_id=$1 AND id=$2 AND status IS DISTINCT FROM 'Inactive' FOR UPDATE",[shopId,productId])).rows[0];
+      const row=(await client.query("SELECT name,quantity,cost_price::text,variants_json FROM products WHERE shop_id=$1 AND id=$2 AND status IS DISTINCT FROM 'Inactive' FOR UPDATE",[shopId,productId])).rows[0];
       requireValue(row,'Choose active stock in this shop.');
       const variants:any[]=row.variants_json||[],variant=variants.find(v=>v.id===variantId);
       requireValue(variants.length?!!variant:!variantId,'Choose the correct stock variant.');
@@ -73,15 +77,35 @@ export async function saveRecord(db:Pool,{shopId,recordedBy:actor,role}:Scope,in
       try{after=countedBalance(before,input.expected as number,quantity,kind);}catch(e){throw new RegisterError((e as Error).message);}
       const delta=after-before;
       if(delta){
-        const posting=await client.query('SELECT posting_enabled FROM ars_gl_cutover WHERE shop_id=$1 FOR SHARE',[shopId]);
-        requireValue(!posting.rows[0]?.posting_enabled,'Ledger posting is enabled. A journal-backed adjustment is required.');
+        const config=(await client.query('SELECT posting_enabled,cutover_date::text AS start FROM ars_gl_cutover WHERE shop_id=$1 FOR SHARE',[shopId])).rows[0];
+        if(config?.posting_enabled){
+          const postingDate=reportDay(at);
+          requireValue(day>=config.start&&postingDate>=config.start,'Pre-opening stock requires reconciliation.');
+          const cost=String(variant?variant.costPrice:row.cost_price);
+          requireValue(/^\d{1,14}(\.\d{1,2})?$/.test(cost)&&moneyCents(cost)>0n,'Verify a positive stock cost with at most two decimal places.');
+          const cents=moneyCents(cost)*BigInt(Math.abs(delta));
+          requireValue(cents<=9999999999999999n,'Adjustment exceeds journal capacity.');
+          const mappings=(await client.query(`SELECT m.mapping_kind,a.code,a.kind FROM ars_gl_account_mappings m
+            JOIN ars_gl_accounts a ON a.shop_id=m.shop_id AND a.code=m.account_code
+            WHERE m.shop_id=$1 AND m.source_id='control' AND m.mapping_kind IN ('inventory','operatingExpense') AND a.active FOR SHARE OF a`,[shopId])).rows;
+          const inventory=mappings.find(m=>m.mapping_kind==='inventory'&&m.kind==='Asset')?.code;
+          const expense=mappings.find(m=>m.mapping_kind==='operatingExpense'&&m.kind==='Expense')?.code;
+          requireValue(inventory&&expense&&inventory!==expense,'Map active inventory and operating expense accounts before adjusting stock.');
+          const value=decimal(cents),journalId='stock-adjustment:'+id;
+          const result=await postJournal(client,{id:journalId,shopId,postingDate,actor,sourceId:id,
+            sourceKind:kind==='Damage'?'StockDamage':'StockCount',description:kind+' '+reference+' · '+product.slice(0,280),
+            lines:[{accountCode:delta>0?inventory:expense,debit:value,credit:'0.00'},
+                   {accountCode:delta>0?expense:inventory,debit:'0.00',credit:value}]});
+          requireValue(!result.replayed,'Existing stock journal requires reconciliation.');
+          journal={journalId,postingDate,unitCost:decimal(moneyCents(cost)),value};
+        }
         requireValue(Number(row.quantity)+delta<=2147483647,'Stock total is too large.');
         if(variant)variant.quantity=after;
         await client.query('UPDATE products SET quantity=quantity+$3,variants_json=CASE WHEN $4::boolean THEN $5::jsonb ELSE variants_json END,updated_at=now() WHERE shop_id=$1 AND id=$2',[shopId,productId,delta,!!variant,JSON.stringify(variants)]);
         await client.query("INSERT INTO stock_logs(id,shop_id,date,product_id,product_name,type,quantity,reason,user_name,reference_id) VALUES ($1,$2,now(),$3,$4,'Stock Adjust',$5,$6,$7,$8)",['count-'+id,shopId,productId,product,delta,kind+' '+reference+' · '+note,actor,id]);
       }
     }
-    entry={id,kind,day,due,reference,status,actor,note,version:1,invoiceId,invoice,productId,product,variantId,serial,driver,vehicle,quantity,before,after,history:[{status,actor,at,note}]};
+    entry={id,kind,day,journal,due,reference,status,actor,note,version:1,invoiceId,invoice,productId,product,variantId,serial,driver,vehicle,quantity,before,after,history:[{status,actor,at,note}]};
     await client.query('INSERT INTO ars_shop_records (id,shop_id,kind,ref,entry,creation) VALUES($1,$2,$3,upper($4),$5,$6)',[id,shopId,kind,reference,entry,{actor,input}]);
   }
   await client.query('INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details) VALUES ($1,$2,now(),$3,$4,$5,$6)',['register-'+id+'-'+entry.version,shopId,actor,role,entry.kind,entry.reference+' · '+entry.status]);
