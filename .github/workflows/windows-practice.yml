@@ -1,0 +1,43 @@
+name: ARS 1.1.18 isolated Windows practice
+on:
+  push:
+    branches: [codex/ars-1118-offline-sandbox-test]
+permissions:
+  contents: read
+jobs:
+  practice:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tests/windows-practice
+      - uses: actions/checkout@v4
+        with:
+          ref: 7cf90964d705556eadfef12087258c2d0387013c
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile unchanged 1.1.18 source
+        working-directory: source
+        shell: powershell
+        run: |
+          npm.cmd ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) {throw 'Dependency installation failed'}
+          npm.cmd run build
+          if ($LASTEXITCODE -ne 0) {throw 'Build failed'}
+      - name: Package and test the extracted offline Windows app with disposable sales and inventory
+        shell: powershell
+        run: ./tests/windows-practice/build.ps1
+      - name: Save only the unused practice kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARS-Practice-1.1.18-Windows-Sandbox
+          path: output/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
