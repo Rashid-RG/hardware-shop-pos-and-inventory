@@ -1,7 +1,8 @@
 import React,{useEffect,useState} from 'react';
 import type {SalesTransaction} from '../types';
 import type {Receivable} from '../utils/receivableRegister';
-import {chequeCoverage,customerChequeRows,pendingCheque,type CustomerChequeRow} from '../utils/customerChequeCoverage';
+import {reportDay} from "../utils/reporting";
+import {chequeState,chequeCoverage,customerChequeRows,pendingCheque,type CustomerChequeRow} from '../utils/customerChequeCoverage';
 import {sumMoney} from '../utils/invoiceTotals';
 
 type Account={id:string;recorded_balance:number;pending_cheques:number;requires_review:boolean};
@@ -43,13 +44,47 @@ export function BouncedWarning({rows}:{rows:CustomerChequeRow[]}){
   </div>;
 }
 
+const emptyFilters={query:'',status:'',from:'',to:''};
+const field='mt-1 block w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal';
+
+function ChequeTimeline({q}:{q:CustomerChequeRow}){
+  const events=[
+    ['Received',q.receivedDate],['Deposited',q.depositedDate],
+    ['Cleared',q.status==='Cleared'&&q.clearanceReviewRequired===false&&q.clearedDate],
+    ['Bounced',q.status==='Bounced'&&q.bouncedDate],
+    ['Returned',q.status==='Returned'&&q.returnedDate],
+    ['Cancelled',q.status==='Cancelled'&&q.cancelledDate],
+    ['Refunded',!q.refundReviewRequired&&!!q.refundedAmount&&q.refundDate]
+  ];
+  return <details className="mt-2 text-xs">
+    <summary className="w-fit cursor-pointer font-semibold text-indigo-800">Cheque timeline</summary>
+    <ol className="mt-2 flex flex-wrap gap-2">
+      {events.map(([label,date])=>date&&<li key={String(label)} className="rounded bg-slate-100 px-3 py-2">
+        <strong className="block">{label}</strong><time className="whitespace-nowrap">{date}</time>
+      </li>)}
+    </ol>
+    {q.status==='Bounced'&&q.bounceReason&&<p className="mt-2 text-rose-900">{q.bounceReason}</p>}
+  </details>;
+}
+
 export function ChequeSummary({data,debt,transactions,history=false,refresh,view,register}:{
   data?:Snapshot;debt:number;transactions:SalesTransaction[];history?:boolean;refresh:()=>void;view:()=>void;register?:()=>void
 }){
   const {rows=[],account}=data||{};
   const {pending,total,uncovered}=chequeCoverage(rows,debt);
   const reconciled=total<=debt&&account?.requires_review===false&&account.recorded_balance===debt&&account.pending_cheques===total;
-  const visible=history?rows:pending;
+  const [filters,setFilters]=useState(emptyFilters);
+  const today=reportDay(new Date());
+  const invoiceNumbers=new Map(transactions.map(t=>[t.id,t.invoiceNumber]));
+  const invoice=(q:CustomerChequeRow)=>q.historicalBillNumber||(q.invoiceId&&invoiceNumbers.get(q.invoiceId))||
+    (q.invoiceId||q.historicalBillId?'Check invoice':'Customer account');
+  const query=filters.query.trim().toLowerCase();
+  const invalid=!!filters.to&&filters.from>filters.to;
+  const visible=history?rows.filter(q=>
+    (!filters.status||filters.status===q.status||chequeState(q,today).endsWith('· '+filters.status))&&
+    (!filters.from||q.dueDate>=filters.from)&&(!filters.to||q.dueDate<=filters.to)&&
+    ['#'+q.chequeNumber,q.issuingBank,q.depositAccountName,invoice(q)].join(' ').toLowerCase().includes(query)
+  ):pending;
   return <section className="space-y-3 rounded-xl border bg-white p-3 text-sm" aria-label="Customer cheques">
     <div className="flex flex-wrap items-center gap-3">
       <h3 className="mr-auto font-bold">{history?'Cheque history':'Cheque coverage'}</h3>
@@ -64,16 +99,43 @@ export function ChequeSummary({data,debt,transactions,history=false,refresh,view
         <div className="rounded-lg bg-slate-50 p-3">Uncovered outstanding<strong className="block text-base">{reconciled?money(uncovered):'Check reconciliation'}</strong></div>
       </div>
       <p className="text-xs text-slate-600">Pending cheques leave the amount owed and available credit unchanged until clearance.</p>
-      {visible.map(q=><div key={q.id} className="flex flex-wrap items-start gap-x-4 gap-y-1 border-t py-2">
-        <div className="mr-auto"><strong>#{q.chequeNumber} · {q.issuingBank}</strong>
-          <p>{q.historicalBillNumber||transactions.find(t=>t.id===q.invoiceId)?.invoiceNumber||(q.invoiceId||q.historicalBillId?'Check invoice':'Customer account')}</p>
-          <p className="text-xs text-slate-600">Received {q.receivedDate} · Due {q.dueDate}{q.depositedDate&&' · Deposited '+q.depositedDate}
-            {q.status==='Cleared'&&q.clearanceReviewRequired===false&&q.clearedDate&&' · Cleared '+q.clearedDate}</p>
+      {history&&<>
+        <div className="ars-history-filters border-t pt-3 text-xs font-semibold">
+          <label>Search cheques<input className={field} type="search" placeholder="Cheque, invoice or bank" value={filters.query}
+            onChange={e=>setFilters({...filters,query:e.target.value})}/></label>
+          <label>Status<select className={field} value={filters.status} onChange={e=>setFilters({...filters,status:e.target.value})}>
+            <option value="">All statuses</option>
+            {['Received','Post-dated','Due now','Deposited','Cleared','Bounced','Cancelled','Returned'].map(s=><option key={s}>{s}</option>)}
+          </select></label>
+          <label>Due from<input type="date" className={field} value={filters.from} onChange={e=>setFilters({...filters,from:e.target.value})}/></label>
+          <label>Due to<input type="date" className={field} value={filters.to} onChange={e=>setFilters({...filters,to:e.target.value})}/></label>
+          <button type="button" className="self-end rounded-lg border px-3 py-2" onClick={()=>setFilters(emptyFilters)}>Clear filters</button>
         </div>
-        <span className="ars-activity-status" data-state={q.status}>{q.clearanceReviewRequired?'Review clearance':q.status}</span>
-        <strong className="tabular-nums">{money(q.amount)}</strong>
-      </div>)}
-      {history&&!visible.length&&<p>No cheques recorded.</p>}
+        {invalid?<p role="alert">Choose an end date on or after the start date.</p>:
+          <p role="status" className="text-xs text-slate-600">{visible.length} of {rows.length} cheques · Coverage above includes all cheques.</p>}
+      </>}
+      {visible.map(q=>{
+        const state=chequeState(q,today);
+        return <article key={q.id} className="border-t py-3">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <strong className="mr-auto">#{q.chequeNumber} · {q.issuingBank}</strong>
+            <span className="ars-activity-status" data-state={state}>{state}</span>
+            <strong className="whitespace-nowrap tabular-nums">{money(q.amount)}</strong>
+          </div>
+          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+            <strong>{invoice(q)}</strong>
+            <span className="whitespace-nowrap">Received {q.receivedDate}</span>
+            <span className="whitespace-nowrap">Due {q.dueDate}</span>
+            {q.depositedDate&&<span className="whitespace-nowrap">Deposited {q.depositedDate}</span>}
+            {q.depositAccountName&&<span>Receiving account · {q.depositAccountName}</span>}
+            {q.status==='Cleared'&&q.clearanceReviewRequired===false&&q.clearedDate&&<span className="whitespace-nowrap">Cleared {q.clearedDate}</span>}
+            {q.status==='Bounced'&&q.bouncedDate&&<span className="whitespace-nowrap text-rose-900">Bounced {q.bouncedDate}</span>}
+            {q.refundReviewRequired?<strong>Review refund</strong>:!!q.refundedAmount&&<strong>Refunded · {money(q.refundedAmount)}</strong>}
+          </div>
+          {history&&<ChequeTimeline q={q}/>}
+        </article>;
+      })}
+      {history&&!invalid&&!visible.length&&<p>{rows.length?'No cheques match these filters.':'No cheques recorded.'}</p>}
     </>}
   </section>;
 }

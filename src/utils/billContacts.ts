@@ -32,7 +32,8 @@ const icons={
 export function billContacts(address='',phone='',email=''){
   return [
     {label:'Address',path:icons.Address,values:[address.trim()]},
-    {label:'Phone',path:icons.Phone,values:phone.split(',').map(s=>formattedNumber(s.trim()))},
+    {label:'Phone',path:icons.Phone,values:phone.split(',').map(s=>formattedNumber(s.trim()))
+      .filter((v,i,all)=>all.findIndex(n=>n.replace(/[\s()-]/g,'')===v.replace(/[\s()-]/g,''))===i)},
     {label:'Email',path:icons.Email,values:[email.trim()]}
   ].map(row=>({...row,values:row.values.filter(Boolean)})).filter(row=>row.values.length);
 }

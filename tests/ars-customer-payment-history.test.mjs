@@ -1,3 +1,4 @@
+import {receiptNumber} from '../src/utils/receiptReference.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {tsImport} from 'tsx/esm/api';
@@ -36,7 +37,7 @@ test('missing evidence, refunds, advances and uncleared cheques cannot inflate r
 test('read-only receipt controls and empty, review and paginated views render correctly',()=>{
  const render=changes=>renderToStaticMarkup(createElement(CustomerPaymentHistory,{...props,token:'demo',...changes}));
  const html=render({});
- for(const s of ['INV-18','Reprint receipt pay1','Download receipt pay1','Retained receipts','Rs. 300.00'])assert.ok(html.includes(s),s);
+ for(const s of ['INV-18','Reprint receipt '+receiptNumber('pay1'),'Download receipt '+receiptNumber('pay1'),'Retained receipts','Rs. 300.00'])assert.ok(html.includes(s),s);
  assert.doesNotMatch(html,/Save Payment|Record credit repayment/);
  assert.match(render({payments:[]}),/No credit payments recorded/);
  assert.match(render({returns:undefined}),/Totals unavailable/);

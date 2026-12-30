@@ -272,7 +272,12 @@ def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=
                 zi.compress_type=zipfile.ZIP_DEFLATED
                 z.writestr(zi,data)
         for platform,archive in ((("windows",windows),) if windows_only else (("windows",windows),("linux-mint",mint))):
-            signer.sign_release(platform,version,archive,private_key,public_key,stage/platform,commit=commit)
+            notes = ""
+            if platform == "windows" and version == "1.1.18":
+                notes = ("Clearer invoice and payment rows with pending and uncovered balances.\n"
+                         "Search cheques by bank or invoice, filter by due date and follow their timeline.\n"
+                         "Payment receipts show short numbers and verified cheque details.")
+            signer.sign_release(platform,version,archive,private_key,public_key,stage/platform,notes=notes,commit=commit)
         verify_feed(stage,version,public_key,commit=commit,windows_only=windows_only)
         # Only signed public artifacts are exported; never copy signing keys.
         (stage/"release-record.json").write_text(json.dumps({"commit":commit,"version":version,"published":False,"liveUpdatesApproved":False,**({"platforms":["windows"]} if windows_only else {})},sort_keys=True)+"\n")

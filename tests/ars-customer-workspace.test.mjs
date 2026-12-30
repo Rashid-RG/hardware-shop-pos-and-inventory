@@ -114,7 +114,9 @@ test('customer details use the reusable responsive side panel without changing r
   assert.match(frame,/role="dialog" aria-modal="true" aria-label=\{label\}/);
   assert.match(frame,/md:w-\[min\(88vw,72rem\)\]/);
   assert.match(frame,/aria-pressed=\{expanded\}/);
-  assert.match(frame,/onClick=\{\(\)=>setExpanded\(v=>!v\)\}/);
+  assert.match(frame,/onClick=\{\(\)=>\{setExpanded\(v=>!v\);onResizePanel\?\.\(\);\}\}/);
+  assert.match(customer,/onResizePanel=\{\(\)=>\{if\(fileScroll.current\)fileScroll.current.scrollTop=0;/);
+  assert.doesNotMatch(customer,/max-h-\[48dvh\]/);
   assert.doesNotMatch(frame,/onClose|onClick=\{.*(?:discard|delete|save)/);
   const start=customer.indexOf('<SidePanelFrame id="ars-customer-workspace"');
   const end=customer.indexOf('</SidePanelFrame>',start);

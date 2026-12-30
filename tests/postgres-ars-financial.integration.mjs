@@ -68,12 +68,17 @@ test('financial accounts, collections, handovers, cheque clearance, reconciliati
     const cleared=chequeRegisterRows.find(c=>c.id===cheque.id);
     assert.equal(cleared.depositedDate,deposit.effectiveDate);
     assert.equal(cleared.clearedDate,clearing.date);
+    assert.equal(cleared.depositAccountName,'Bank');
+    assert.equal(chequeRegisterRows.find(c=>c.id===bounced.id).bouncedDate,'2026-11-25');
+    assert.deepEqual(await listCustomerCheques(pool,shopId,clearing.id),[cleared]);
+    assert.deepEqual(await listCustomerCheques(pool,otherShop,clearing.id),[]);
     assert.equal(chequeRegisterRows.find(c=>c.id===bounced.id).bounceReason,'Bank returned unpaid');
     for(const status of ['Cancelled','Returned']){
       const item={...cheque,id:'cheque-'+id(),chequeNumber:'CI-'+status,amount:100};
       await registerCustomerCheque(pool,item);
       await transitionCustomerCheque(pool,{shopId,chequeId:item.id,eventId:id(),nextStatus:status,effectiveDate:day,recordedBy,note:'Customer withdrew cheque'});
       assert.equal((await customerChequeHistory(pool,shopId,item.id,recordedBy)).status,status);
+      assert.equal((await listCustomerCheques(pool,shopId)).find(c=>c.id===item.id)[status.toLowerCase()+'Date'],day);
       await assert.rejects(transitionCustomerCheque(pool,{...deposit,chequeId:item.id,eventId:id()}),/Invalid/);
       assert.equal(await debt(),550);assert.equal((await balances())[bank],300);
     }

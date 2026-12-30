@@ -1,5 +1,5 @@
 import {receiptNumber} from '../utils/receiptReference';
-import {chequeLabel,receiptCheque} from '../utils/customerChequeCoverage';
+import {chequeLabel,receiptCheque,collectionNote} from '../utils/customerChequeCoverage';
 import React,{useEffect,useState} from 'react';
 import type {Customer,CustomerCreditPayment,SalesTransaction,StoreSettings} from '../types';
 import type {CustomerReturnHistory} from '../utils/customerReturnHistory';
@@ -30,7 +30,7 @@ export function paymentRows(props:Pick<Props,'shopId'|'customer'|'payments'|'inv
   const search=filters.query.trim().toLowerCase();
   return payments.filter(p=>p.customerId===customer.id&&p.shopId===shopId).map(p=>{
     const day=reportDay(p.date);
-    const invoice=p.receiptSnapshot?.invoiceNumber||scoped.find(i=>i.id===p.invoiceId)?.invoiceNumber||p.invoiceId||'Customer account';
+    const invoice=p.receiptSnapshot?.invoiceNumber||scoped.find(i=>i.id===p.invoiceId)?.invoiceNumber||(p.invoiceId?'Check invoice':'Customer account');
     const classification=classifyCollection(p,scoped,returns,evidence?.cheques);
     const account=p.paymentMethod==='Advance Allocation'?'—':evidence?.accounts.get(p.id)??(evidence?'No linked account':'Unavailable');
     return {...p,invoice,classification,account,day,number:receiptNumber(p.id),cheque:receiptCheque(p,evidence?.cheques)};
@@ -90,7 +90,7 @@ export function CustomerPaymentHistory(props:Props){
   return <section aria-label="Payment history" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-900">
     <header className="flex flex-wrap items-center justify-between gap-2">
       <div><h3 className="text-lg font-bold">Payment history</h3>
-        <p className="text-xs text-slate-600">Credit payments by receipt date. Pending cheques appear in Cheques.</p></div>
+        <p className="text-xs text-slate-600">Credit payments by receipt date. See pending cheques in Cheque history.</p></div>
       <div className="flex flex-wrap items-center gap-2">
         {props.onViewCheques&&<button type="button" className={button} onClick={props.onViewCheques}>View cheque history</button>}
         {props.onRegisterCheque&&<button type="button" className="rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950" onClick={props.onRegisterCheque}>Register cheque</button>}
@@ -118,31 +118,46 @@ export function CustomerPaymentHistory(props:Props){
           <span>Advances applied <strong>{money(totals.allocated)}</strong></span></>}
       </div>
       {!token&&<p className="text-xs text-slate-600">Ask a manager to verify refunds and receiving accounts.</p>}
-      <div className="max-h-[48dvh] overflow-auto rounded-lg border">
-        <table className="w-full min-w-[700px] text-left text-sm">
-          <thead className="sticky top-0 bg-slate-100 text-xs text-slate-600"><tr>
-            {['Date','Invoice','Method / received into','Status','Amount','Receipt'].map(h=><th key={h} scope="col" className={'p-3 '+(h==='Amount'?'text-right':'')}>{h}</th>)}
-          </tr></thead>
-          <tbody>{rows.slice(0,limit).map(r=><tr className="border-t border-slate-100 align-top" key={r.id}>
-            <td className="whitespace-nowrap p-3">{r.day}</td>
-            <td className="max-w-56 break-words p-3"><strong>{r.invoice}</strong><p className="text-xs font-semibold tabular-nums text-slate-700">{r.number}</p>
-              <details className="mt-1 text-xs text-slate-600"><summary className="cursor-pointer font-semibold text-indigo-800">Receipt details</summary>
-                <p className="mt-2 break-all">Reference · {r.id}</p>
-                {r.receiptSnapshot&&<div className="my-2 rounded-lg bg-slate-50 p-2 tabular-nums">
-                  {r.receiptSnapshot.invoiceTotal!=null&&<p>Invoice total · {money(r.receiptSnapshot.invoiceTotal)}</p>}
-                  <p>Received · {money(r.amount)}</p>
-                  <p>Balance after · {money(r.receiptSnapshot.balanceAfter)}</p>
-                </div>}<p>Recorded by · {props.staffName?.(r.createdBy)||r.createdBy||'Unknown'}</p>
-                {r.note&&<p>{r.note}</p>}</details></td>
-            <td className="max-w-48 break-words p-3">{r.paymentMethod}{r.cheque&&<><p className="font-semibold text-slate-900">#{r.cheque.number} · {r.cheque.bank}</p><p className="text-xs text-teal-800">{r.cheque.deposited&&'Deposited '+r.cheque.deposited+' · '}Cleared {r.cheque.day}</p></>}<p className="text-xs text-slate-600">{loading?'Checking…':r.account}</p></td>
-            <td className="p-3"><span className={'inline-block rounded-full px-2 py-1 text-xs font-bold '+(r.classification==='Received'?'bg-emerald-50 text-emerald-800':r.classification==='Review'?'bg-amber-50 text-amber-900':'bg-slate-100 text-slate-700')}>{r.classification==='Received'&&r.cheque?'Cheque cleared':r.classification}</span></td>
-            <td className="whitespace-nowrap p-3 text-right font-bold tabular-nums">{money(r.amount)}</td>
-            <td className="p-3"><div className="flex gap-1">
-              <button type="button" className={button} aria-label={'Reprint receipt '+r.id} onClick={()=>void receipt(r.id,'print')}>Reprint</button>
-              <button type="button" className={button} aria-label={'Download receipt '+r.id} onClick={()=>void receipt(r.id,'download')}>PDF</button>
-            </div></td>
-          </tr>)}</tbody>
-        </table>
+      <div className="ars-collection-list">
+        {rows.slice(0,limit).map(r=>{
+          const note=collectionNote(r.note,r.cheque);
+          const status=r.classification==='Received'&&r.cheque?'Cheque cleared':r.classification;
+          return <article key={r.id} className="ars-receipt-row border-b border-slate-200 py-3">
+            <div>
+              <strong>{r.invoice}</strong>
+              <p className="text-xs font-semibold tabular-nums text-slate-700">{r.number}</p>
+              <time className="whitespace-nowrap text-xs text-slate-600">{r.day}</time>
+            </div>
+            <div>
+              <p>{r.paymentMethod} · {loading?'Checking…':r.account}</p>
+              {r.cheque&&<>
+                <p className="font-semibold text-slate-900">#{r.cheque.number} · {r.cheque.bank}</p>
+                <p className="flex flex-wrap gap-x-3 text-xs text-teal-800">
+                  {r.cheque.deposited&&<span className="whitespace-nowrap">Deposited {r.cheque.deposited}</span>}
+                  <span className="whitespace-nowrap">Cleared {r.cheque.day}</span>
+                </p>
+              </>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="ars-activity-status" data-state={status}>{status}</span>
+              <strong className="whitespace-nowrap tabular-nums">{money(r.amount)}</strong>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              <button type="button" className={button} aria-label={'Reprint receipt '+r.number} onClick={()=>void receipt(r.id,'print')}>Reprint</button>
+              <button type="button" className={button} aria-label={'Download receipt '+r.number} onClick={()=>void receipt(r.id,'download')}>PDF</button>
+            </div>
+            <details className="col-span-full text-xs text-slate-600">
+              <summary className="w-fit cursor-pointer font-semibold text-indigo-800">Receipt details</summary>
+              {r.receiptSnapshot&&<div className="my-2 flex flex-wrap gap-x-5 gap-y-2 rounded-lg bg-slate-50 p-2 tabular-nums">
+                {r.receiptSnapshot.invoiceTotal!=null&&<p>Invoice total · {money(r.receiptSnapshot.invoiceTotal)}</p>}
+                <p>Received · {money(r.amount)}</p>
+                <p>Balance after · {money(r.receiptSnapshot.balanceAfter)}</p>
+              </div>}
+              <p>Recorded by · {props.staffName?.(r.createdBy)||'Staff member'}</p>
+              {note&&<p>{note}</p>}
+            </details>
+          </article>;
+        })}
       </div>
       {rows.length>limit&&<button type="button" className={button} onClick={()=>setLimit(n=>n+25)}>Show more · {limit} of {rows.length}</button>}
     </>}

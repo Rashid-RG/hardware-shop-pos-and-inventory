@@ -8947,7 +8947,12 @@ app.get('/api/customer-credit-payments/:id/pdf', requireRole(['Super Admin','Sto
       const owned=await pool.query("SELECT 1 FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2 AND movement_kind='Customer Collection' AND source_id=$3 AND recorded_by=$4",[scope.shopId,identity.accountId,payment.id,user.id]);
       if(!owned.rowCount)return res.status(403).json({error:'Only your own recorded collection receipts are available.'});
     }
-    const pdf=await renderArsPaymentReceiptPdf(payment,activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||''),profile||db.settings);
+    const actors=db.users.filter(u=>u.id===payment.createdBy||u.email.toLowerCase()===payment.createdBy?.toLowerCase());
+    const actor=actors.length===1?actors[0]:undefined;
+    const access=actor&&resolveUserShopAccess(toAuthRecordFromUser(actor),activeShopId);
+    const staffName=access&&!('error' in access)&&access.scopedShopId===activeShopId?actor?.name:undefined;
+    const cheques=payment.paymentMethod==='Cheque'?await listCustomerCheques(pool,activeShopId,payment.id):[];
+    const pdf=await renderArsPaymentReceiptPdf(payment,activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||''),profile||db.settings,{staffName,cheques});
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Content-Type','application/pdf');
     res.setHeader('Content-Disposition','attachment; filename="'+receiptNumber(payment.id)+'.pdf"');

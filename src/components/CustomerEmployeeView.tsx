@@ -1,7 +1,7 @@
 import type {Receivable} from "../utils/receivableRegister";
 import {ChequeSummary,useChequeRegister} from './CustomerCheques';
 import ChequeManagementPanel,{type QuickCheque} from './ChequeManagementPanel';
-import {chequeLabel,chequeCoverage} from '../utils/customerChequeCoverage';
+import {chequeLabel,chequeCoverage,collectionNote,receiptCheque} from '../utils/customerChequeCoverage';
 import {receiptNumber} from '../utils/receiptReference';
 import {CustomerPaymentHistory} from './CustomerPaymentHistory';
 import {useResumeForm} from './WorkspaceResume';
@@ -116,7 +116,7 @@ export default function CustomerEmployeeView({
   const [isEditingCustomer, setIsEditingCustomer] = useState(false);
 
   const fileScroll=useRef<HTMLDivElement>(null);
-  useEffect(()=>{fileScroll.current?.scrollTo(0,0);},[customerFileTab,selectedCustomerId]);
+  React.useLayoutEffect(()=>{if(fileScroll.current)fileScroll.current.scrollTop=0;},[customerFileTab,selectedCustomerId]);
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
   const [customerHistorySearch, setCustomerHistorySearch] = useState('');
   const [customerHistoryFrom, setCustomerHistoryFrom] = useState('');
@@ -572,7 +572,7 @@ export default function CustomerEmployeeView({
     }))),
     ...(selectedPayments.map((payment) => ({
       id: payment.id, type: 'Payment' as const, date: payment.date,
-      reference: payment.invoiceId ? selectedInvoices.find(tx=>tx.id===payment.invoiceId)?.invoiceNumber || payment.invoiceId : payment.paymentMethod, description: [receiptNumber(payment.id),payment.paymentMethod,chequeLabel(payment,chequeData?.rows),payment.note].filter(Boolean).join(' · ') || 'Credit repayment',
+      reference: payment.invoiceId ? payment.receiptSnapshot?.invoiceNumber || selectedInvoices.find(tx=>tx.id===payment.invoiceId)?.invoiceNumber || "Check invoice" : "Customer account", description: [receiptNumber(payment.id),payment.paymentMethod,chequeLabel(payment,chequeData?.rows),collectionNote(payment.note,receiptCheque(payment,chequeData?.rows))].filter(Boolean).join(' · ') || 'Credit repayment',
       amount: Number(payment.amount || 0), status: returnHistoryState.history?.refunds.some(r=>r.paymentId===payment.id&&r.shopId===payment.shopId&&r.customerId===payment.customerId)?'Refunded collection':payment.paymentMethod==='Cheque'?(chequeLabel(payment,chequeData?.rows)?'Cheque cleared':'Review cheque'):'Received',
     }))),
   ].sort((left,right)=>reportDay(right.date).localeCompare(reportDay(left.date))||
@@ -1000,7 +1000,7 @@ export default function CustomerEmployeeView({
       )}
 
       {activeTab === 'customers' && selectedCustomer && createPortal(
-        <SidePanelFrame id="ars-customer-workspace" aria-label="Customer details and full history">
+        <SidePanelFrame id="ars-customer-workspace" onResizePanel={()=>{if(fileScroll.current)fileScroll.current.scrollTop=0;}} aria-label="Customer details and full history">
           <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 sm:px-4">
             <div className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">
               <p className="text-xs font-bold uppercase tracking-wide text-indigo-700">Customer file</p>
@@ -1107,41 +1107,46 @@ export default function CustomerEmployeeView({
                     <input id="customer-history-to" type="date" value={customerHistoryTo}
                       onChange={(e) => setCustomerHistoryTo(e.target.value)} className="w-full rounded-lg border border-slate-200 p-2.5 text-sm" /></div>
                 </div>
-                <div className="max-h-[48dvh] overflow-auto rounded-lg border border-slate-200">
-                  <table className="w-full min-w-[990px] text-left text-sm">
-                    <thead className="sticky top-0 z-10 bg-slate-100 text-xs uppercase text-slate-600"><tr>
-                      <th className="p-3">Date</th><th className="p-3">Record</th>
-                      <th className="p-3">Reference</th><th className="p-3">Details</th>
-                      <th className="p-3">Status</th>{['Total / receipt','Paid','Return credit','Outstanding'].map(label=><th key={label} className="p-2 text-right">{label}</th>)}<th className="p-3">Actions</th>
-                    </tr></thead>
-                    <tbody>
-                      {historyRows.map((row) => (
-                        <tr key={`${row.type}-${row.id}`} className="border-t border-slate-100">
-                          <td className="whitespace-nowrap p-3">{reportDay(row.date)}</td>
-                          <td className="p-3 font-semibold">{row.type}</td>
-                          <td className="p-3">{row.type === 'Invoice' ? (
-                            <button type="button" onClick={() => setSelectedInvoiceId(row.id)}
-                              className="font-semibold text-indigo-700 underline-offset-2 hover:underline">
-                              {row.reference} · View items
-                            </button>
-                          ) : row.reference}</td>
-                          <td className="p-3">{row.description}
-                            {row.type==='Invoice'&&row.credit&&destinationEnabled&&<p className="text-xs text-amber-900">
-                              Pending {row.figures.pending===undefined?'unavailable':formatMoney(row.figures.pending)}
-                              {row.figures.uncovered!=null?' · Uncovered '+formatMoney(row.figures.uncovered):' · Check coverage'}</p>}
-                          </td>
-                          <td className="p-3"><span className="ars-activity-status" data-state={row.status}>{row.status}</span></td>
-                          <td className="p-3 text-right font-semibold">{formatMoney(row.amount)}</td>
-                          {row.type==='Invoice'?[row.figures.paid,row.figures.returned||0,row.figures.balance].map((n,index)=>
-                            <td key={index} className="whitespace-nowrap p-2 text-right tabular-nums">{row.figures.uncertain?'Review':formatMoney(n)}</td>):<td colSpan={3}/>}
-                          <td className="p-3">
-                            {row.type==='Invoice'&&row.credit&&!row.figures.uncertain&&row.figures.balance>0&&(canOnboard||representativeCollection)&&
-                              <button type="button" className="rounded-lg bg-amber-400 px-3 py-2 font-bold" onClick={()=>openCustomerPayment(selectedCustomer,row.id)}>Pay</button>}
-                            {row.type==='Payment'&&<div className="flex flex-wrap gap-2"><button type="button" onClick={()=>void openPaymentReceipt(row.id,'print')} className="rounded border px-2 py-1 text-xs font-semibold">Reprint</button><button type="button" onClick={()=>void openPaymentReceipt(row.id,'download')} className="rounded border px-2 py-1 text-xs font-semibold">PDF</button></div>}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                <div className="ars-collection-list" aria-label="Invoices and payments">
+                  {historyRows.map((row) => (
+                    <article key={row.type+'-'+row.id} className="space-y-2 border-b border-slate-200 py-3 text-sm">
+                      <header className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <span className="font-semibold text-slate-600">{row.type}</span>
+                        {row.type==='Invoice'?(
+                          <button type="button" onClick={() => setSelectedInvoiceId(row.id)}
+                            className="font-bold text-indigo-800 underline-offset-2 hover:underline">
+                            {row.reference} · <span className="whitespace-nowrap">View items</span>
+                          </button>
+                        ):<strong>{row.reference}</strong>}
+                        <time className="whitespace-nowrap text-xs text-slate-600">{reportDay(row.date)}</time>
+                        <span className="ars-activity-status" data-state={row.status}>{row.status}</span>
+                        <div className="ml-auto flex flex-wrap items-center gap-2">
+                          {row.type==='Invoice'&&row.credit&&!row.figures.uncertain&&row.figures.balance>0&&(canOnboard||representativeCollection)&&
+                            <button type="button" className="rounded-lg bg-amber-400 px-3 py-2 font-bold" onClick={()=>openCustomerPayment(selectedCustomer,row.id)}>Pay</button>}
+                          {row.type==='Payment'&&<>
+                            <strong className="whitespace-nowrap tabular-nums">{formatMoney(row.amount)}</strong>
+                            <button type="button" onClick={()=>void openPaymentReceipt(row.id,'print')} className="rounded border px-2 py-1 text-xs font-semibold">Reprint</button>
+                            <button type="button" onClick={()=>void openPaymentReceipt(row.id,'download')} className="rounded border px-2 py-1 text-xs font-semibold">PDF</button>
+                          </>}
+                        </div>
+                      </header>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                        <span>{row.description}</span>
+                        {row.type==='Invoice'&&row.credit&&destinationEnabled&&(row.figures.balance>0||row.figures.pending!==0)&&
+                          <p className="flex flex-wrap gap-x-3 rounded bg-amber-50 px-2 py-1 font-semibold text-amber-900">
+                            <span>Pending {row.figures.pending===undefined?'unavailable':formatMoney(row.figures.pending)}</span>
+                            <span>{row.figures.uncovered!=null?'Uncovered '+formatMoney(row.figures.uncovered):'Check coverage'}</span>
+                          </p>}
+                      </div>
+                      {row.type==='Invoice'&&<dl className="ars-invoice-amounts rounded-lg bg-slate-50 p-2 tabular-nums">
+                        {['Invoice total','Paid','Return credit','Outstanding'].map((label,index)=>
+                          <div key={label}><dt className="text-xs text-slate-600">{label}</dt>
+                            <dd className="font-semibold">{index&&row.figures.uncertain?'Review':
+                              formatMoney([row.amount,row.figures.paid,row.figures.returned||0,row.figures.balance][index])}</dd>
+                          </div>)}
+                      </dl>}
+                    </article>
+                  ))}
                   {historyRows.length === 0 && <p className="p-6 text-center text-sm text-slate-500">No records match these filters.</p>}
                 </div>
                 {selectedInvoice && (

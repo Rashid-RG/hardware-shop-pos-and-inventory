@@ -584,3 +584,33 @@
 @media screen and (max-width: 1079px) {
   #ars-customer-workspace[data-ars-panel="standard"] { width:100%; }
 }
+
+/* The customer file owns the scroll position. Size rows to the drawer, even
+   when the navigation stays open or Windows is using a higher display scale. */
+#ars-customer-workspace > nav + div {
+  container-type:inline-size;
+  overflow-anchor:none;
+  scroll-behavior:auto;
+}
+.ars-collection-list {overflow-wrap:break-word;}
+.ars-collection-list article:last-child {border-bottom:0;}
+.ars-receipt-row, .ars-invoice-amounts, .ars-history-filters {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  align-items:start;
+  gap:.65rem 1rem;
+}
+.ars-invoice-amounts {grid-template-columns:repeat(2,minmax(0,1fr));}
+.ars-invoice-amounts dd {font-variant-numeric:tabular-nums;}
+.ars-activity-status {overflow-wrap:normal; word-break:normal; flex-shrink:0;}
+.ars-activity-status:is([data-state^="Received ·"],[data-state^="Review"]) {color:#764307; background:#fff1d3;}
+@container (min-width:32rem) {
+  .ars-receipt-row,.ars-history-filters {grid-template-columns:repeat(2,minmax(0,1fr));}
+}
+@container (min-width:42rem) {
+  .ars-invoice-amounts {grid-template-columns:repeat(4,minmax(0,1fr));}
+}
+@container (min-width:58rem) {
+  .ars-receipt-row {grid-template-columns:minmax(11rem,1fr) minmax(14rem,1.5fr) auto auto;}
+  .ars-history-filters {grid-template-columns:2fr 1fr 1fr 1fr auto;}
+}

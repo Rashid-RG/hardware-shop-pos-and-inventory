@@ -47,6 +47,7 @@ function Show-ArsUpdateChoice([string]$version,[bool]$onClose,[string]$notes='')
   $laterText=if ($onClose) {'Later closes ARS without installing.'} else {'Later leaves your current version unchanged.'}
   $note.Text="Finish all invoices and payments first.`n`nBilling will pause while ARS backs up your records, checks the backup and installs the update. ARS will restart and check that billing is ready.`n`nKeep the computer on until the update finishes.`n$laterText"
   if ($version -ceq '1.1.15' -and -not $notes) {$notes="New: Compact customer list and quick actions.`nImproved: Invoice email status and update progress.`nFixed: Stale email status after contact changes."}
+  if ($version -ceq '1.1.18' -and -not $notes) {$notes="Clearer invoice and payment rows, searchable cheque timelines, and simplified payment receipts."}
   if ($version -ceq '1.1.17' -and -not $notes) {$notes="Customer cheque history, payment shortcuts, shorter receipt numbers and clearer invoice balances."}
   if ($version -ceq '1.1.16' -and -not $notes) {$notes="New payment history and cheque tracking. Improved forms and receivables. Zero credit limits prevent new credit sales."}
   if ($notes) {

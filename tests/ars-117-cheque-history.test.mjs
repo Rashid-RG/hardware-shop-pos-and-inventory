@@ -41,3 +41,22 @@ test('short references are reproducible and distinct for similar original IDs',(
  assert.equal(receiptNumber(id),ref);
  assert.notEqual(receiptNumber(id+'2'),ref);
 });
+test('post-dated coverage stays pending, and the same cheque becomes due on its due date',async()=>{
+ const {chequeState,collectionNote}=await tsImport('../src/utils/customerChequeCoverage.ts',import.meta.url);
+ const future={...q,status:'Received',amount:700,dueDate:'2027-01-05'};
+ assert.equal(chequeState(future,'2026-12-30'),'Received · Post-dated');
+ assert.equal(chequeState(future,'2027-01-05'),'Received · Due now');
+ assert.equal(chequeState({...q,status:'Cleared',clearanceReviewRequired:true},'2027-01-05'),'Review clearance');
+ assert.equal(chequeCoverage([future,...all.slice(2)],2300,'sale').uncovered,1600);
+ const memo='Cheque 00123 / Sample Bank';
+ assert.equal(collectionNote(memo,{number:'00123',bank:'Sample Bank'}),'');
+ assert.equal(collectionNote(memo),memo);
+ assert.equal(collectionNote(memo+' branch A',{number:'00123',bank:'Sample Bank'}),memo+' branch A');
+});
+test('history shows receiving account and actual event dates, with review flags taking precedence',()=>{
+ const rows=[{...q,status:'Bounced',bouncedDate:'2026-11-04',depositAccountName:'Main Bank',depositedDate:'2026-11-03'},
+   {...q,id:'b',status:'Cleared',clearedDate:'2026-11-07',clearanceReviewRequired:true}];
+ const html=renderToStaticMarkup(createElement(ChequeSummary,{history:true,data:{rows},transactions:[],debt:2300}));
+ for(const text of ['Search cheques','Due from','Due to','Main Bank','Bounced 2026-11-04','Review clearance','Cheque timeline'])assert.ok(html.includes(text),text);
+ assert.doesNotMatch(html,/2026-11-07/);
+});

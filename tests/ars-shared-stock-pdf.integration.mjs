@@ -47,7 +47,8 @@ test('payment receipts print one A4 page with original collection balance and AR
    const file=join(dir,name+'.pdf');await writeFile(file,pdf);assertParentBrandImage(file);
    assert.match(execFileSync('pdfinfo',[file],{encoding:'utf8'}),/Pages:\s+1\b/);
    const body=execFileSync('pdftotext',['-layout',file,'-'],{encoding:'utf8'});
-   for(const label of ['ARS Distributor','PAYMENT RECEIPT','North Road Hardware','20,000.00','Powered by RS Nextward','cpay-ci-0001'])assert.ok(body.includes(label),label);
+   for(const label of ['ARS Distributor','PAYMENT RECEIPT','North Road Hardware','20,000.00','Powered by RS Nextward','RC-'])assert.ok(body.includes(label),label);
+   assert.doesNotMatch(body,/cpay-ci-0001|ci-invoice/);
    if(name==='linked'){assert.match(body,/ARS-INV-0001/);assert.match(body,/50,000\.00/);assert.match(body,/30,000\.00/);}
    else{assert.match(body,/Historical balance at collection was not recorded/);assert.doesNotMatch(body,/30,000\.00/);}
   }

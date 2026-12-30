@@ -4,6 +4,8 @@ import {validStoredMoney,sumMoney} from './invoiceTotals.ts';
 
 export type CustomerChequeRow=ClearedCollectionEvidence & {
   id:string;shopId:string;customerId:string;chequeNumber:string;issuingBank:string;
+  depositAccountName?:string|null;bouncedDate?:string|null;returnedDate?:string|null;cancelledDate?:string|null;
+  refundedAmount?:number|null;refundReviewRequired?:boolean;refundDate?:string|null;
   dueDate:string;receivedDate:string;depositedDate?:string|null;bounceReason?:string|null;clearedDate?:string|null;historicalBillId?:string|null;historicalBillNumber?:string|null;
 };
 export const pendingCheque=(q:ClearedCollectionEvidence)=>q.status==='Received'||q.status==='Deposited';
@@ -46,4 +48,14 @@ export function receiptCheque(p:CustomerCreditPayment,rows?:readonly ClearedColl
 export function chequeLabel(p:CustomerCreditPayment,rows?:readonly ClearedCollectionEvidence[]){
   const q=receiptCheque(p,rows);
   return q?'#'+q.number+' · '+q.bank:'';
+}
+
+// Only suppress the exact automatic memo when the linked cheque is verified.
+export function collectionNote(note:string|undefined|null,q?:{number:string;bank:string}){
+  return q&&note?.trim()==='Cheque '+q.number+' / '+q.bank?'':note?.trim();
+}
+export function chequeState(q:CustomerChequeRow,today:string){
+  if(q.clearanceReviewRequired)return 'Review clearance';
+  if(q.status==='Received')return q.dueDate>today?'Received · Post-dated':'Received · Due now';
+  return q.status;
 }
