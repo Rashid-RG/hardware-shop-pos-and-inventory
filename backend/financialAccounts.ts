@@ -439,10 +439,18 @@ export async function registerCustomerChequeInTransaction(client:PoolClient,inpu
 }
 export async function listCustomerCheques(db:Pool|PoolClient,shopId:string){
   const result=await db.query(`SELECT c.id,c.shop_id AS "shopId",c.payment_id AS "paymentId",CASE WHEN c.status='Cleared' THEN NOT COALESCE((${clearedCustomerChequeEvidence.replace(/\bq\./g,'c.')}),false) ELSE false END AS "clearanceReviewRequired",c.customer_id AS "customerId",u.name AS "customerName",c.invoice_id AS "invoiceId",c.historical_bill_id AS "historicalBillId",d.bill_number AS "historicalBillNumber",c.cheque_number AS "chequeNumber",c.issuing_bank AS "issuingBank",c.drawer_name AS "drawerName",c.amount,c.received_date::text AS "receivedDate",c.due_date::text AS "dueDate",c.status,c.deposit_account_id AS "depositAccountId",c.note,
+    events.deposited AS "depositedDate",events.cleared AS "clearedDate",
+    CASE WHEN c.status='Bounced' THEN events.reason END AS "bounceReason",
     CASE WHEN f.n=0 THEN 0 WHEN c.status='Cleared' AND f.n=1 AND f.amount=c.amount AND f.account_matches AND p.id IS NOT NULL AND p.payment_method='Cheque' AND p.amount=c.amount AND p.customer_id=c.customer_id AND p.invoice_id IS NOT DISTINCT FROM c.invoice_id AND s.status='Refunded' THEN f.amount ELSE NULL END AS "refundedAmount",
     CASE WHEN f.n=1 THEN f.day ELSE NULL END AS "refundDate",
     CASE WHEN f.n>0 AND NOT COALESCE(c.status='Cleared' AND f.n=1 AND f.amount=c.amount AND f.account_matches AND p.id IS NOT NULL AND p.payment_method='Cheque' AND p.amount=c.amount AND p.customer_id=c.customer_id AND p.invoice_id IS NOT DISTINCT FROM c.invoice_id AND s.status='Refunded',false) THEN true WHEN c.status='Cleared' AND s.status='Refunded' AND f.n=0 THEN true ELSE false END AS "refundReviewRequired"
-    FROM ars_customer_cheques c LEFT JOIN customers u ON u.id=c.customer_id AND u.shop_id=c.shop_id LEFT JOIN ars_historical_receivable_drafts d ON d.shop_id=c.shop_id AND d.id=c.historical_bill_id
+    FROM ars_customer_cheques c
+    LEFT JOIN LATERAL (
+      SELECT MAX(effective_date) FILTER (WHERE next_status='Deposited')::text AS deposited,
+        MAX(effective_date) FILTER (WHERE next_status='Cleared')::text AS cleared,
+        MAX(note) FILTER (WHERE next_status='Bounced') AS reason
+      FROM ars_customer_cheque_events WHERE shop_id=c.shop_id AND cheque_id=c.id
+    ) events ON true LEFT JOIN customers u ON u.id=c.customer_id AND u.shop_id=c.shop_id LEFT JOIN ars_historical_receivable_drafts d ON d.shop_id=c.shop_id AND d.id=c.historical_bill_id
     LEFT JOIN customer_credit_payments p ON p.shop_id=c.shop_id AND p.id=c.payment_id
     LEFT JOIN sales_transactions s ON s.shop_id=c.shop_id AND s.id=c.invoice_id
     LEFT JOIN LATERAL(SELECT count(*) AS n,COALESCE(-SUM(m.amount),0) AS amount,MAX(m.effective_date)::text AS day,bool_and(m.account_id=c.deposit_account_id AND m.amount<0) AS account_matches FROM ars_financial_movements m WHERE m.shop_id=c.shop_id AND m.source_id=c.payment_id AND m.movement_kind='Invoice Refund')f ON true

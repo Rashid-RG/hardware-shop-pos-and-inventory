@@ -14,6 +14,8 @@ test('financial accounts, collections, handovers, cheque clearance, reconciliati
   const debt=async()=>Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[customerId])).rows[0].credit_balance);
   try{
     await initDbTables();await initFinancialAccounts(pool);
+    const {initPartialReceivingTables}=await import('../backend/partialReceiving.ts');
+    await initPartialReceivingTables(pool);
     for(const [accountId,name,kind,scope] of [[cash,'Office','Office Cash',shopId],[bank,'Bank','Bank',shopId],[rep,'Representative','Representative Cash',shopId],[foreign,'Foreign bank','Bank',otherShop]])await createFinancialAccount(pool,{id:accountId,shopId:scope,name,kind,recordedBy});
     await pool.query("INSERT INTO customers(id,shop_id,name,loyalty_balance,purchase_count,credit_limit,credit_balance) VALUES($1,$2,'Finance CI customer',0,0,10000,1000)",[customerId,shopId]);
     await registerFinancialOpeningBalance(pool,{id:id(),shopId,accountId:cash,amount:200,effectiveDate:day,recordedBy});
@@ -62,6 +64,19 @@ test('financial accounts, collections, handovers, cheque clearance, reconciliati
     await transitionCustomerCheque(pool,{...deposit,chequeId:bounced.id,eventId:id()});
     await transitionCustomerCheque(pool,{shopId,chequeId:bounced.id,eventId:id(),nextStatus:'Bounced',effectiveDate:'2026-11-25',recordedBy,note:'Bank returned unpaid'});
     assert.equal(await debt(),550);assert.equal((await balances())[bank],300);
+    const chequeRegisterRows=await listCustomerCheques(pool,shopId);
+    const cleared=chequeRegisterRows.find(c=>c.id===cheque.id);
+    assert.equal(cleared.depositedDate,deposit.effectiveDate);
+    assert.equal(cleared.clearedDate,clearing.date);
+    assert.equal(chequeRegisterRows.find(c=>c.id===bounced.id).bounceReason,'Bank returned unpaid');
+    for(const status of ['Cancelled','Returned']){
+      const item={...cheque,id:'cheque-'+id(),chequeNumber:'CI-'+status,amount:100};
+      await registerCustomerCheque(pool,item);
+      await transitionCustomerCheque(pool,{shopId,chequeId:item.id,eventId:id(),nextStatus:status,effectiveDate:day,recordedBy,note:'Customer withdrew cheque'});
+      assert.equal((await customerChequeHistory(pool,shopId,item.id,recordedBy)).status,status);
+      await assert.rejects(transitionCustomerCheque(pool,{...deposit,chequeId:item.id,eventId:id()}),/Invalid/);
+      assert.equal(await debt(),550);assert.equal((await balances())[bank],300);
+    }
     const check={id:id(),shopId,accountId:cash,effectiveDate:day,currentBusinessDate:day,observedAmount:295,reference:'CI count',recordedBy};
     await assert.rejects(recordFinancialReconciliation(pool,check),/Explain the discrepancy/);
     const saved=await recordFinancialReconciliation(pool,{...check,note:'CI shortage'});

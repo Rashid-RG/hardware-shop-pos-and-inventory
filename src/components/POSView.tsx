@@ -1,3 +1,4 @@
+import {CreditWarning} from './CustomerCheques';
 import {readDraftMutation,checkCheckoutOutcome,resolveInvoiceDraft,readCheckoutReply} from '../utils/checkoutOutcome.mjs';
 import {useEpsonPaper} from './useEpsonPaper';
 import {ResumeContext} from './WorkspaceResume';
@@ -2688,8 +2689,10 @@ export default function POSView({
           {multipleChequeAmounts&&<button type="button" disabled={chequeRows.length>=20} className="rounded border px-3 py-2" onClick={()=>setChequeRows(old=>[...old,blankCheque()])}>+ Add cheque</button>}
           <p>Pending cheques: <strong>{formatMoney(chequePendingCents/100)}</strong></p><p>Other credit: <strong>{formatMoney(chequeCreditRemainder)}</strong></p>{invalidCheque&&<p role="alert" className="text-rose-700">{chequeError}</p>}</fieldset>}
           {needsInvoiceAccount&&<div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><label className="block font-semibold" htmlFor="invoice-financial-account">Received into *</label><select id="invoice-financial-account" required value={invoiceAccountId} disabled={invoiceAccountsLoading||isSubmitting||checkoutUncertain} onChange={e=>setInvoiceAccountId(e.target.value)} className="w-full rounded border border-slate-300 p-2"><option value="">{invoiceAccountsLoading?'Loading accounts…':'Select receiving account'}</option>{matchingInvoiceAccounts.map(a=><option key={a.id} value={a.id}>{a.name} · {formatMoney(a.balance)}</option>)}</select>{invoiceAccountsError&&<p role="alert" className="text-red-700">{invoiceAccountsError}</p>}{!invoiceAccountsLoading&&!invoiceAccountsError&&!matchingInvoiceAccounts.length&&<p className="text-amber-800">Create a matching account in Accounting first, or choose Pay later if payment has not been received.</p>}{selectedInvoiceAccount&&<p>Estimated balance after receipt: <strong>{formatMoney(selectedInvoiceAccount.balance+total)}</strong></p>}</div>}
+          {managerFinancialPosting&&taxConfig.activeShopId&&selectedCustomer.id!=='cust-walkin'&&paymentMethod==='Credit Account'&&
+            <CreditWarning token={authToken} shop={taxConfig.activeShopId} customer={selectedCustomer.id}/>}
                         {paymentMethod === 'Credit Account' && (
-                <div role="status" className={`mb-3 rounded-lg border px-3 py-2 text-xs ${creditAccountAllowed?'border-amber-200 bg-amber-50 text-amber-900':'border-rose-200 bg-rose-50 text-rose-800'}`}>
+                <div role="status"  className={`mb-3 rounded-lg border px-3 py-2 text-xs ${creditAccountAllowed?'border-amber-200 bg-amber-50 text-amber-900':'border-rose-200 bg-rose-50 text-rose-800'}`}>
                   {creditLimit <= 0 ? 'No new credit. Set a positive limit in Customers or choose a fully paid sale.'
                     : creditExceeded ? `Credit limit exceeded by ${formatMoney(roundMoney(projectedCreditBalance-creditLimit))}. Available before this sale: ${formatMoney(Math.max(0,roundMoney(creditLimit-currentCreditBalance)))}.`
                     : `Invoice will be posted to customer credit. New balance: ${formatMoney(projectedCreditBalance)} / ${formatMoney(creditLimit)}.`}

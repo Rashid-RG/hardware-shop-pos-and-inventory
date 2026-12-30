@@ -21,16 +21,16 @@ if (process.env.GITHUB_ACTIONS !== 'true' || (!wakeTest && process.env.GITHUB_RE
 // Keep the historical rehearsal pinned. The wake branch uses the actual
 // published Windows source and the last Dell TEST source in separate processes.
 const from = wakeTest ? process.env.ARS_UPGRADE_FROM : '1.0.52';
-assert.ok(from === '1.0.52' || from === '1.1.5' || (registeredTest && from === '1.1.9') || (awakeTest && from === '1.1.10') || (ownerTest && ['1.1.12','1.1.13','1.1.14','1.1.15'].includes(from)));
-const directory = from === '1.1.15' ? '.ars-previous-1115' : from === '1.1.14' ? '.ars-previous-1114' : from === '1.1.13' ? '.ars-previous-1113' : from === '1.1.12' ? '.ars-previous-1112' : from === '1.1.10' ? '.ars-previous-1110' : from === '1.1.9' ? '.ars-previous-119' : from === '1.1.5' ? '.ars-previous-115' : '.ars-previous-052';
-const expectedCommit = from === '1.1.15' ? 'ae0db7e74c18626618aa5839e36f4c514eeeccec' : from === '1.1.14' ? '01eb0327fe899c90d023bbf01df7107e5d404250' : from === '1.1.13' ? '43dcbbf704ef13e48dc29ebe30b89a00d682962d'
+assert.ok(from === '1.0.52' || from === '1.1.5' || (registeredTest && from === '1.1.9') || (awakeTest && from === '1.1.10') || (ownerTest && ['1.1.12','1.1.13','1.1.14','1.1.15','1.1.16'].includes(from)));
+const directory = from === '1.1.16' ? '.ars-previous-1116' : from === '1.1.15' ? '.ars-previous-1115' : from === '1.1.14' ? '.ars-previous-1114' : from === '1.1.13' ? '.ars-previous-1113' : from === '1.1.12' ? '.ars-previous-1112' : from === '1.1.10' ? '.ars-previous-1110' : from === '1.1.9' ? '.ars-previous-119' : from === '1.1.5' ? '.ars-previous-115' : '.ars-previous-052';
+const expectedCommit = from === '1.1.16' ? '2b6d7999ea2244727b8561bed0c1469f7c05346f' : from === '1.1.15' ? 'ae0db7e74c18626618aa5839e36f4c514eeeccec' : from === '1.1.14' ? '01eb0327fe899c90d023bbf01df7107e5d404250' : from === '1.1.13' ? '43dcbbf704ef13e48dc29ebe30b89a00d682962d'
   : from === '1.1.12' ? '6bb669c64b1c08c2398fe14524803c376e22bcd9'
   : from === '1.1.10' ? 'dd574afeb8d9cf42e74ea6b429cf418b596615de'
   : from === '1.1.9' ? 'baab4fbce54625004a6f28709a4974288d448578'
   : from === '1.1.5' ? '04c08c3af4c0e987167922ed0fda61bea5a12ba0'
   : wakeTest ? 'c68597f08df6c706b57a0e057528d84f983023a6' : '0702c33ac94da2bb69dc61c53e1e221faff67dd1';
 const previous = '../' + directory + '/';
-const target = ownerTest ? '1.1.16' : awakeTest ? '1.1.11' : registeredTest ? '1.1.10' : draftRecoveryTest ? '1.1.9' : availabilityTest ? '1.1.8' : recoveryTest ? '1.1.7' : wakeTest ? '1.1.6' : '1.0.53';
+const target = ownerTest ? '1.1.17' : awakeTest ? '1.1.11' : registeredTest ? '1.1.10' : draftRecoveryTest ? '1.1.9' : availabilityTest ? '1.1.8' : recoveryTest ? '1.1.7' : wakeTest ? '1.1.6' : '1.0.53';
 const version = root => JSON.parse(readFileSync(new URL(root + 'package.json', import.meta.url))).version;
 assert.equal(version(previous), from);
 assert.equal(version('../'), target);

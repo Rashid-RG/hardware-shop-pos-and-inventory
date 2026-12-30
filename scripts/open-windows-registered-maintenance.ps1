@@ -21,13 +21,22 @@ try {
   return
  }
  $form=New-Object Windows.Forms.Form
- $form.Text=$title;$form.ClientSize=New-Object Drawing.Size(470,124)
+ $form.Text=$title;$form.ClientSize=New-Object Drawing.Size(510,182)
+ $form.BackColor=[Drawing.Color]::White
+ $form.Font=New-Object Drawing.Font('Segoe UI',10)
+ $heading=New-Object Windows.Forms.Label
+ $heading.SetBounds(0,0,510,56)
+ $heading.BackColor=[Drawing.Color]::FromArgb(16,39,69)
+ $heading.ForeColor=[Drawing.Color]::FromArgb(255,200,49)
+ $heading.Font=New-Object Drawing.Font('Segoe UI',13,[Drawing.FontStyle]::Bold)
+ $heading.TextAlign='MiddleLeft'
+ $heading.Text='    ARS Distributors    /    Maintenance Center'
  $form.StartPosition='CenterScreen';$form.FormBorderStyle='FixedDialog';$form.ControlBox=$false
  $label=New-Object Windows.Forms.Label
- $label.SetBounds(20,18,430,48)
+ $label.SetBounds(20,72,470,60)
  $label.Text='Opening the registered Maintenance Center. Verifying the original maintenance tools; billing data will not be changed.'
- $bar=New-Object Windows.Forms.ProgressBar;$bar.SetBounds(20,78,430,18);$bar.Style='Marquee'
- $form.Controls.AddRange(@($label,$bar))
+ $bar=New-Object Windows.Forms.ProgressBar;$bar.SetBounds(20,144,470,12);$bar.Style='Marquee'
+ $form.Controls.AddRange(@($heading,$label,$bar))
  $form.Show();$form.Refresh()
  . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
  . (Join-Path $PSScriptRoot 'windows-installation-identity.ps1')
@@ -62,7 +71,7 @@ try {
  # This entry cannot start the POS or install a release. The owner worker
  # rechecks the complete held terminal binding under its native mutex.
  $held112=(-not $InstallPreparedVersion -and $bridgeProject -ine $original -and
-   $bridgeProject -ieq (Join-Path $state 'prepared-releases\1.1.16') -and
+   $bridgeProject -ieq (Join-Path $state 'prepared-releases\1.1.17') -and
    (Test-Path -LiteralPath (Join-Path $runtime '.ars-writer-loss.json') -PathType Leaf))
  if ($OwnerReview -and -not $held112) {throw 'Owner review unavailable.'}
  if ($held112 -and ($OwnerReview -or [Windows.Forms.MessageBox]::Show($form,'Billing is paused. Open the owner recovery check? Choose No to continue to Maintenance Center.','ARS Distributors | TEST','YesNo','Question','Button2') -eq 'Yes')) {
@@ -86,10 +95,10 @@ try {
   $terminal=Get-Content -LiteralPath (Join-Path $state 'desktop-control\installed-operational-release.json') -Raw|ConvertFrom-Json
   if ($pointer.schema -ne 1 -or $pointer.kind -cne 'installed-release-pointer' -or $pointer.activationAllowed -isnot [bool] -or $pointer.activationAllowed -or $terminal.journal.phase -cne 'completed') {throw 'Held owner selection required.'}
   . (Join-Path $original 'scripts\windows-installed-release-review.ps1')
-  $ownerProof=Get-ArsInstalledReleaseReview $bridgeProject '1.1.16' 'candidate' $state
+  $ownerProof=Get-ArsInstalledReleaseReview $bridgeProject '1.1.17' 'candidate' $state
   if ($ownerProof.schema -ne 1 -or $ownerProof.activationAllowed -isnot [bool] -or $ownerProof.activationAllowed -or $ownerProof.provenance -cne 'signed-source-and-local-build' -or $ownerProof.digest -cnotmatch '^[a-f0-9]{64}$' -or $ownerProof.serverDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Owner tools unavailable.'}
   foreach ($record in @($pointer,$terminal.release,$ownerProof)) {
-   if ($record.project -ine $bridgeProject -or $record.version -cne '1.1.16' -or $record.digest -cne $ownerProof.digest -or $record.serverDigest -cne $ownerProof.serverDigest) {throw 'Held release mismatch.'}
+   if ($record.project -ine $bridgeProject -or $record.version -cne '1.1.17' -or $record.digest -cne $ownerProof.digest -or $record.serverDigest -cne $ownerProof.serverDigest) {throw 'Held release mismatch.'}
   }
   foreach ($path in $proof112.Keys) {
    Assert-ArsPlainPath $path

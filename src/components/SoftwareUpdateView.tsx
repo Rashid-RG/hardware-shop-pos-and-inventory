@@ -45,7 +45,16 @@ export default function SoftwareUpdateView({authToken}:{authToken:string}){
     <button className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white" onClick={()=>setLater(later===details.version?'':details.version!)}>{later===details.version?'Show changes':'Remind me later'}</button>
    </div>
    {later!==details.version&&<div className="mt-2 space-y-2 text-sm">
+    {details.version==='1.1.17'&&<ul className="list-disc space-y-1 pl-5">
+      <li>Check pending and bounced cheques in the customer file.</li>
+      <li>Register a cheque from payment history and find receipts by their shorter number.</li>
+      <li>See invoice payments, return credit and outstanding amounts together.</li>
+    </ul>}
     {details.notes&&<p className="whitespace-pre-line break-words">{details.notes}</p>}
+    <ol className="grid gap-2 sm:grid-cols-3" aria-label="Installation sequence">
+      {['Prepare the signed update','Back up and install','Restart and verify billing'].map((step,i)=>
+        <li key={step} className="rounded-lg border border-amber-200 bg-white p-3 font-semibold">{i+1}. {step}</li>)}
+    </ol>
     <p>Finish any open bill first. When the update is ready, close ARS and choose <strong>Update now</strong> in the Windows prompt. You can also choose Later.</p>
    </div>}
   </section>

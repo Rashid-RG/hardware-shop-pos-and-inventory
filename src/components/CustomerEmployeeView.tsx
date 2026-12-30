@@ -1,3 +1,8 @@
+import type {Receivable} from "../utils/receivableRegister";
+import {ChequeSummary,useChequeRegister} from './CustomerCheques';
+import ChequeManagementPanel,{type QuickCheque} from './ChequeManagementPanel';
+import {chequeLabel,chequeCoverage} from '../utils/customerChequeCoverage';
+import {receiptNumber} from '../utils/receiptReference';
 import {CustomerPaymentHistory} from './CustomerPaymentHistory';
 import {useResumeForm} from './WorkspaceResume';
 import {ReturnLabel} from './WorkspaceNavigation';
@@ -46,6 +51,7 @@ type CollectionAccount={id:string;name:string;kind:string;active:boolean};
 interface CustomerEmployeeViewProps {
   onInvoiceFor?:(customerId:string)=>void;
   initialCollection?: {customerId:string;invoiceId:string};
+  paymentActorName?:string;
   paymentDraftOwner:string;
   collectionAuthToken?:string;
   collectionShopId?:string;
@@ -80,7 +86,7 @@ export default function CustomerEmployeeView({
   onAddEmployee,
   onUpdateStaffContact,
   onSetCreditLimit,
-  paymentDraftOwner,
+  paymentDraftOwner,paymentActorName,
   collectionAuthToken,
   collectionShopId,
   onAddCreditPayment,
@@ -102,13 +108,15 @@ export default function CustomerEmployeeView({
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [emailPreferencesId,setEmailPreferencesId]=useState<string|null>(null);
   useEffect(()=>setEmailPreferencesId(null),[collectionAuthToken,collectionShopId,currentRole,viewMode]);
-  const [customerFileTab, setCustomerFileTab] = useState<'overview'|'ledger'|'activity'|'receipts'>('overview');
+  const [customerFileTab, setCustomerFileTab] = useState<'overview'|'ledger'|'activity'|'receipts'|'cheques'>('overview');
   useEffect(()=>{if(!selectedCustomerId){setCustomerFileTab('overview');setEmailPreferencesId(null);}},[selectedCustomerId]);
   const [isReportsOpen, setIsReportsOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [editDetails, setEditDetails] = useState({ name: '', phone: '', email: '', address: '' });
   const [isEditingCustomer, setIsEditingCustomer] = useState(false);
 
+  const fileScroll=useRef<HTMLDivElement>(null);
+  useEffect(()=>{fileScroll.current?.scrollTo(0,0);},[customerFileTab,selectedCustomerId]);
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
   const [customerHistorySearch, setCustomerHistorySearch] = useState('');
   const [customerHistoryFrom, setCustomerHistoryFrom] = useState('');
@@ -146,6 +154,11 @@ export default function CustomerEmployeeView({
     openCustomerPayment(customer,invoice.id);
   },[initialCollection,customers,transactions,collectionShopId]);
   const [isPaymentSubmitting, setIsPaymentSubmitting] = useState(false);
+  const [intent,setIntent]=useState<Omit<QuickCheque,'onClose'>&{scope:string}>();
+  const [chequeRevision,refreshCheques]=useState(0);
+  const chequeScope=JSON.stringify([collectionAuthToken,collectionShopId,currentRole,paymentDraftOwner]);
+  const quick= intent?.scope===chequeScope?intent:undefined;
+  useEffect(()=>{setIntent(undefined);},[chequeScope]);
   const paymentStorageKey='ars:pending-collection:'+JSON.stringify([paymentDraftOwner,taxConfig.activeShopId]);
   const [pendingCollection,setPendingCollection]=useState<PendingCollection|null>(()=>{try{return JSON.parse(localStorage.getItem(paymentStorageKey)||'null');}catch{return null;}});
   const paymentLock=useRef(false);
@@ -252,11 +265,11 @@ export default function CustomerEmployeeView({
   });
   const finishStaffDraft=useWorkCopy('Staff',isEmpOpen,{empName,empPhone,empEmail,empSalary,empAttendance,empRole},undefined,false,employeeDirty);
   const finishCustomerPaymentDraft=useWorkCopy('Customer payment',!!paymentDraft,{paymentInvoiceId,paymentAmount,paymentMethod,paymentDate,paymentNote,destinationAccountId,customerId:paymentDraft?.id},d=>{
-    if(pendingCollection||initialCollection||viewMode!=='customers')return false;
+    if(quick||pendingCollection||initialCollection||viewMode!=='customers')return false;
     const person=customers.find(c=>c.id===d.customerId&&c.id!=='cust-walkin');if(!person||d.paymentInvoiceId&&!transactions.some(t=>t.id===d.paymentInvoiceId&&t.customerId===person.id))return false;openCustomerPayment(person,d.paymentInvoiceId);
     setPaymentInvoiceId(d.paymentInvoiceId);setPaymentAmount(d.paymentAmount);setPaymentMethod(d.paymentMethod);
     setPaymentDate(d.paymentDate);setPaymentNote(d.paymentNote);setDestinationAccountId(d.destinationAccountId);
-  },!!pendingCollection);
+  },!!pendingCollection||!!quick);
 
 
   const beginCustomerEdit = (customer: Customer) => {
@@ -505,6 +518,15 @@ export default function CustomerEmployeeView({
 
   const profileLimit=Number(selectedCustomer?.creditLimit||0);
   const profileDebt=Number(selectedCustomer?.creditBalance||0);
+  const canRegister=destinationEnabled&&!!paymentDraftOwner&&!pendingCollection;
+  const register=useChequeRegister(destinationEnabled&&selectedCustomer?collectionAuthToken:undefined,collectionShopId,selectedCustomer?.id,chequeRevision,true);
+  const chequeData=register?.data;
+  const registerSelected=canRegister&&selectedCustomer&&profileDebt>0&&!paymentDraft?
+    ()=>setIntent({scope:chequeScope,customerId:selectedCustomer.id}):undefined;
+  const chequeBlock=(history:boolean)=>destinationEnabled&&(register?
+    <ChequeSummary history={history} data={chequeData} transactions={selectedInvoices} debt={profileDebt}
+      register={registerSelected} refresh={()=>refreshCheques(v=>v+1)} view={()=>setCustomerFileTab('cheques')}/>:
+    <p role="status">Checking cheques…</p>);
   const profileUsage=profileLimit>0?Math.max(0,profileDebt)/profileLimit*100:null;
   const selectedInvoice = selectedInvoices.find((invoice) => invoice.id === selectedInvoiceId);
   const selectedRefundRecovery=selectedInvoice&&collectionShopId&&selectedInvoice.shopId===collectionShopId?refundRecoveryState(collectionShopId,selectedInvoice.id).state:'clear';
@@ -523,6 +545,21 @@ export default function CustomerEmployeeView({
     const settled=returned>0?(paid>0?'Paid + return':'Returned'):'Paid';
     return {status:uncertain?'Reconciliation required':balance===0?settled:paid>0?'Partially paid':'Unpaid',paid,balance,returned,uncertain};
   };
+  const bills=new Map<string,Receivable>(chequeData?.invoices.map(i=>[i.id,i] as const));
+  const invoiceFigures=selectedInvoices.map(tx=>{
+    const figures=invoiceCollectionSummary(tx);
+    const matching=bills.get(tx.id);
+    const coverage=chequeData&&chequeCoverage(chequeData.rows,figures.balance,tx.id);
+    const safe=chequeData?.account?.requires_review===false&&coverage?.excess===0&&!figures.uncertain&&matching&&matching.bucket!=='Review'&&matching.outstanding===figures.balance&&
+      matching.pending_cheques===coverage?.total&&matching.uncovered===coverage?.uncovered&&chequeData?.account?.recorded_balance===profileDebt;
+    return {id:tx.id,...figures,pending:coverage?.total,uncovered:safe?matching.uncovered:null};
+  });
+  const figuresById=new Map(invoiceFigures.map(f=>[f.id,f]));
+  const activitySummary=[
+    selectedInvoices.reduce((n,t)=>n+(t.status==='Refunded'?0:Number(t.total)),0),
+    invoiceFigures.reduce((n,f)=>n+f.paid,0),
+    invoiceFigures.reduce((n,f)=>n+(f.returned||0),0),profileDebt
+  ];
   const selectedCollectionSummary=selectedInvoice?invoiceCollectionSummary(selectedInvoice):null;
   const selectedMixedSummary=selectedInvoice?readCheckoutPaymentSummary(selectedInvoice.wholesaleMeta?.checkoutPaymentSummary,selectedInvoice.total):undefined;
   const normalizedHistorySearch = customerHistorySearch.trim().toLowerCase();
@@ -530,14 +567,17 @@ export default function CustomerEmployeeView({
     ...(selectedInvoices.map((tx) => ({
       id: tx.id, type: 'Invoice' as const, date: tx.date, reference: tx.invoiceNumber,
       description: `${tx.items.length} product line(s) · ${tx.paymentMethod}`,
-      amount: Number(tx.total || 0), status: invoiceCollectionSummary(tx).status,
+      amount: Number(tx.total || 0), status: figuresById.get(tx.id)!.status,
+      figures:figuresById.get(tx.id)!,credit:tx.paymentMethod==='Credit Account'&&tx.status==='Completed',
     }))),
     ...(selectedPayments.map((payment) => ({
       id: payment.id, type: 'Payment' as const, date: payment.date,
-      reference: payment.invoiceId ? selectedInvoices.find(tx=>tx.id===payment.invoiceId)?.invoiceNumber || payment.invoiceId : payment.paymentMethod, description: [payment.paymentMethod, payment.note].filter(Boolean).join(' · ') || 'Credit repayment',
-      amount: Number(payment.amount || 0), status: returnHistoryState.history?.refunds.some(r=>r.paymentId===payment.id&&r.shopId===payment.shopId&&r.customerId===payment.customerId)?'Refunded collection':'Received',
+      reference: payment.invoiceId ? selectedInvoices.find(tx=>tx.id===payment.invoiceId)?.invoiceNumber || payment.invoiceId : payment.paymentMethod, description: [receiptNumber(payment.id),payment.paymentMethod,chequeLabel(payment,chequeData?.rows),payment.note].filter(Boolean).join(' · ') || 'Credit repayment',
+      amount: Number(payment.amount || 0), status: returnHistoryState.history?.refunds.some(r=>r.paymentId===payment.id&&r.shopId===payment.shopId&&r.customerId===payment.customerId)?'Refunded collection':payment.paymentMethod==='Cheque'?(chequeLabel(payment,chequeData?.rows)?'Cheque cleared':'Review cheque'):'Received',
     }))),
-  ].sort((left, right) => String(right.date).localeCompare(String(left.date)));
+  ].sort((left,right)=>reportDay(right.date).localeCompare(reportDay(left.date))||
+    (right.date.length>10&&left.date.length>10?Date.parse(right.date)-Date.parse(left.date):Number(right.date.length>10)-Number(left.date.length>10))||
+    right.type.localeCompare(left.type)||right.reference.localeCompare(left.reference,'en',{numeric:true})||right.id.localeCompare(left.id));
   const historyRows = activityRows.filter((row) => {
     if(customerHistoryType==='payments'&&row.type!=='Payment')return false;
     if(customerHistoryType==='invoices'&&row.type!=='Invoice')return false;
@@ -642,7 +682,7 @@ export default function CustomerEmployeeView({
     setPaymentDraft(null);setPaymentInvoiceId('');setPaymentAmount('');setPaymentMethod('Cash');setPaymentDate(reportDay(new Date()));setPaymentNote('');setDestinationAccountId('');
   };
   useEffect(()=>{
-    if(!paymentDraft||pendingCollection||isPaymentSubmitting||paymentDiscard.request||isCustOpen||editingCustomer||isEmpOpen)return;
+    if(quick||!paymentDraft||pendingCollection||isPaymentSubmitting||paymentDiscard.request||isCustOpen||editingCustomer||isEmpOpen)return;
     const keydown=(event:KeyboardEvent)=>{
       if(event.key!=='Escape'||event.defaultPrevented)return;
       if(event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;
@@ -662,7 +702,7 @@ export default function CustomerEmployeeView({
         target.focus();
         const cleanup=window.setInterval(()=>{if(target?.closed){URL.revokeObjectURL(url);window.clearInterval(cleanup);}},5000);
       }else{
-        const link=document.createElement('a');link.href=url;link.download='payment-'+paymentId+'.pdf';document.body.appendChild(link);link.click();link.remove();
+        const link=document.createElement('a');link.href=url;link.download=receiptNumber(paymentId)+'.pdf';document.body.appendChild(link);link.click();link.remove();
         window.setTimeout(()=>URL.revokeObjectURL(url),60000);
         if(mode==='print')notify.warning('Print preview unavailable. Receipt downloaded instead.');
       }
@@ -671,6 +711,14 @@ export default function CustomerEmployeeView({
 
   const handleSubmitCreditPayment = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if(quick||paymentMethod==='Cheque')return;
+    if(destinationEnabled){
+      try{
+        if(localStorage.getItem('ars:pending-cheque:'+JSON.stringify([paymentDraftOwner,collectionShopId]))){
+          notify.warning('Verify the pending cheque request in Accounting before recording a payment.');return;
+        }
+      }catch{notify.warning('Unable to check pending cheques. Check browser storage.');return;}
+    }
     if (!paymentDraft || isPaymentSubmitting || paymentLock.current || accountRequest.current || pendingCollection || paymentDiscard.request) return;
     const amount = Number(paymentAmount);
     if(!hasUnallocatedCollections&&!selectedCollectionInvoice){notify.warning('Select an unpaid invoice.');return;}
@@ -970,8 +1018,8 @@ export default function CustomerEmployeeView({
               <ReturnLabel destination="customers"/>
             </button>
           </header>
-          <nav aria-label="Customer file sections" className="flex shrink-0 flex-wrap gap-2 border-b bg-white px-3 py-2">{([["overview","Overview"],["ledger","Account ledger"],["activity","Invoices & payments"],["receipts","Payment history"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={customerFileTab===id} onClick={()=>setCustomerFileTab(id)} className={customerFileTab===id?"rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white":"rounded-lg px-3 py-2 text-xs font-semibold text-slate-600"}>{label}</button>)}</nav>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-4">
+          <nav aria-label="Customer file sections" className="flex shrink-0 flex-wrap gap-2 border-b bg-white px-3 py-2">{([["overview","Overview"],["ledger","Account ledger"],["activity","Invoices & payments"],["receipts","Payment history"],["cheques","Cheque history"]] as const).filter(([id])=>id!=="cheques"||destinationEnabled).map(([id,label])=><button key={id} type="button" aria-pressed={customerFileTab===id} onClick={()=>setCustomerFileTab(id)} className={customerFileTab===id?"rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white":"rounded-lg px-3 py-2 text-xs font-semibold text-slate-600"}>{label}</button>)}</nav>
+          <div ref={fileScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-4">
             <div className="mx-auto max-w-7xl space-y-3">
               <div hidden={customerFileTab!=="overview"} className="space-y-3">
                 <section aria-label="Credit overview" className="ars-credit-summary rounded-xl border bg-white p-3">
@@ -998,7 +1046,8 @@ export default function CustomerEmployeeView({
                 <div><p className="text-xs text-slate-500">Address</p><p className="break-words font-semibold">{selectedCustomer.address || 'Not provided'}</p></div>
                 <div><p className="text-xs text-slate-500">Recorded purchases</p><p className="font-semibold">{selectedInvoices.length} {selectedInvoices.length===1?'invoice':'invoices'}</p></div>
               </section>
-                <section aria-label="Recent customer activity" className="rounded-xl border bg-white p-3">
+                {customerFileTab==='overview'&&chequeBlock(false)}
+                <section aria-label="Recent customer activity"  className="rounded-xl border bg-white p-3">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-bold">Recent activity</h3>
                     <button type="button" className="rounded-lg border px-3 py-2 text-xs font-semibold text-teal-800"
@@ -1012,11 +1061,19 @@ export default function CustomerEmployeeView({
                   </div>)}
                 </section>
               </div>
+              {customerFileTab==='cheques'&&chequeBlock(true)}
               {customerFileTab==='receipts'&&<div key={JSON.stringify([collectionShopId,selectedCustomer.id,currentRole])}>
                 <CustomerPaymentHistory
                 customer={selectedCustomer} shopId={collectionShopId} settings={taxConfig}
                 token={destinationEnabled?collectionAuthToken:undefined}
                 invoices={selectedInvoices} payments={selectedPayments} returns={returnHistoryState.history}
+                onRegisterCheque={registerSelected} onViewCheques={destinationEnabled?()=>setCustomerFileTab('cheques'):undefined}
+                staffName={value=>{
+                  if(!value||!value.includes('@'))return value;
+                  if(value===paymentDraftOwner&&paymentActorName)return paymentActorName;
+                  const matches=employees.filter(e=>e.shopId===collectionShopId&&e.email===value);
+                  return matches.length===1?matches[0].name:'Staff member';
+                }}
                 receipt={openPaymentReceipt}/></div>}
               <div hidden={customerFileTab!=="ledger"} key={selectedCustomer.id}>
                 <CustomerLedgerPanel customer={selectedCustomer} settings={taxConfig}
@@ -1027,6 +1084,11 @@ export default function CustomerEmployeeView({
                   <div><h3 className="text-lg font-bold">Complete customer activity</h3>
                     <p className="text-xs text-slate-500">All matching records are shown; no recent-only limit. Invoice amounts and credit payments are different record types.</p></div>
                   <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-800">{historyRows.length} matching records</span>
+                </div>
+                <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
+                  {['Total invoiced','Paid against invoices','Return credit','Outstanding balance'].map((title,index)=>{
+                    return <div className="rounded-lg bg-slate-50 p-3 text-xs" key={title}>{title}<strong className="block text-base">{(index===1||index===2)&&invoiceFigures.some(f=>f.uncertain)?'Review':formatMoney(activitySummary[index])}</strong></div>;
+                  })}
                 </div>
                 <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <div><label htmlFor="customer-history-search" className="mb-1 block text-xs font-semibold">Search activity</label>
@@ -1046,11 +1108,11 @@ export default function CustomerEmployeeView({
                       onChange={(e) => setCustomerHistoryTo(e.target.value)} className="w-full rounded-lg border border-slate-200 p-2.5 text-sm" /></div>
                 </div>
                 <div className="max-h-[48dvh] overflow-auto rounded-lg border border-slate-200">
-                  <table className="w-full min-w-[650px] text-left text-sm">
+                  <table className="w-full min-w-[990px] text-left text-sm">
                     <thead className="sticky top-0 z-10 bg-slate-100 text-xs uppercase text-slate-600"><tr>
                       <th className="p-3">Date</th><th className="p-3">Record</th>
                       <th className="p-3">Reference</th><th className="p-3">Details</th>
-                      <th className="p-3">Status</th><th className="p-3 text-right">Amount</th><th className="p-3">Receipt</th>
+                      <th className="p-3">Status</th>{['Total / receipt','Paid','Return credit','Outstanding'].map(label=><th key={label} className="p-2 text-right">{label}</th>)}<th className="p-3">Actions</th>
                     </tr></thead>
                     <tbody>
                       {historyRows.map((row) => (
@@ -1063,10 +1125,19 @@ export default function CustomerEmployeeView({
                               {row.reference} · View items
                             </button>
                           ) : row.reference}</td>
-                          <td className="p-3">{row.description}</td>
+                          <td className="p-3">{row.description}
+                            {row.type==='Invoice'&&row.credit&&destinationEnabled&&<p className="text-xs text-amber-900">
+                              Pending {row.figures.pending===undefined?'unavailable':formatMoney(row.figures.pending)}
+                              {row.figures.uncovered!=null?' · Uncovered '+formatMoney(row.figures.uncovered):' · Check coverage'}</p>}
+                          </td>
                           <td className="p-3"><span className="ars-activity-status" data-state={row.status}>{row.status}</span></td>
                           <td className="p-3 text-right font-semibold">{formatMoney(row.amount)}</td>
-                          <td className="p-3">{row.type==='Payment'&&<div className="flex flex-wrap gap-2"><button type="button" onClick={()=>void openPaymentReceipt(row.id,'print')} className="rounded border px-2 py-1 text-xs font-semibold">Reprint</button><button type="button" onClick={()=>void openPaymentReceipt(row.id,'download')} className="rounded border px-2 py-1 text-xs font-semibold">PDF</button></div>}</td>
+                          {row.type==='Invoice'?[row.figures.paid,row.figures.returned||0,row.figures.balance].map((n,index)=>
+                            <td key={index} className="whitespace-nowrap p-2 text-right tabular-nums">{row.figures.uncertain?'Review':formatMoney(n)}</td>):<td colSpan={3}/>}
+                          <td className="p-3">
+                            {row.type==='Invoice'&&row.credit&&!row.figures.uncertain&&row.figures.balance>0&&(canOnboard||representativeCollection)&&
+                              <button type="button" className="rounded-lg bg-amber-400 px-3 py-2 font-bold" onClick={()=>openCustomerPayment(selectedCustomer,row.id)}>Pay</button>}
+                            {row.type==='Payment'&&<div className="flex flex-wrap gap-2"><button type="button" onClick={()=>void openPaymentReceipt(row.id,'print')} className="rounded border px-2 py-1 text-xs font-semibold">Reprint</button><button type="button" onClick={()=>void openPaymentReceipt(row.id,'download')} className="rounded border px-2 py-1 text-xs font-semibold">PDF</button></div>}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1174,7 +1245,18 @@ export default function CustomerEmployeeView({
       )}
 
       {paymentDiscard.request&&<ConfirmationDialog request={paymentDiscard.request} onDecision={paymentDiscard.settle}/>}
-      {paymentDraft && !pendingCollection && createPortal(
+      {quick&&destinationEnabled&&collectionShopId&&collectionAuthToken&&<ChequeManagementPanel
+        authToken={collectionAuthToken} shopId={collectionShopId} owner={paymentDraftOwner}
+        customers={customers} transactions={transactions} onRefresh={onRefreshAfterRefund}
+        quick={{...quick,onClose:result=>{
+          setIntent(undefined);
+          if(result==='cancel')return;
+          if(paymentDraft){finishCustomerPaymentDraft();setPaymentDraft(null);}
+          refreshCheques(n=>n+1);
+          if(result==='saved')notify.success('Cheque registered. The balance changes only after clearance.');
+          else notify.warning('Check the saved cheque request in Accounting before collecting.');
+        }}}/>}
+      {!quick && paymentDraft && !pendingCollection && createPortal(
         <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 z-[120]">
           <EditorDialogFrame title="Record customer payment" subtitle={paymentDraft.name+' · Record money already received.'} section="Customer accounts" closeLabel="Close customer payment" busy={isPaymentSubmitting||addingAccount} onClose={()=>void closePaymentEditor()}>
             <form id="ars-customer-payment-editor" onSubmit={handleSubmitCreditPayment} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
@@ -1210,9 +1292,17 @@ export default function CustomerEmployeeView({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-4">
                 <div>
                   <label htmlFor="collection-method" className="block text-slate-700 font-semibold mb-1">Method</label>
-                  <select id="collection-method" disabled={addingAccount} value={paymentMethod} onChange={(e) => {setPaymentMethod(e.target.value);setDestinationAccountId('');setNewAccountName('');setCreatedAccount('');}} className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500">
+                  <select id="collection-method" disabled={addingAccount} value={paymentMethod} onChange={(e) => {
+                    if(e.target.value==='Cheque'){
+                      if(canRegister&&!paymentLock.current&&!accountRequest.current&&!isPaymentSubmitting){
+                        setIntent({scope:chequeScope,customerId:paymentDraft.id,invoiceId:paymentInvoiceId||undefined,
+                          amount:paymentAmount||undefined,received:paymentDate,note:paymentNote});
+                      }
+                      return;
+                    }
+                    setPaymentMethod(e.target.value);setDestinationAccountId('');setNewAccountName('');setCreatedAccount('');}} className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500">
                     <option>Cash</option>
-                    {!representativeCollection&&<><option>Bank Transfer</option><option>Credit Card</option><option>QR Code</option></>}
+                    {!representativeCollection&&<><option>Bank Transfer</option>{canRegister&&<option value="Cheque">Cheque · register pending</option>}<option>Credit Card</option><option>QR Code</option></>}
                   </select>
                 </div>
                 <div>

@@ -1,3 +1,4 @@
+import {receiptNumber} from './receiptReference.ts';
 import {billContacts} from './billContacts.ts';
 import {finishArsDocumentPages} from './arsDocumentPageFooter.ts';
 import PDFDocument from 'pdfkit';
@@ -7,7 +8,7 @@ import type { CustomerCreditPayment } from '../types';
 const money=(n:number)=>'Rs. '+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 export function renderArsPaymentReceiptPdf(payment:CustomerCreditPayment,shopName:string,logo:Buffer|null,contact?:{address?:string;phone?:string;email?:string;invoiceCompanyMeta?:{supportEmail?:string}}):Promise<Buffer>{
   return new Promise((resolve,reject)=>{
-    const doc=new PDFDocument({size:'A4',margins:{top:40,left:40,right:40,bottom:85},bufferPages:true,info:{Title:'Payment receipt '+payment.id,Author:arsDisplayName(shopName)}});
+    const doc=new PDFDocument({size:'A4',margins:{top:40,left:40,right:40,bottom:85},bufferPages:true,info:{Title:'Payment receipt '+receiptNumber(payment.id),Author:arsDisplayName(shopName)}});
     const chunks:Buffer[]=[];
     doc.on('data',(chunk:Buffer)=>chunks.push(chunk));
     doc.on('error',reject);
@@ -29,6 +30,7 @@ export function renderArsPaymentReceiptPdf(payment:CustomerCreditPayment,shopNam
     const field=(label:string,value:string,bold=false)=>{doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(bold?12:10);const labelWidth=width*.44,valueWidth=width-labelWidth-10;const h=Math.max(doc.heightOfString(label+':',{width:labelWidth}),doc.heightOfString(value,{width:valueWidth}));if(doc.y+h+7>doc.page.height-85)doc.addPage();const y=doc.y;doc.text(label+':',40,y,{width:labelWidth});doc.text(value,50+labelWidth,y,{width:valueWidth,align:'right'});doc.y=y+h+7;};
     rule();
     doc.font('Helvetica-Bold').fontSize(18).text('PAYMENT RECEIPT',40,doc.y,{width,align:'center'}).moveDown();
+    field('Receipt number',receiptNumber(payment.id),true);
     field('Receipt reference',payment.id);
     field('Payment date',String(payment.date).slice(0,10));
     field('Received from',payment.customerName);

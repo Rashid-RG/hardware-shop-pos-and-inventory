@@ -1,3 +1,5 @@
+import {receiptNumber} from '../utils/receiptReference';
+import {chequeLabel,receiptCheque} from '../utils/customerChequeCoverage';
 import React,{useEffect,useState} from 'react';
 import type {Customer,CustomerCreditPayment,SalesTransaction,StoreSettings} from '../types';
 import type {CustomerReturnHistory} from '../utils/customerReturnHistory';
@@ -9,6 +11,9 @@ import {ReportExportMenu} from './ReportExportMenu';
 type Props={
   shopId?:string; token?:string; customer:Customer; settings:StoreSettings;
   payments:CustomerCreditPayment[]; invoices:SalesTransaction[]; returns?:CustomerReturnHistory;
+  staffName?:(value?:string)=>string|undefined;
+  onViewCheques?:()=>void;
+  onRegisterCheque?:()=>void;
   receipt:(id:string,mode:'print'|'download')=>Promise<void>;
 };
 type Evidence={accounts:Map<string,string>; cheques:ClearedCollectionEvidence[]};
@@ -28,11 +33,11 @@ export function paymentRows(props:Pick<Props,'shopId'|'customer'|'payments'|'inv
     const invoice=p.receiptSnapshot?.invoiceNumber||scoped.find(i=>i.id===p.invoiceId)?.invoiceNumber||p.invoiceId||'Customer account';
     const classification=classifyCollection(p,scoped,returns,evidence?.cheques);
     const account=p.paymentMethod==='Advance Allocation'?'—':evidence?.accounts.get(p.id)??(evidence?'No linked account':'Unavailable');
-    return {...p,invoice,classification,account,day};
+    return {...p,invoice,classification,account,day,number:receiptNumber(p.id),cheque:receiptCheque(p,evidence?.cheques)};
   }).filter(r=>(!filters.from||r.day>=filters.from)&&(!filters.to||r.day<=filters.to)
     &&(!filters.method||r.paymentMethod===filters.method)
-    &&[r.id,r.invoice,r.note,r.account,r.createdBy,r.paymentMethod,r.classification].join(' ').toLowerCase().includes(search))
-    .sort((a,b)=>b.day.localeCompare(a.day)||a.id.localeCompare(b.id));
+    &&[r.id,r.number,r.cheque?.number,r.cheque?.bank,r.invoice,r.note,r.account,r.createdBy,r.paymentMethod,r.classification].join(' ').toLowerCase().includes(search))
+    .sort((a,b)=>b.day.localeCompare(a.day)||String(b.date).localeCompare(String(a.date))||a.id.localeCompare(b.id));
 }
 
 export function CustomerPaymentHistory(props:Props){
@@ -77,8 +82,8 @@ export function CustomerPaymentHistory(props:Props){
   const report=():BusinessReport=>({
     title:'Payment history — '+customer.name,filename:'ars-customer-payments',
     period:[filters.from||'All dates',filters.to||'Latest',filters.method||'All methods',filters.query].filter(Boolean).join(' | '),
-    headers:['Date','Invoice','Receipt reference','Method','Received into','Recorded by','Status','Amount (LKR)','Note'],
-    rows:rows.map(r=>[r.day,r.invoice,r.id,r.paymentMethod,r.account,r.createdBy||'—',r.classification,r.amount,r.note||'']),
+    headers:['Date','Invoice','Receipt reference','Method','Received into','Recorded by','Status','Amount (LKR)','Note','Receipt number','Cheque / bank','Cleared'],
+    rows:rows.map(r=>[r.day,r.invoice,r.id,r.paymentMethod,r.account,r.createdBy||'—',r.classification,r.amount,r.note||'',r.number,chequeLabel(r,current?.evidence?.cheques),r.cheque?.day||'']),
     moneyColumns:[7],summary:[{label:'Matching payments',value:rows.length},{label:'For review',value:totals.reviewCount},
       ...(!totals.reviewCount?[{label:'Retained receipts (LKR)',value:totals.received},{label:'Refunded (LKR)',value:totals.refunded},{label:'Advance allocations (LKR)',value:totals.allocated}]:[])]
   });
@@ -86,13 +91,15 @@ export function CustomerPaymentHistory(props:Props){
     <header className="flex flex-wrap items-center justify-between gap-2">
       <div><h3 className="text-lg font-bold">Payment history</h3>
         <p className="text-xs text-slate-600">Credit payments by receipt date. Pending cheques appear in Cheques.</p></div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {props.onViewCheques&&<button type="button" className={button} onClick={props.onViewCheques}>View cheque history</button>}
+        {props.onRegisterCheque&&<button type="button" className="rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950" onClick={props.onRegisterCheque}>Register cheque</button>}
         <button type="button" className={button} onClick={()=>update(empty)}>Clear filters</button>
         {!invalid&&!loading&&rows.length>0&&<ReportExportMenu report={report} settings={settings}/>}
       </div>
     </header>
     <div className="grid grid-cols-1 gap-3 text-xs font-semibold sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr]">
-      <label>Search payments<input className={field} type="search" placeholder="Invoice, receipt, account or note" value={filters.query} onChange={e=>update({query:e.target.value})}/></label>
+      <label>Search payments<input className={field} type="search" placeholder="Invoice, receipt, cheque, bank or note" value={filters.query} onChange={e=>update({query:e.target.value})}/></label>
       <label>Method<select className={field} value={filters.method} onChange={e=>update({method:e.target.value})}>
         <option value="">All methods</option>{[...new Set(source.map(p=>p.paymentMethod))].sort().map(m=><option key={m}>{m}</option>)}
       </select></label>
@@ -118,12 +125,17 @@ export function CustomerPaymentHistory(props:Props){
           </tr></thead>
           <tbody>{rows.slice(0,limit).map(r=><tr className="border-t border-slate-100 align-top" key={r.id}>
             <td className="whitespace-nowrap p-3">{r.day}</td>
-            <td className="max-w-56 break-words p-3"><strong>{r.invoice}</strong>
+            <td className="max-w-56 break-words p-3"><strong>{r.invoice}</strong><p className="text-xs font-semibold tabular-nums text-slate-700">{r.number}</p>
               <details className="mt-1 text-xs text-slate-600"><summary className="cursor-pointer font-semibold text-indigo-800">Receipt details</summary>
-                <p className="mt-2 break-all">Reference · {r.id}</p><p>Recorded by · {r.createdBy||'Unknown'}</p>
+                <p className="mt-2 break-all">Reference · {r.id}</p>
+                {r.receiptSnapshot&&<div className="my-2 rounded-lg bg-slate-50 p-2 tabular-nums">
+                  {r.receiptSnapshot.invoiceTotal!=null&&<p>Invoice total · {money(r.receiptSnapshot.invoiceTotal)}</p>}
+                  <p>Received · {money(r.amount)}</p>
+                  <p>Balance after · {money(r.receiptSnapshot.balanceAfter)}</p>
+                </div>}<p>Recorded by · {props.staffName?.(r.createdBy)||r.createdBy||'Unknown'}</p>
                 {r.note&&<p>{r.note}</p>}</details></td>
-            <td className="max-w-48 break-words p-3">{r.paymentMethod}<p className="text-xs text-slate-600">{loading?'Checking…':r.account}</p></td>
-            <td className="p-3"><span className={'inline-block rounded-full px-2 py-1 text-xs font-bold '+(r.classification==='Received'?'bg-emerald-50 text-emerald-800':r.classification==='Review'?'bg-amber-50 text-amber-900':'bg-slate-100 text-slate-700')}>{r.classification}</span></td>
+            <td className="max-w-48 break-words p-3">{r.paymentMethod}{r.cheque&&<><p className="font-semibold text-slate-900">#{r.cheque.number} · {r.cheque.bank}</p><p className="text-xs text-teal-800">{r.cheque.deposited&&'Deposited '+r.cheque.deposited+' · '}Cleared {r.cheque.day}</p></>}<p className="text-xs text-slate-600">{loading?'Checking…':r.account}</p></td>
+            <td className="p-3"><span className={'inline-block rounded-full px-2 py-1 text-xs font-bold '+(r.classification==='Received'?'bg-emerald-50 text-emerald-800':r.classification==='Review'?'bg-amber-50 text-amber-900':'bg-slate-100 text-slate-700')}>{r.classification==='Received'&&r.cheque?'Cheque cleared':r.classification}</span></td>
             <td className="whitespace-nowrap p-3 text-right font-bold tabular-nums">{money(r.amount)}</td>
             <td className="p-3"><div className="flex gap-1">
               <button type="button" className={button} aria-label={'Reprint receipt '+r.id} onClick={()=>void receipt(r.id,'print')}>Reprint</button>

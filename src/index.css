@@ -559,3 +559,28 @@
     .ars-receivables :is(select,input[type="search"]) { flex:1 1 100%; }
   }
 }
+
+@media screen {
+  [data-ars-editor], [data-ars-panel], dialog[open] {
+    border-color: #d4deea;
+    box-shadow: 0 12px 42px rgb(15 35 60 / 16%);
+  }
+  [data-ars-editor] { border-top-color: #1d4164; }
+  [data-ars-editor] form :is(input:not([type=checkbox],[type=radio],[type=color],[type=range],[type=file]),select,textarea):enabled {
+    background-color:#fff; color:#122942; color-scheme:only light;
+  }
+  .ars-activity-status:is([data-state="Cheque cleared"],[data-state="Cleared"]) { background:#def5eb;color:#075d47; }
+  .ars-activity-status[data-state="Bounced"] { background:#ffebed;color:#982939; }
+  .ars-activity-status[data-state="Deposited"] { background:#e6f1ff;color:#164887; }
+  #ars-customer-workspace > .overflow-y-auto { scroll-padding-block:1rem; }
+  #ars-customer-workspace td { overflow-wrap:anywhere; }
+  #ars-customer-workspace td.text-right { white-space:nowrap; }
+}
+@media screen and (min-width: 1080px) {
+  body:has([data-ars-navigation="open"]) #ars-customer-workspace[data-ars-panel="standard"] {
+    width:calc(100vw - 238px);
+  }
+}
+@media screen and (max-width: 1079px) {
+  #ars-customer-workspace[data-ars-panel="standard"] { width:100%; }
+}

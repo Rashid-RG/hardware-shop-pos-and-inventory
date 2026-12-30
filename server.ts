@@ -131,6 +131,7 @@ import { inReportPeriod, reportDay, reportTime, saleProfit } from './src/utils/r
 import { renderBusinessReportPdf } from './src/utils/businessReportPdf';
 import {runEpson,validEpsonPaper,validEpsonQueue,epsonMessage} from './backend/epsonInvoice.mjs';
 import { renderArsInvoicePdf } from './src/utils/arsInvoicePdf';
+import {receiptNumber} from './src/utils/receiptReference';
 import { renderArsPaymentReceiptPdf } from './src/utils/arsPaymentReceiptPdf';
 import { purchaseVariant } from './backend/purchaseVariant';
 import { parsePackagingDraft, initPackagingDrafts, activatePackaging, checkPackagingActivation, getPackagingDraft, savePackagingDraft, updatePackagingPrices, convertLegacyPackaging, listLegacyInvoiceLines, sharedStockActivationEnabled } from './backend/packagingDrafts';
@@ -8949,7 +8950,7 @@ app.get('/api/customer-credit-payments/:id/pdf', requireRole(['Super Admin','Sto
     const pdf=await renderArsPaymentReceiptPdf(payment,activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||''),profile||db.settings);
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Content-Type','application/pdf');
-    res.setHeader('Content-Disposition','attachment; filename="payment-'+payment.id.replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf"');
+    res.setHeader('Content-Disposition','attachment; filename="'+receiptNumber(payment.id)+'.pdf"');
     res.send(pdf);
   }catch(error){console.error('Payment receipt PDF generation failed',error);res.status(500).json({error:'Failed to generate payment receipt.'});}
 });

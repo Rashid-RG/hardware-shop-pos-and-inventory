@@ -20,7 +20,8 @@ const actionLabel=(s:string)=>s==='Deposited'?'Deposit':s==='Cleared'?'Confirm c
 const statusStyle=(s:string)=>s==='Cleared'?'bg-emerald-50 text-emerald-800':s==='Deposited'?'bg-blue-50 text-blue-800':
   s==='Received'?'bg-amber-50 text-amber-900':s==='Bounced'?'bg-rose-50 text-rose-800':'bg-slate-100 text-slate-700';
 const btn='rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50';
-export default function ChequeManagementPanel({authToken,shopId,owner,customers,transactions,onRefresh}:{authToken:string;shopId:string;owner?:string;customers:Customer[];transactions:SalesTransaction[];onRefresh?:()=>Promise<void>}){
+export type QuickCheque={customerId?:string;invoiceId?:string;amount?:string;received?:string;note?:string;onClose:(result:'cancel'|'saved'|'review')=>void};
+export default function ChequeManagementPanel({authToken,shopId,owner,customers,transactions,onRefresh,quick}:{quick?:QuickCheque;authToken:string;shopId:string;owner?:string;customers:Customer[];transactions:SalesTransaction[];onRefresh?:()=>Promise<void>}){
   const [rows,setRows]=useState<Cheque[]>([]);
   const [historical,setHistorical]=useState<HistoricalBill[]>([]);
   const [banks,setBanks]=useState<Bank[]>([]);
@@ -50,7 +51,7 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
   const [pending,setPending]=useState<Saved|null>(null);
   const [ready,setReady]=useState(false);
   const finishCustomerChequeDraft=useWorkCopy('Customer cheque',!!mode,{customerId,invoiceId,number,bank,drawer,amount,received,due,date,deposit,note,mode,selectedId:selected?.id},d=>{
-    if(!ready||pending||loading||loadFailed)return false;
+    if(quick||!ready||pending||loading||loadFailed)return false;
     const row=rows.find(x=>x.id===d.selectedId);if(d.selectedId&&!row)return false;setSelected(row||null);setMode(d.mode);
     setCustomerId(d.customerId);setInvoiceId(d.invoiceId);setNumber(d.number);
     setBank(d.bank);setDrawer(d.drawer);setAmount(d.amount);
@@ -67,7 +68,7 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
   if(!mode||busy||lock.current||pending||discard.request)return;
   if(draftDirty&&!await discard.ask({title:'Discard unrecorded cheque details?',message:'No cheque operation will be submitted. Keep editing to review and explicitly confirm the operation, or discard these unrecorded details.',confirmLabel:'Discard draft',destructive:true}))return;
   if(lock.current)return;
-  setMode('');setSelected(null);
+  finishCustomerChequeDraft();setMode('');setSelected(null);quick?.onClose('cancel');
  }
  useEffect(()=>{
   if(!mode||busy||pending||discard.request)return;
@@ -144,6 +145,19 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
     initialDate.current=today;
     setMode(action);setSelected(cheque);setError('');setMessage('');setCustomerId('');setInvoiceId('');setNumber('');setBank('');setDrawer('');setAmount('');setReceived(today);setDue(today);setDate(today);setDeposit('');setNote('');
   }
+  const opened=useRef(false);
+  useEffect(()=>{
+    if(!quick||opened.current||!ready||loading||loadFailed||pending||mode||busy)return;
+    opened.current=true;
+    open('Register');
+    const customer=eligible.find(c=>c.id===quick.customerId);
+    setCustomerId(quick.customerId||'');
+    setDrawer(customer?.name||'');
+    setInvoiceId(quick.invoiceId||'');
+    setAmount(quick.amount||'');
+    setNote(quick.note||'');
+    if(quick.received)setReceived(quick.received);
+  },[quick,ready,loading,loadFailed,pending,mode,busy]);
   const [history,setHistory]=useState<{scope:string;row:ChequeRecord}|null>(null);
   const scopeKey=JSON.stringify([storageKey,authToken]);
   const live=useRef(scopeKey);live.current=scopeKey;
@@ -185,7 +199,7 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
         throw Error(data.error||'Unable to confirm cheque operation.');
       }
       if(!sameRequest||data.id!==savedChequeId(saved)||saved.path.endsWith('/clear')&&data.status!=='Cleared')throw Error('Check the original request before retrying.');
-      localStorage.removeItem(storageKey);finishCustomerChequeDraft();setPending(null);setMode('');setMessage(saved.label+' confirmed.');setFilter('All');setSearch('');setVersion(v=>v+1);
+      localStorage.removeItem(storageKey);finishCustomerChequeDraft();setPending(null);setMode('');setMessage(saved.label+' confirmed.');quick?.onClose('saved');setFilter('All');setSearch('');setVersion(v=>v+1);
       if(onRefresh)try{await onRefresh();}catch{setMessage(saved.label+' confirmed. Refresh customer records before further collections.');}
     }catch(e){setError(e instanceof Error?e.message:'Unable to confirm operation. Check the saved request.');}
     finally{lock.current=false;setBusy(false);}
@@ -206,6 +220,14 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
     setPending(saved);await send(saved);
   }
   return <section className="space-y-3 rounded-xl border bg-white p-4 text-sm text-slate-900">
+    {quick?((pending||!mode)&&createPortal(
+      <div className="fixed inset-0 z-[120] grid place-items-center bg-slate-950/40 p-4">
+        <div role="dialog" aria-modal="true" aria-label="Cheque registration" className="max-w-md rounded-xl bg-white p-5 text-slate-900 shadow-xl">
+          <p role="status">{busy?'Registering cheque…':pending?'Check the saved request in Accounting → Cash & banking → Customer cheques before recording another payment.':loadFailed?'Could not load the cheque register.':error||'Opening cheque register…'}</p>
+          {pending&&error&&<p role="alert">{error}</p>}
+          <button type="button" className={btn+' mt-3'} disabled={busy} onClick={()=>quick.onClose(pending?'review':'cancel')}>Back</button>
+        </div>
+      </div>,document.body)):<>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div><h3 className="text-lg font-bold">Customer cheques</h3>
         <p className="text-xs text-slate-600">Pending cheques leave customer and bank balances unchanged until clearance.</p>
@@ -292,6 +314,7 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
         {record.paymentId&&<p className="break-all bg-slate-50 p-2 text-xs">Payment reference · {record.paymentId}</p>}
       </div>
     </AccountingEditorModal>}
+    </>}
     {discard.request&&<ConfirmationDialog request={discard.request} onDecision={discard.settle}/>}
     {mode&&!pending&&createPortal(
       <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/40 p-3">
@@ -304,13 +327,13 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
                 {mode==='Register'?<>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <label className={label}>Customer
-                      <select required className={field} value={customerId} onChange={e=>{setCustomerId(e.target.value);setInvoiceId('');}}>
+                      <select required disabled={!!quick?.customerId} className={field} value={customerId} onChange={e=>{setCustomerId(e.target.value);setInvoiceId('');}}>
                         <option value="">Select customer</option>
                         {eligible.map(c=><option key={c.id} value={c.id}>{c.name} · Rs. {money(Number(c.creditBalance||0))} outstanding</option>)}
                       </select>
                     </label>
                     <label className={label}>Invoice or account
-                      <select disabled={!customerId} className={field} value={invoiceId} onChange={e=>setInvoiceId(e.target.value)}>
+                      <select disabled={!customerId||!!quick?.invoiceId} className={field} value={invoiceId} onChange={e=>setInvoiceId(e.target.value)}>
                         <option value="">Customer account (unallocated)</option>
                         {invoices.map(t=><option key={t.id} value={t.id}>{t.invoiceNumber}</option>)}
                         {historicalOptions.map(h=><option key={'historical:'+h.id} value={'historical:'+h.id}>Historical {h.bill_number} · Rs. {money(h.outstanding)}</option>)}

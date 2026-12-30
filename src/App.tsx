@@ -1712,7 +1712,7 @@ export default function App() {
       )}
 
       {/* Dynamic Siderail Navigation bar container with mobile sliding drawer capability */}
-      <div className={`fixed inset-y-0 left-0 z-50 transform transition-transform duration-300 md:relative md:transform-none md:z-auto ${isSidebarOpen ? 'translate-x-0' : 'invisible md:visible -translate-x-full md:translate-x-0'} ${isSidebarCollapsed ? 'md:hidden' : ''}`}>
+      <div data-ars-navigation={isSidebarCollapsed?"closed":"open"} className={`fixed inset-y-0 left-0 z-50 transform transition-transform duration-300 md:relative md:transform-none md:z-auto ${isSidebarOpen ? 'translate-x-0' : 'invisible md:visible -translate-x-full md:translate-x-0'} ${isSidebarCollapsed ? 'md:hidden' : ''}`}>
         <Sidebar
           activeTab={activeTab}
           setActiveTab={navigateToTab}
@@ -1923,7 +1923,7 @@ export default function App() {
                   onAddEmployee={handleAddEmployee}
                   onUpdateStaffContact={handleUpdateStaffContact}
                   onSetCreditLimit={handleSetCreditLimit}
-                  paymentDraftOwner={authUser.email}
+                  paymentDraftOwner={authUser.email} paymentActorName={authUser.name}
                   collectionAuthToken={sessionToken}
                   collectionShopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'}
                   onAddCreditPayment={handleAddCreditPayment}

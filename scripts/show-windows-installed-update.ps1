@@ -47,6 +47,7 @@ function Show-ArsUpdateChoice([string]$version,[bool]$onClose,[string]$notes='')
   $laterText=if ($onClose) {'Later closes ARS without installing.'} else {'Later leaves your current version unchanged.'}
   $note.Text="Finish all invoices and payments first.`n`nBilling will pause while ARS backs up your records, checks the backup and installs the update. ARS will restart and check that billing is ready.`n`nKeep the computer on until the update finishes.`n$laterText"
   if ($version -ceq '1.1.15' -and -not $notes) {$notes="New: Compact customer list and quick actions.`nImproved: Invoice email status and update progress.`nFixed: Stale email status after contact changes."}
+  if ($version -ceq '1.1.17' -and -not $notes) {$notes="Customer cheque history, payment shortcuts, shorter receipt numbers and clearer invoice balances."}
   if ($version -ceq '1.1.16' -and -not $notes) {$notes="New payment history and cheque tracking. Improved forms and receivables. Zero credit limits prevent new credit sales."}
   if ($notes) {
    $note.UseMnemonic=$false
@@ -152,7 +153,12 @@ try {
   $banner.TextAlign='MiddleLeft'
   $banner.Text='    ARS Distributors    /    Update '+$version
   $phase=New-Object Windows.Forms.Label
-  $phase.SetBounds(24,82,510,32)
+  $phase.SetBounds(24,82,354,32)
+  $elapsedLabel=New-Object Windows.Forms.Label
+  $elapsedLabel.SetBounds(380,82,156,32)
+  $elapsedLabel.TextAlign='MiddleRight'
+  $elapsedLabel.ForeColor=[Drawing.Color]::SlateGray
+  $elapsedClock=[Diagnostics.Stopwatch]::StartNew()
   $phase.Font=New-Object Drawing.Font('Segoe UI',12,[Drawing.FontStyle]::Bold)
   $phase.Text=if ($installationStarted) {'Installation checks'} else {'Preparing your update'}
   $stage.SetBounds(24,117,512,45)
@@ -163,7 +169,7 @@ try {
   $hint.SetBounds(24,198,512,44)
   $hint.ForeColor=[Drawing.Color]::SlateGray
   $hint.Text='Keep this PC on. ARS will check the backup and restart automatically.'
-  $progress.Controls.AddRange(@($banner,$phase,$stage,$bar,$hint))
+  $progress.Controls.AddRange(@($banner,$phase,$stage,$bar,$hint,$elapsedLabel))
   $info=New-Object Diagnostics.ProcessStartInfo
   $info.FileName=$node;$info.Arguments=$Arguments
   $info.WorkingDirectory=$root;$info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true
@@ -175,6 +181,7 @@ try {
    $lineTask=$worker.StandardOutput.ReadLineAsync()
    while ($true) {
     [Windows.Forms.Application]::DoEvents()
+    $elapsedLabel.Text='Elapsed '+$elapsedClock.Elapsed.ToString('hh\:mm\:ss')
     if (-not $lineTask.IsCompleted) {Start-Sleep -Milliseconds 80;continue}
     $line=$lineTask.GetAwaiter().GetResult()
     if ($null -eq $line) {break}
