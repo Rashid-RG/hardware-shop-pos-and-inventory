@@ -379,6 +379,43 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     await assert.rejects(postCounter(counterSale('dealer',80)),/Billing prices changed/);
     assert.equal(Number((await pool.query('SELECT quantity FROM products WHERE id=$1',[fixture])).rows[0].quantity),7);
     assert.equal((await balance(cash))-counterStart,270);
+    // Validate the catalog again under the inventory lock, including invoice-wide discounts.
+    await pool.query('UPDATE products SET sale_rules=$2::jsonb WHERE id=$1',[fixture,JSON.stringify({minimum:95})]);
+    const below=counterSale('retail',100);
+    Object.assign(below,{discountAmount:6,total:94,changeDue:106});
+    await assert.rejects(postCounter(below),/Below minimum price/);
+    await pool.query('UPDATE products SET sale_rules=$2::jsonb WHERE id=$1',[fixture,JSON.stringify({bulkFrom:1,bulkPercent:10,minimum:90})]);
+    await assert.rejects(postCounter(counterSale('retail',100)),/Billing prices changed/);
+    const paper=counterSale('retail',100);
+    Object.assign(paper.wholesaleMeta,{paperReference:'paper-'+suffix,paperDate:businessDay});
+    Object.assign(paper,{subtotal:90,total:90,changeDue:110});
+    paper.items[0].discount=10;
+    await postCounter(paper);
+    const duplicate={...paper,id:'repeat-'+randomUUID(),invoiceNumber:'repeat-'+randomUUID()};
+    await assert.rejects(postCounter(duplicate),/paper bill is already recorded/);
+    assert.equal((await balance(cash))-counterStart,360);
+    const profit=await financialProfitReport(pool,shopId,businessDay,businessDay);
+    if(profit.complete){
+      assert.ok(profit.breakdown.some(row=>row.mode==='Retail'));
+      assert.equal(Math.round(profit.breakdown.reduce((n,row)=>n+row.sales,0)*100),Math.round(profit.netSales*100));
+      assert.equal(Math.round(profit.breakdown.reduce((n,row)=>n+row.cost,0)*100),Math.round(profit.knownCost*100));
+    }else assert.deepEqual(profit.breakdown,[]);
+    const {saveRecord}=await import('../backend/shopRegister.ts');
+    const registerScope={shopId,role:'Store Manager',recordedBy:'CI Manager'};
+    const stockCount={id:randomUUID(),kind:'Stock count',productId:fixture,expected:6,quantity:5,reference:'count-'+suffix,day:businessDay,note:'Physical check'};
+    await assert.rejects(saveRecord(pool,{...registerScope,role:'Cashier'},stockCount),/Manager access/);
+    assert.equal((await saveRecord(pool,registerScope,stockCount)).after,5);
+    assert.equal((await saveRecord(pool,registerScope,stockCount)).after,5);
+    await assert.rejects(saveRecord(pool,registerScope,{...stockCount,id:randomUUID(),reference:'stale-'+suffix}),/Stock changed/);
+    await assert.rejects(saveRecord(pool,registerScope,{...stockCount,id:randomUUID(),expected:5,quantity:3}),/Duplicate/);
+    assert.equal((await saveRecord(pool,registerScope,{...stockCount,id:randomUUID(),kind:'Damage',expected:5,quantity:1})).after,4);
+    assert.equal(Number((await pool.query('SELECT quantity FROM products WHERE id=$1',[fixture])).rows[0].quantity),4);
+    const warranty={id:randomUUID(),kind:'Warranty',day:businessDay,due:businessDay,invoiceId:walkIn.id,productId:fixture,serial:suffix,reference:'w-'+suffix,note:'Receipt verified'};
+    await saveRecord(pool,registerScope,warranty);
+    const claim={id:warranty.id,status:'Claim open',version:1,note:'Customer claim'};
+    assert.equal((await saveRecord(pool,registerScope,claim)).version,2);
+    await assert.rejects(saveRecord(pool,registerScope,claim),/record changed/);
+    await assert.rejects(saveRecord(pool,{...registerScope,shopId:'ci-other'}, {...warranty,id:randomUUID()}),/completed invoice/);
     // Both mixed invoices were refunded, restoring their original stock for the archive check.
     // Historical invoices and returned stock must survive archiving a SKU.
     await assert.rejects(

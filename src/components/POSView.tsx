@@ -1,3 +1,4 @@
+import {measures,measuredUnits,measuredLabel,lineDiscount,underMinimum,paperEntry} from '../utils/hardwareSales';
 import {billingModes,isBillingMode,repriceInvoice,cashTender,catalogRate,checkBillRate,priceSource,type BillingMode} from '../utils/billingMode';
 import {CreditWarning} from './CustomerCheques';
 import {readDraftMutation,checkCheckoutOutcome,resolveInvoiceDraft,readCheckoutReply} from '../utils/checkoutOutcome.mjs';
@@ -9,7 +10,7 @@ import {contactHtml} from '../utils/billContacts';
 import {readArsPdf} from '../utils/verifiedPdf';
 import {printDeliveryNote} from '../utils/deliveryNote';
 import { ReportExportMenu } from './ReportExportMenu';
-import { reportTime } from '../utils/reporting';
+import { reportDay, reportTime } from '../utils/reporting';
 import type { BusinessReport } from '../utils/businessReport';
 import {documentLogo} from '../utils/businessLogo';
 import { isArsPrintBrand, arsDisplayName } from '../utils/arsPrintLogo';
@@ -207,6 +208,8 @@ export default function POSView({
   const [pickerQuantities, setPickerQuantities] = useState<Record<string,string>>({});
   const [pickerRates, setPickerRates] = useState<Record<string,string>>({});
   const [pickerTiers,setPickerTiers]=useState<Record<string,SellingPriceTier>>({});
+  const [cut,setCut]=useState<{id:string;value:string;editing:boolean}|null>(null);
+  const measuredProduct=cut?products.find(p=>p.id===cut.id&&p.shopId===taxConfig.activeShopId):undefined;
   const [priceEditKey, setPriceEditKey] = useState<string | null>(null);
   const [priceDraft, setPriceDraft] = useState('');
   const [priceReason, setPriceReason] = useState('');
@@ -944,6 +947,7 @@ export default function POSView({
   const sellingUnitAvailability = (product: Product) => (product.sharedStockUnits?.units || []).map(unit=>({unit,remaining:availableToAdd(product,undefined,cart,unit.id)}));
   const openUnitPicker = (product: Product, variant?: ProductVariant) => {
     if(isSubmitting||checkoutUncertain||checkoutLock.current)return false;
+    if(product.saleRules?.measure){setCut({id:product.id,value:'',editing:false});return true;}
     if (!product.sharedStockUnits) return addToCart(product, variant);
     const units = product.sharedStockUnits.units;
     const unit = units.find(u=>u.baseUnits===1 && availableToAdd(product, undefined, cart, u.id)>0) || units.find(u=>availableToAdd(product, undefined, cart, u.id)>0);
@@ -1092,9 +1096,10 @@ export default function POSView({
     setCart(cart.filter((item) => getCartKey(item) !== itemKey));
   };
 
+  const baseCount=(item:CartItem)=>item.quantity*(item.product.sharedStockUnits?.units.find(u=>u.id===item.sellingUnitId)?.baseUnits??1);
   const getLinePricing = (item: CartItem) => {
     const unitPrice = Number(item.customUnitPrice ?? item.unitPrice ?? item.product.sellingPrice) || 0;
-    return invoiceLinePricing(unitPrice,item.quantity,item.discount,item.discountAmount);
+    return invoiceLinePricing(unitPrice,item.quantity,lineDiscount(item.product.saleRules,baseCount(item),item.discount),item.discountAmount);
   };
 
   const grossSubtotal = sumMoney(cart.map(item=>getLinePricing(item).gross));
@@ -1115,6 +1120,7 @@ export default function POSView({
     try{tender=cashTender(wholesaleMetaDraft.cashTendered||'',total);}
     catch(error){tenderError=(error as Error).message;}
   }
+  const minimumLines=cart.filter(item=>underMinimum(item.product.saleRules,baseCount(item),getLinePricing(item).lineTotal,subtotal,cashDiscount));
   const pricingIssue=()=>{
     if(!billingMode)return '';
     try{
@@ -1740,6 +1746,10 @@ export default function POSView({
     const issue = stockIssue(cart);
     if (issue) { notify.warning(issue); setIsReviewOpen(false); return; }
     const billingIssue=pricingIssue()||tenderError;
+    const exception=wholesaleMetaDraft.minimumReason?.trim();
+    if(minimumLines.length&&(currentRole!=='Super Admin'||!exception)){notify.warning('Owner approval and a reason are required below minimum price.');return;}
+    try{paperEntry(wholesaleMetaDraft.paperReference,wholesaleMetaDraft.paperDate,reportDay(new Date()));}
+    catch(error){notify.warning(error instanceof Error?error.message:'Check paper bill.');return;}
     if(billingIssue){notify.warning(billingIssue);return;}
     if (!walkIn&&(!selectedCustomer.id || !customers.some((customer) => customer.id === selectedCustomer.id && customer.id !== 'cust-walkin' && customer.shopId === taxConfig.activeShopId))) {
       notify.warning('Select a registered wholesale customer shop before creating the invoice. Add new shops in Customers.');
@@ -1769,7 +1779,7 @@ export default function POSView({
     const requestBody=JSON.stringify({requestId:prepared.revision,draftRevision:prepared.revision,recoveryVersion:1,
           cartItems: cart,
           customerId: walkIn?'cust-walkin':selectedCustomer.id,
-          reviewedTotal:billingMode?total:undefined,
+          reviewedTotal:total,
           customerName: (billingCustomerName || '').trim() || selectedCustomer.name,
           customerPhone: (billingCustomerPhone || '').trim() || undefined,
           customerAddress: (billingCustomerAddress || '').trim() || undefined,
@@ -1784,6 +1794,8 @@ export default function POSView({
             ? 'CREDIT SALE'
             : 'PAID',
           wholesaleMeta: {
+            ...(minimumLines.length?{minimumReason:exception}:{}),
+            ...paperEntry(wholesaleMetaDraft.paperReference,wholesaleMetaDraft.paperDate,reportDay(new Date())),
             billingMode,receiptFormat:billingMode?receiptFormat:undefined,
             invoiceDiscountMode: discountMode,
             invoiceDiscountPercent: discountMode === 'percent' ? Math.min(100, normalizedDiscountInput) : undefined,
@@ -2307,6 +2319,10 @@ export default function POSView({
                     <p className="font-semibold text-slate-800 break-words" title={item.product.name}>
                       {item.product.name}
                     </p>
+                    {item.product.saleRules?.measure&&<button type="button" className="mt-1 rounded border px-2 py-1 font-semibold text-indigo-800" onClick={()=>setCut({id:item.product.id,value:String(item.quantity/measures[item.product.saleRules!.measure!].scale),editing:true})}>
+                      {measuredLabel(item.product.saleRules.measure,item.quantity)} · Edit cut</button>}
+                    {pricing.percentDiscount>item.discount&&<p className="text-xs font-semibold text-emerald-800">Bulk discount {pricing.percentDiscount}%</p>}
+                    {minimumLines.includes(item)&&<p className="text-xs font-semibold text-red-700">Below minimum</p>}
                     {belowCost&&<p className="text-xs font-semibold text-red-700">Below cost after line discounts</p>}
                     {item.customUnitPrice!==undefined&&!item.priceTier&&<p className="text-xs font-semibold text-amber-800">Agreed rate</p>}
                     {item.variantName && (
@@ -2468,6 +2484,29 @@ export default function POSView({
           </section>
         </div>,document.body
       )}
+      {cut&&measuredProduct?.saleRules?.measure&&createPortal(
+        <div className="fixed inset-0 z-[1100] flex items-center justify-center bg-slate-950/60 p-4">
+          <form role="dialog" aria-modal="true" aria-label="Measured quantity" className="w-full max-w-sm space-y-3 rounded-2xl bg-white p-5 text-sm"
+            onSubmit={e=>{
+              e.preventDefault();
+              try{
+                const units=measuredUnits(cut.value,measuredProduct.saleRules!.measure!);
+                if(cut.editing){
+                  const current=cart.find(l=>l.product.id===cut.id);
+                  if(!current||units>maxLineQuantity(current))throw Error('Check current stock.');
+                  updateCartQty(getCartKey(current),units);
+                }else if(!addToCart(measuredProduct,undefined,undefined,units))return;
+                setCut(null);
+              }catch(error){notify.warning((error as Error).message);}
+            }}>
+            <h3 className="font-bold">{measuredProduct.name}</h3>
+            <p>In stock · {measuredLabel(measuredProduct.saleRules.measure,measuredProduct.quantity)} · {catalogLabel(measuredProduct)} per {measures[measuredProduct.saleRules.measure].base}</p>
+            <label className="block">{cut.editing?'Total quantity':'Add quantity'} ({measuredProduct.saleRules.measure})
+              <input autoFocus inputMode="decimal" required className="mt-1 w-full rounded border p-3" value={cut.value} onChange={e=>setCut({...cut,value:e.target.value})}/></label>
+            <div className="flex justify-between"><button type="button" onClick={()=>setCut(null)}>Cancel</button>
+              <button disabled={billingPaused||checkoutUncertain||isSubmitting} className="rounded-lg bg-amber-400 px-4 py-2 font-semibold">{cut.editing?'Update quantity':'Add to bill'}</button></div>
+          </form>
+        </div>,document.body)}
       {editingDescriptionKey && (
         <div id="pos-description-backdrop" className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/60 p-3 sm:p-5">
           <section role="dialog" aria-modal="true" aria-labelledby="pos-description-title"
@@ -2626,10 +2665,11 @@ export default function POSView({
                     const line = getLinePricing(item);
                     return <div key={getCartKey(item)} className="grid grid-cols-[minmax(0,1fr)_48px_36px_85px_95px] items-start gap-2 py-2 text-xs text-slate-700">
                       <span className="min-w-0 flex-1">
-                        <span className="block break-words font-semibold">{item.product.name}</span>
+                        <span className="block break-words font-semibold">{item.product.name}{item.product.saleRules?.measure?' · '+measuredLabel(item.product.saleRules.measure,item.quantity):''}</span>
+                        {line.percentDiscount>0&&<span>{line.percentDiscount}% off</span>}
                         {item.invoiceDescription && <span className="mt-0.5 block break-words text-[11px] text-slate-500">{item.invoiceDescription}</span>}
                       </span>
-                      <span className="break-words">{item.product.sharedStockUnits?.units.find(u=>u.id===item.sellingUnitId)?.label || (item.variantUnit && item.variantUnit!=='Unit' ? item.variantUnit : inferUnitLabel(item.product.name))}</span><span className="text-right tabular-nums">{item.quantity}</span><span className="text-right tabular-nums">{formatMoney(Number(item.customUnitPrice ?? item.unitPrice ?? item.product.sellingPrice))}</span><strong className="text-right tabular-nums">{formatMoney(line.lineTotal)}</strong>
+                      <span className="break-words">{item.product.saleRules?.measure?measures[item.product.saleRules.measure].base:item.product.sharedStockUnits?.units.find(u=>u.id===item.sellingUnitId)?.label || (item.variantUnit && item.variantUnit!=='Unit' ? item.variantUnit : inferUnitLabel(item.product.name))}</span><span className="text-right tabular-nums">{item.quantity}</span><span className="text-right tabular-nums">{formatMoney(Number(item.customUnitPrice ?? item.unitPrice ?? item.product.sellingPrice))}</span><strong className="text-right tabular-nums">{formatMoney(line.lineTotal)}</strong>
                     </div>;
                   })}
                 </div>
@@ -2783,6 +2823,16 @@ export default function POSView({
           <p>Pending cheques: <strong>{formatMoney(chequePendingCents/100)}</strong></p><p>Other credit: <strong>{formatMoney(chequeCreditRemainder)}</strong></p>{invalidCheque&&<p role="alert" className="text-rose-700">{chequeError}</p>}</fieldset>}
           {isAdminSeller&&subtotal-cashDiscount<sumMoney(cart.map(line=>moneyTimesQuantity(line.unitCostPrice??line.product.costPrice,line.quantity)))&&
             <p role="alert" className="rounded-lg bg-red-50 p-2 text-sm font-semibold text-red-800">Below cost after discounts. Check prices before confirming.</p>}
+          {minimumLines.length>0&&<div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">
+            Below minimum · {minimumLines.map(l=>l.product.name).join(', ')}
+            {currentRole==='Super Admin'?<label className="block">Owner approval reason<input required maxLength={250} className="mt-1 w-full rounded border p-2"
+              value={wholesaleMetaDraft.minimumReason||''} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,minimumReason:e.target.value})}/></label>:<p>Raise the price or request owner approval.</p>}
+          </div>}
+          {isAdminSeller&&<details className="rounded-lg border p-3 text-sm"><summary className="cursor-pointer font-semibold">Enter a handwritten bill {wholesaleMetaDraft.paperReference||''}</summary>
+            <p className="my-2 text-xs">For a sale missing from ARS. Stock and payment post today. The paper date is kept separately.</p>
+            <label>Paper reference<input className="my-1 w-full rounded border p-2" maxLength={64} value={wholesaleMetaDraft.paperReference||''} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,paperReference:e.target.value})}/></label>
+            <label>Original date<input type="date" max={reportDay(new Date())} className="mt-1 w-full rounded border p-2" value={wholesaleMetaDraft.paperDate||''} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,paperDate:e.target.value})}/></label>
+          </details>}
           {billingMode&&paymentMethod==='Cash'&&<div className="rounded-xl border bg-white p-3 text-sm">
             <label>Cash received (Rs.)<input type="number" min={total} step="0.01" inputMode="decimal"
               disabled={isSubmitting||checkoutUncertain} placeholder={total.toFixed(2)+' (exact)'} className="mt-1 w-full rounded border p-2"

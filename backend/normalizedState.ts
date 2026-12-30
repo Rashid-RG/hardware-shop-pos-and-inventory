@@ -215,6 +215,7 @@ export const reconstructNormalizedState = (results:QueryResult<any>[]): DBState 
       brand: row.brand,
       category: row.category,
       costPrice: Number(row.cost_price),
+      saleRules: row.sale_rules || undefined,
       sellingPrice: Number(row.selling_price),
       wholesalePrice: Number(row.wholesale_price || 0),
       dealerPrice: Number(row.dealer_price || 0),

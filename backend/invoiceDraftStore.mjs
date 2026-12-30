@@ -28,7 +28,7 @@ function optionalTexts(v,names,max=200){
  return Object.fromEntries(names.filter(k=>v[k]!==undefined).map(k=>[k,text(v[k],max)]));
 }
 const methods=['Cash','Credit Card','Debit Card','QR Code','Bank Transfer','Mobile Wallet','Credit Account'];
-const shipping=['billingMode','receiptFormat','cashTendered','transportCharges','deliveryCharges','warrantyInformation','dispatchMethod','vehicleNumber','deliveryNoteNumber','batchNumber','supplierReference','deliveryStatus'];
+const shipping=['paperReference','paperDate','minimumReason','billingMode','receiptFormat','cashTendered','transportCharges','deliveryCharges','warrantyInformation','dispatchMethod','vehicleNumber','deliveryNoteNumber','batchNumber','supplierReference','deliveryStatus'];
 const lineFields=['productId','sellingUnitId','variantId','quantity','discount','discountAmount','customUnitPrice','priceTier','priceOverrideReason','invoiceDescription','catalogUnitPrice','baseUnitsPerSaleUnit'];
 export function parseEditableInvoiceDraft(raw){
  keys(raw,['schema','lines','customerId','salesRepId','customerName','customerPhone','customerAddress','discountMode','discountInput','paymentMethod','invoiceAccountId','creditDueDate','creditEvidence','wholesaleMeta','chequeSelected','chequeRows','multipleChequeAmounts','mixedSelected','mixedCash','mixedBank','mixedCashAccount','mixedBankAccount']);

@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { runtimePaths } from './backend/runtimeConfiguration';
 import {businessActivation,windowsPilotActivation} from './backend/businessActivation.mjs';
 import {businessDatabaseName,verifyBusinessDatabase} from './backend/businessDatabase';
+import {initShopRegister,saveRecord,RegisterError} from './backend/shopRegister';
 import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit';
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {initCustomerEmailStatements} from './backend/services/customerEmailStatements.mjs';
@@ -136,6 +137,7 @@ import { renderArsPaymentReceiptPdf } from './src/utils/arsPaymentReceiptPdf';
 import { purchaseVariant } from './backend/purchaseVariant';
 import { parsePackagingDraft, initPackagingDrafts, activatePackaging, checkPackagingActivation, getPackagingDraft, savePackagingDraft, updatePackagingPrices, convertLegacyPackaging, listLegacyInvoiceLines, sharedStockActivationEnabled } from './backend/packagingDrafts';
 import { initSharedStockSchema } from './backend/sharedStock';
+import {parseRules,lineDiscount,paperEntry,measures,measuredLabel} from './src/utils/hardwareSales';
 import {catalogRate,checkBillRate,checkSaleMode,cashTender,isBillingMode} from './src/utils/billingMode';
 import { baseQuantity, sellingTierRate } from './src/utils/unitConversion';
 import { initPartialReceivingTables, receivePartialOrder } from './backend/partialReceiving';
@@ -2770,7 +2772,8 @@ const initPostgres = async (database:Pool|PoolClient=pool) => {
     ALTER TABLE products ADD COLUMN IF NOT EXISTS images_json JSONB;
     ALTER TABLE products ADD COLUMN IF NOT EXISTS long_description TEXT;
     ALTER TABLE products ADD COLUMN IF NOT EXISTS status TEXT;
-    ALTER TABLE products ADD COLUMN IF NOT EXISTS wholesale_price NUMERIC(12,2) NOT NULL DEFAULT 0;
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS sale_rules JSONB;
+      ALTER TABLE products ADD COLUMN IF NOT EXISTS wholesale_price NUMERIC(12,2) NOT NULL DEFAULT 0;
     ALTER TABLE products ADD COLUMN IF NOT EXISTS dealer_price NUMERIC(12,2) NOT NULL DEFAULT 0;
     ALTER TABLE products ADD COLUMN IF NOT EXISTS variants_json JSONB;
   `);
@@ -2905,6 +2908,7 @@ const initPostgres = async (database:Pool|PoolClient=pool) => {
     DROP INDEX IF EXISTS products_sku_key;
     CREATE UNIQUE INDEX IF NOT EXISTS products_shop_id_sku_key ON products (shop_id, sku);
   `);
+  await initShopRegister(database);
   await initOperationalDatabaseIndexes(database);
 };
 
@@ -2971,8 +2975,8 @@ const saveStateToNormalized = async (client: PoolClient, state: DBState) => {
   for (const product of state.products) {
     await client.query(
       `
-      INSERT INTO products (id, shop_id, name, sku, barcode, qr_code, internal_code, image_url, images_json, brand, category, cost_price, selling_price, wholesale_price, dealer_price, quantity, reorder_level, warranty, description, long_description, location, status, variants_json)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb)
+      INSERT INTO products (id, shop_id, name, sku, barcode, qr_code, internal_code, image_url, images_json, brand, category, cost_price, selling_price, wholesale_price, dealer_price, quantity, reorder_level, warranty, description, long_description, location, status, variants_json, sale_rules)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24::jsonb)
       `,
       [
         product.id,
@@ -2997,7 +3001,7 @@ const saveStateToNormalized = async (client: PoolClient, state: DBState) => {
         product.longDescription || null,
         product.location || null,
         product.status || 'Active',
-        JSON.stringify(product.variants || []),
+        JSON.stringify(product.variants || []), product.saleRules?JSON.stringify(product.saleRules):null,
       ]
     );
   }
@@ -7056,7 +7060,8 @@ app.post('/api/products/:id/packaging-activate',requireRole(['Super Admin','Stor
 app.post('/api/products', requireRole(['Super Admin', 'Store Manager', 'Inventory Staff']), async (req, res) => {
   const authUser = (req as AppRequest).authUser;
   const { activeShopId, activeShopName } = getActiveShopContext(db, req);
-  const normalizedPayload = normalizeIncomingProduct(req.body);
+  const normalizedPayload:ReturnType<typeof normalizeIncomingProduct> & Pick<Product,'saleRules'> = normalizeIncomingProduct(req.body);
+  try{normalizedPayload.saleRules=parseRules(req.body?.saleRules);}catch(error){return res.status(400).json({error:(error as Error).message});}
   if(req.body?.sharedStockUnits!==undefined){
     if(!['Super Admin','Store Manager'].includes(authUser?.role||''))return res.status(403).json({error:'Manager authorization required for shared stock.'});
     if(!sharedStockActivationEnabled())return res.status(409).json({error:'Shared-stock activation is disabled by system configuration.'});
@@ -7144,8 +7149,10 @@ app.put('/api/products/:id', requireRole(['Super Admin', 'Store Manager', 'Inven
     return res.status(400).json({ error: 'Stock and reorder quantities must be nonnegative whole numbers.' });
   }
 
+  let saleRules=current.saleRules;
+  try{if(Object.hasOwn(req.body,'saleRules'))saleRules=parseRules(req.body.saleRules);}catch(error){return res.status(400).json({error:(error as Error).message});}
   const updated: Product = {
-    ...current, ...normalized, id: current.id, shopId: activeShopId,
+    ...current, ...normalized, saleRules, id: current.id, shopId: activeShopId,
     variants: variants.length ? variants : undefined,
     quantity,
   };
@@ -7273,6 +7280,13 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   if(creditTerms&&creditTerms.dueDate<reportDay(new Date()))return res.status(400).json({error:'Due date cannot precede the invoice date.'});
 
   const mode=wholesaleMeta?.billingMode;
+  if(wholesaleMeta?.minimumReason&&((req as AppRequest).authUser?.role!=='Super Admin'||typeof wholesaleMeta.minimumReason!=='string'||wholesaleMeta.minimumReason.length>250))
+    return res.status(403).json({error:'Owner approval required.'});
+  if(wholesaleMeta?.paperReference||wholesaleMeta?.paperDate){
+    if(!request||!['Super Admin','Store Manager'].includes((req as AppRequest).authUser?.role||''))return res.status(403).json({error:'Manager access required for paper bills.'});
+    try{Object.assign(wholesaleMeta,paperEntry(wholesaleMeta.paperReference,wholesaleMeta.paperDate,reportDay(new Date())));}
+    catch(error){return res.status(400).json({error:(error as Error).message});}
+  }
   let walkIn=false;
   try {
     walkIn=checkSaleMode(mode,customerId,paymentMethod,paymentStatus,!!request,
@@ -7372,7 +7386,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     }
     requestedQtyByStockKey.set(stockKey, requestedQty);
 
-    const discountPct = Math.min(100, Math.max(0, Number(item.discount) || 0));
+    const discountPct = lineDiscount(dbProduct.saleRules,stockQuantity,Math.min(100, Math.max(0, Number(item.discount) || 0)));
     const standardUnitPrice = sellingUnit ? sellingUnit.sellingPrice : targetVariant ? Number(targetVariant.sellingPrice || 0) : Number(dbProduct.sellingPrice || 0);
     const rateSource=sellingUnit??targetVariant??dbProduct;
     if(mode){
@@ -7403,7 +7417,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
 
     pendingStockUpdates.push({ product: dbProduct, variantId: targetVariant?.id, quantity });
 
-    const lineProductName = targetVariant ? `${dbProduct.name} (${targetVariant.name})` : dbProduct.name;
+    const lineProductName = dbProduct.saleRules?.measure?dbProduct.name+' · '+measuredLabel(dbProduct.saleRules.measure,quantity):targetVariant ? `${dbProduct.name} (${targetVariant.name})` : dbProduct.name;
     // Invoice descriptions are snapshots; never mutate product master records.
     // The product's saved description is used when the cashier does not explicitly edit it.
     if (item.invoiceDescription != null && typeof item.invoiceDescription !== 'string') {
@@ -7422,7 +7436,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
       invoiceDescription,
       variantId: targetVariant?.id,
       variantName: targetVariant?.name,
-      variantUnit: sellingUnit?.label ?? targetVariant?.unit,
+      variantUnit: dbProduct.saleRules?.measure?measures[dbProduct.saleRules.measure].base:sellingUnit?.label ?? targetVariant?.unit,
       sellingUnitId: sellingUnit?.id,
       sellingUnitLabel: sellingUnit?.label,
       baseUnitsPerSaleUnit: sellingUnit?.baseUnits,
@@ -7478,6 +7492,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   if(!Number.isFinite(requestedInvoiceDiscount)||requestedInvoiceDiscount<0||requestedInvoiceDiscount>1_000_000_000||roundMoney(requestedInvoiceDiscount)!==requestedInvoiceDiscount)return res.status(400).json({error:'Enter a valid invoice discount with at most two decimal places.'});
   const appliedDiscount=appliedInvoiceDiscount(subtotal,requestedInvoiceDiscount);
   const { tax, total } = invoiceTotals(subtotal, shopProfile?.taxRate ?? db.settings.taxRate, appliedDiscount);
+  if(!mode&&req.body.reviewedTotal!==undefined&&req.body.reviewedTotal!==total)return res.status(409).json({error:'Prices changed. Review the bill again.'});
   if(mode){
     if(req.body.reviewedTotal!==total||total<=0)return res.status(409).json({error:'Review the current bill total before payment.'});
     if(paymentMethod==='Cash'){
@@ -7593,7 +7608,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     if(error instanceof Error&&error.message==='Saved invoice draft changed or access denied.')return res.status(409).json({error:error.message});
     if(error instanceof Error&&(error.message.startsWith('Credit sale blocked:')||error.message.startsWith('Credit limit exceeded.')))return res.status(409).json({error:error.message});
     if(error instanceof Error&&error.message==='Invoice request identifier already used for different details.')return res.status(409).json({error:error.message});
-    if(error instanceof Error&&error.message==='Billing prices changed. Review the invoice again.')return res.status(409).json({error:error.message});
+    if(error instanceof Error&&['Billing prices changed. Review the invoice again.','Below minimum price. Owner approval required.','This paper bill is already recorded.'].includes(error.message))return res.status(409).json({error:error.message});
     console.error('Checkout database transaction failed:', error);
     return res.status(500).json({error:'Invoice could not be saved. Check the server log and database schema before retrying.'});
   }
@@ -10043,6 +10058,39 @@ const chequeShopAccess=(req:express.Request)=>{
   return {shopId:activeShopId,recordedBy:auth.email};
 };
 const validChequeRequestId=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+app.get('/api/shop-register',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+  const scope=chequeShopAccess(req);
+  if(!scope)return res.status(403).json({error:'Register access denied.'});
+  res.setHeader('Cache-Control','no-store');
+  try{
+    const result=await pool.query('SELECT entry FROM ars_shop_records WHERE shop_id=$1 ORDER BY updated_at DESC,id',[scope.shopId]);
+    return res.json(result.rows.map(row=>row.entry));
+  }catch(error){console.error('Register read failed',error);return res.status(500).json({error:'Unable to load register.'});}
+});
+app.post('/api/shop-register',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+  const scope=chequeShopAccess(req);
+  if(!scope)return res.status(403).json({error:'Register access denied.'});
+  if(!databaseWriteHealthy)return res.status(503).json({error:'Writes paused. Check database health.'});
+  try{
+    const entry=await saveRecord(pool,{...scope,role:(req as AppRequest).authUser?.role||''},req.body||{});
+    if(entry.before!==undefined&&entry.before!==entry.after){
+      try{
+        const refreshed=await loadStateFromNormalized();
+        if(!refreshed)throw Error('Reload failed');
+        db=refreshed;
+      }catch(error){
+        databaseWriteHealthy=false;
+        console.error('Stock committed but refresh failed',error);
+        return res.json({entry,warning:'Stock saved. Writes paused until the database is refreshed. Do not enter it again.'});
+      }
+    }
+    return res.json({entry});
+  }catch(error){
+    if(error instanceof RegisterError)return res.status(409).json({error:error.message});
+    console.error('Register update failed',error);
+    return res.status(500).json({error:'Save unconfirmed. Check the register before retrying.'});
+  }
+});
 app.get('/api/supplier-cheques',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
   const scope=chequeShopAccess(req);
   if(!scope)return res.status(403).json({error:'Cheque shop access denied.'});

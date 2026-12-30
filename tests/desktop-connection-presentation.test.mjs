@@ -90,7 +90,7 @@ test('a paid invoice confirmation cannot cross a billing pause, even after recon
  for(const scenario of ['normal','paused','resumed','uncertain']){
   let submitted=0,confirm,warning='';
   const deps={
-   billingMode:undefined,walkIn:false,retail:false,tender:{paid:10,change:0},tenderError:'',pricingIssue:()=>'',
+   wholesaleMetaDraft:{},minimumLines:[],paperEntry:()=>undefined,reportDay:()=>'',billingMode:undefined,walkIn:false,retail:false,tender:{paid:10,change:0},tenderError:'',pricingIssue:()=>'',
    billingPaused:scenario==='paused',pauseGeneration:{current:0},cart:[{}],isSubmitting:false,
    checkoutUncertain:scenario==='uncertain',checkoutLock:{current:false},draftCanCheckout:true,
    prepareCheckout:async()=>({revision:'test'}),savedAction:{current:false},notify:{warning:text=>{warning=text;}},stockIssue:()=>null,

@@ -105,7 +105,10 @@ async function snapshot(db) {
   const result = {};
   for (const {tablename} of tables.rows) {
     assert.match(tablename,/^[a-z0-9_]+$/i);
-    const {rows} = await db.query(`SELECT to_jsonb(t)::text AS record FROM public."${tablename}" t ORDER BY 1`);
+    // Normalize only missing, new nullable fields on legacy schemas. The actual
+    // values win on upgraded schemas, so any non-null default still fails.
+    const defaults=tablename==='customers'?{billing_mode:null}:tablename==='products'?{sale_rules:null}:{};
+    const {rows} = await db.query(`SELECT ($1::jsonb || to_jsonb(t))::text AS record FROM public."${tablename}" t ORDER BY 1`,[JSON.stringify(defaults)]);
     if (rows.length) result[tablename] = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
   }
   for (const name of ['users','store_settings','products','customers','sales_transactions','sales_transaction_items',
@@ -167,6 +170,8 @@ test(`v${from} to v${target} checkout and ledger survive failed migration, retry
   assert.deepEqual(await snapshot(next.pool),before);
   for (let i=0;i<2;i++) {
     await next.initDbTables();
+    assert.equal((await next.pool.query('SELECT count(*)::int AS n FROM customers WHERE billing_mode IS NOT NULL')).rows[0].n,0);
+    assert.equal((await next.pool.query('SELECT count(*)::int AS n FROM products WHERE sale_rules IS NOT NULL')).rows[0].n,0);
     assert.deepEqual(await snapshot(next.pool),before);
   }
   const user = (await next.pool.query("SELECT password_hash FROM users WHERE id='admin'")).rows[0];

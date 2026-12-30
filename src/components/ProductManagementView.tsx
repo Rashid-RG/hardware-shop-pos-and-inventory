@@ -1,3 +1,4 @@
+import {parseRules,measures,measuredLabel,type Measure,type SaleRules} from '../utils/hardwareSales';
 import {workSnapshot} from '../utils/workRecovery.mjs';
 import {useResumeForm} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
@@ -285,6 +286,7 @@ export default function ProductManagementView({
   const [newProductMultipleUnits,setNewProductMultipleUnits]=useState(false);
   const [newBoxFactor,setNewBoxFactor]=useState('');
   const [newBoxPrice,setNewBoxPrice]=useState('');
+  const [saleRules,setSaleRules]=useState<SaleRules>({});
   const [newTierPrices,setNewTierPrices]=useState({pieceWholesale:'',pieceDealer:'',boxWholesale:'',boxDealer:''});
   const [newBoxCount,setNewBoxCount]=useState(0);
   let newOpeningStock:number|null=null;
@@ -298,7 +300,7 @@ export default function ProductManagementView({
   const [packagingBusy, setPackagingBusy] = useState(false);
   const [packagingEligibility,setPackagingEligibility]=useState<{eligible:boolean;reasons:string[];pilotEnabled:boolean}|null>(null);
   const [savedPackaging,setSavedPackaging]=useState('');
-  const finishProductDraft=useWorkCopy('Product',isFormOpen,{name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount});
+  const finishProductDraft=useWorkCopy('Product',isFormOpen,{name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount,saleRules});
   const finishProductCategoryDraft=useWorkCopy('Product category',isCategoryModalOpen,{newCategoryName},d=>{
     if(!canManageCategories)return false;
     setIsCategoryModalOpen(true);
@@ -556,7 +558,7 @@ export default function ProductManagementView({
   // Capture initialized form values, including generated codes and hidden
   // sections, after React commits a new editor session. Tab navigation alone
   // is not a change; removing variants or photos is.
-  const editorSnapshot=JSON.stringify({name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,imageUrl,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount});
+  const editorSnapshot=JSON.stringify({name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,imageUrl,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount,saleRules});
   useLayoutEffect(()=>{
     if(isFormOpen)setDraftBaseline(editorSnapshot);
   },[editorSession,isFormOpen]);
@@ -596,7 +598,7 @@ export default function ProductManagementView({
   // Open form for adding
   const handleOpenAdd = () => {
     setEditorSession(old=>old+1);setDraftBaseline(null);
-    setEditingProduct(null);
+    setEditingProduct(null);setSaleRules({});
     setNewProductMultipleUnits(false);setNewBoxFactor('');setNewBoxPrice('');setNewBoxCount(0);setNewTierPrices({pieceWholesale:'',pieceDealer:'',boxWholesale:'',boxDealer:''});
     setProductTab('quick');setProductValidation('');
     const generatedCode = 'ARS-' + crypto.randomUUID().slice(0, 12).toUpperCase();
@@ -627,7 +629,7 @@ export default function ProductManagementView({
   // Open form for editing
   const handleOpenEdit = (p: Product) => {
     setEditorSession(old=>old+1);setDraftBaseline(null);
-    setEditingProduct(p);
+    setEditingProduct(p);setSaleRules(p.saleRules||{});
     setNewProductMultipleUnits(false);setNewBoxFactor('');setNewBoxPrice('');setNewBoxCount(0);setNewTierPrices({pieceWholesale:'',pieceDealer:'',boxWholesale:'',boxDealer:''});
     setProductTab('quick');setProductValidation('');
     setName(p.name);
@@ -768,7 +770,12 @@ export default function ProductManagementView({
             ]
           : (editingProduct ? [] : undefined));
 
+    try{parseRules(saleRules);}catch(error){notify.warning((error as Error).message);return;}
+    if(saleRules.measure&&(newSharedStock||finalVariants?.length)){
+      notify.warning('Measured stock uses one base unit. Use a separate SKU for each size.');return;
+    }
     const payload = {
+      saleRules:parseRules(saleRules)??null,
       name,
       sku: primaryVariant?.sku || sku,
       barcode: primaryVariant?.barcode || barcode,
@@ -883,7 +890,7 @@ export default function ProductManagementView({
 
   // A new product can resume without trusting an old stock baseline. Never
   // turn an existing product edit into a new product or restore local files.
-  useResumeForm(isFormOpen?{original:editingProduct,name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount,productTab}:null,saved=>{
+  useResumeForm(isFormOpen?{original:editingProduct,name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount,saleRules,productTab}:null,saved=>{
     if(!canModify)return;
     if(saved.original){
       const item=products.find(p=>p.id===saved.original?.id);
@@ -898,7 +905,7 @@ export default function ProductManagementView({
     setReorderLevel(saved.reorderLevel);setWarranty(saved.warranty);setDescription(saved.description);
     setLongDescription(saved.longDescription);setStatus(saved.status);setLocation(saved.location);
     setVariants(saved.variants);setSimpleProductAttributes(saved.simpleProductAttributes);setNewProductMultipleUnits(saved.newProductMultipleUnits);
-    setNewBoxFactor(saved.newBoxFactor);setNewBoxPrice(saved.newBoxPrice);setNewTierPrices(saved.newTierPrices);
+    setNewBoxFactor(saved.newBoxFactor);setNewBoxPrice(saved.newBoxPrice);setNewTierPrices(saved.newTierPrices);setSaleRules(saved.saleRules||{});
     setNewBoxCount(saved.newBoxCount);setProductTab(saved.productTab);
   },isSubmitting||isUploadingImage);
   const catalogModalOpen = isFormOpen || !!packagingProduct || !!confirmation.request || (isCategoryModalOpen && canManageCategories);
@@ -1207,7 +1214,24 @@ export default function ProductManagementView({
                        <p className="mt-1 text-xs text-slate-600">Choose how the item is sold and enter its stock.</p>
                      </div>
 
-                    {!editingProduct&&canActivatePackaging&&<div className="col-span-2 rounded-lg border border-slate-200 p-3"><label className="block font-semibold mb-1">Selling units<select className="mt-1 w-full rounded border p-2" value={newProductMultipleUnits?'multiple':'single'} onChange={e=>{if(e.target.value==='single'&&newBoxCount>0){notify.warning('Clear opening boxes before switching to a single unit.');return;}setNewProductMultipleUnits(e.target.value==='multiple');}}><option value="single">Single unit</option><option value="multiple">Box &amp; Piece — shared inventory</option></select></label>{newProductMultipleUnits&&<p className="text-xs text-slate-600">Enter per-piece prices and opening boxes or loose pieces. No separate activation is needed for a new product.</p>}</div>}
+                    {canActivatePackaging&&<div className="col-span-2 grid gap-2 rounded-lg border bg-slate-50 p-3 text-xs sm:grid-cols-2">
+                      <label>Stock measurement
+                        <select className="mt-1 w-full rounded border bg-white p-2" disabled={!!editingProduct||newProductMultipleUnits||!!variants.length} value={saleRules.measure||''}
+                          onChange={e=>setSaleRules({...saleRules,measure:(e.target.value||undefined) as Measure|undefined})}>
+                          <option value="">Standard units</option>
+                          {Object.entries(measures).map(([unit,rule])=><option key={unit} value={unit}>{unit} · stock in {rule.base}</option>)}
+                        </select>
+                      </label>
+                      {(['minimum','bulkFrom','bulkPercent'] as const).map(key=><label key={key}>
+                        {{minimum:'Minimum price per base unit (Rs.)',bulkFrom:'Bulk threshold per line (base units)',bulkPercent:'Automatic discount (%)'}[key]}
+                        <input type="number" min={key==='bulkFrom'?1:0.01} max={key==='bulkPercent'?99.99:undefined}
+                          step={key==='bulkFrom'?1:0.01} value={saleRules[key]??''} placeholder="Optional"
+                          onChange={e=>setSaleRules({...saleRules,[key]:e.target.value===''?undefined:Number(e.target.value)})} className="mt-1 w-full rounded border p-2"/>
+                      </label>)}
+                      {saleRules.measure&&<p className="sm:col-span-2 font-semibold text-indigo-800">Enter stock and all prices in {measures[saleRules.measure].base}. {quantity} {measures[saleRules.measure].base} = {measuredLabel(saleRules.measure,quantity)} · Retail per {saleRules.measure} Rs. {moneyValue(sellingPrice*measures[saleRules.measure].scale)}</p>}
+                      {saleRules.bulkFrom&&<p className="sm:col-span-2">The higher of the bulk and manual percentages applies. Fixed discounts are additional.</p>}
+                    </div>}
+                    {!editingProduct&&canActivatePackaging&&!saleRules.measure&&<div className="col-span-2 rounded-lg border border-slate-200 p-3"><label className="block font-semibold mb-1">Selling units<select className="mt-1 w-full rounded border p-2" value={newProductMultipleUnits?'multiple':'single'} onChange={e=>{if(e.target.value==='single'&&newBoxCount>0){notify.warning('Clear opening boxes before switching to a single unit.');return;}setNewProductMultipleUnits(e.target.value==='multiple');}}><option value="single">Single unit</option><option value="multiple">Box &amp; Piece — shared inventory</option></select></label>{newProductMultipleUnits&&<p className="text-xs text-slate-600">Enter per-piece prices and opening boxes or loose pieces. No separate activation is needed for a new product.</p>}</div>}
                     <div>
                       <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-cost">Buying cost{!editingProduct&&newProductMultipleUnits?' per piece':''} ({currencySymbol})</label>
                       <input

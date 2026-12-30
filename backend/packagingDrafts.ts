@@ -83,7 +83,7 @@ export async function savePackagingDraft(pool: Pool, shopId: string, productId: 
 /** Conservative first-release eligibility. No inventory or history is modified. */
 export async function checkPackagingActivation(pool: Pool | PoolClient, shopId: string, productId: string) {
   const result = await pool.query(`
-    SELECT p.quantity,p.status,p.variants_json,p.shared_stock_units,p.wholesale_price,p.dealer_price,d.configuration,
+    SELECT p.quantity,p.status,p.variants_json,p.shared_stock_units,p.wholesale_price,p.dealer_price,p.sale_rules,d.configuration,
       EXISTS(SELECT 1 FROM sales_transaction_items s WHERE s.product_id=p.id) AS has_sales,
       EXISTS(SELECT 1 FROM purchase_order_items i WHERE i.product_id=p.id) AS has_purchases,
       EXISTS(SELECT 1 FROM stock_logs l WHERE l.product_id=p.id) AS has_stock_history,
@@ -94,6 +94,7 @@ export async function checkPackagingActivation(pool: Pool | PoolClient, shopId: 
   const row=result.rows[0];
   if (!row) throw new Error('Product not found in this shop.');
   const reasons:string[]=[];
+  if (row.sale_rules) reasons.push('Measured stock and per-unit sales rules require unchanged base units.');
   if (row.shared_stock_units) reasons.push('Shared stock already active.');
   if (row.status==='Inactive') reasons.push('Product is inactive.');
   if (Number(row.quantity)!==0) reasons.push('Existing stock requires a separate conversion and reconciliation.');
@@ -174,7 +175,7 @@ export async function convertLegacyPackaging(pool: Pool, shopId: string, product
       EXISTS(SELECT 1 FROM quotations q WHERE q.shop_id=p.shop_id AND q.items @> jsonb_build_array(jsonb_build_object('productId',p.id))) AS has_quotes
       FROM products p WHERE p.id=$1 AND p.shop_id=$2 FOR UPDATE OF p`,[productId,shopId]);
     const p=result.rows[0];
-    if(!p || p.status==='Inactive'||p.shared_stock_units||p.variants_json?.length)throw Error('Product is not eligible for legacy conversion.');
+    if(!p || p.sale_rules || p.status==='Inactive'||p.shared_stock_units||p.variants_json?.length)throw Error('Product is not eligible for legacy conversion.');
     // Query again after acquiring the product lock: a concurrent PO may have
     // committed while we waited. Only terminal orders are safe to leave untouched.
     const orders=await client.query(`SELECT DISTINCT o.id,o.po_number,o.status,o.shop_id

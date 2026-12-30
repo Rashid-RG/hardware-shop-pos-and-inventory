@@ -130,6 +130,8 @@ jobs:
       - run: node --test tests/ars-compact-purchasing-inventory-reports.test.mjs tests/ars-stock-adjustment-editor.test.mjs
       - name: Verify customer cheque coverage, receipt visibility and shop isolation
         run: node --import tsx --test tests/ars-117-cheque-history.test.mjs tests/ars-customer-payment-history.test.mjs
+      - name: Validate hardware pricing, measurements and stock count safeguards
+        run: node --import tsx --test tests/ars-hardware-shop.test.mjs tests/ars-billing-mode.test.mjs
       - name: Check retail, wholesale and dealer switches and walk-in review in Chrome
         run: node tests/ui/check-billing-switch.cjs
       - name: Verify customer payment to pending cheque handoff in Chrome

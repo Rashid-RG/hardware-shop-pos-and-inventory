@@ -797,8 +797,18 @@ export async function financialProfitReport(db:Pool|PoolClient,shopId:string,fro
  AND l.expense_snapshot->>'description'=e.description AND l.expense_snapshot->>'category'=e.category
  AND EXISTS(SELECT 1 FROM ars_financial_movements m WHERE m.shop_id=e.shop_id AND m.id=l.expense_snapshot->'movement'->>'id' AND m.source_id=e.id AND m.movement_kind='Expense' AND m.amount=-e.amount AND m.effective_date=e.date::date)
  WHERE e.shop_id=$1 AND e.date::date BETWEEN $2::date AND $3::date
+ ), movements AS (
+ SELECT id,sign*revenue AS net,sign*cost AS cogs FROM costs
+ UNION ALL
+ SELECT invoice_id,-net_revenue,-inventory_cost FROM checked_returns WHERE valid AND return_date >= $2::date
+ ), by_mode AS (
+ SELECT CASE WHEN t.wholesale_meta->>'billingMode' IN ('retail','wholesale','dealer')
+ THEN initcap(t.wholesale_meta->>'billingMode') ELSE 'Item prices' END AS mode,
+ SUM(m.net) AS sales,SUM(m.cogs) AS cost
+ FROM movements m JOIN sales_transactions t ON t.id=m.id AND t.shop_id=$1 GROUP BY 1
  )
  SELECT COALESCE(SUM(revenue) FILTER(WHERE sign=1),0) AS sales,
+ (SELECT jsonb_agg(to_jsonb(b) ORDER BY mode) FROM by_mode b) AS breakdown,
  COALESCE(SUM(revenue) FILTER(WHERE sign=-1),0) AS refunds,
  COALESCE(SUM(sign*cost),0) AS cost,
  COALESCE(SUM(missing),0) AS missing,
@@ -812,7 +822,8 @@ export async function financialProfitReport(db:Pool|PoolClient,shopId:string,fro
  FROM costs`,[shopId,fromDate,toDate]);
  const r=result.rows[0],sales=Number(r.sales),refunds=Number(r.refunds),knownCost=Number(r.cost),expenses=Number(r.expenses),missing=Number(r.missing),affected=Number(r.affected),undatedRefunds=Number(r.undated_refunds);
  const partialReturns=Number(r.partial_returns),partialReturnCost=Number(r.partial_return_cost),returnReviewCount=Number(r.return_review_count);
- return summarizeReturnAwareProfit({fromDate,toDate,sales,refunds,invoiceCost:knownCost,expenses,capitalizedImportExpenses:Number(r.capitalized_import_expenses),missing,affected,undatedRefunds,partialReturns,partialReturnCost,returnReviewCount});
+ const summary=summarizeReturnAwareProfit({fromDate,toDate,sales,refunds,invoiceCost:knownCost,expenses,capitalizedImportExpenses:Number(r.capitalized_import_expenses),missing,affected,undatedRefunds,partialReturns,partialReturnCost,returnReviewCount});
+ return {...summary,breakdown:summary.complete?(r.breakdown||[]):[]};
 }
 
 /** Append-only historical costing correction; never modifies invoice or inventory records. */

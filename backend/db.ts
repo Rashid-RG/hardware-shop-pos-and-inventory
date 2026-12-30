@@ -1,5 +1,9 @@
+import {randomUUID} from 'node:crypto';
+import {reportDay} from '../src/utils/reporting';
+import {parseRules,lineDiscount,underMinimum,paperEntry} from '../src/utils/hardwareSales';
 import {catalogRate,checkBillRate,checkSaleMode,cashTender} from '../src/utils/billingMode';
 import {allocateInvoiceNumber} from './invoiceSeries.mjs';
+import {initShopRegister} from './shopRegister';
 import {initOperationalDatabaseIndexes} from './operationalDatabaseAudit';
 import {assertClearedCustomerChequeEvidence} from './customerChequeEvidence';
 import {postPurchaseReceipt,postSaleRefund} from './purchaseJournal';
@@ -398,6 +402,7 @@ export const initDbTables = async () => {
       ALTER TABLE products ADD COLUMN IF NOT EXISTS images_json JSONB;
       ALTER TABLE products ADD COLUMN IF NOT EXISTS long_description TEXT;
       ALTER TABLE products ADD COLUMN IF NOT EXISTS status TEXT;
+      ALTER TABLE products ADD COLUMN IF NOT EXISTS sale_rules JSONB;
       ALTER TABLE products ADD COLUMN IF NOT EXISTS wholesale_price NUMERIC(12,2) NOT NULL DEFAULT 0;
       ALTER TABLE products ADD COLUMN IF NOT EXISTS dealer_price NUMERIC(12,2) NOT NULL DEFAULT 0;
       ALTER TABLE products ADD COLUMN IF NOT EXISTS variants_json JSONB;
@@ -506,6 +511,7 @@ export const initDbTables = async () => {
       id TEXT PRIMARY KEY,
       last_number BIGINT NOT NULL CHECK (last_number >= 10009)
     )`);
+    await initShopRegister(client);
     await initOperationalDatabaseIndexes(client);
     await initReceivableAging(client);
     await initHistoricalReceivables(client);
@@ -645,6 +651,7 @@ export const loadStateFromNormalized = async (): Promise<any> => {
       brand: row.brand,
       category: row.category,
       costPrice: Number(row.cost_price),
+      saleRules: row.sale_rules || undefined,
       sellingPrice: Number(row.selling_price),
       wholesalePrice: Number(row.wholesale_price || 0),
       dealerPrice: Number(row.dealer_price || 0),
@@ -893,8 +900,8 @@ export const seedDatabase = async (initialState: any) => {
     // Products
     for (const p of initialState.products) {
       await client.query(
-        `INSERT INTO products (id, shop_id, name, sku, barcode, qr_code, internal_code, image_url, images_json, brand, category, cost_price, selling_price, quantity, reorder_level, warranty, description, location, status, variants_json)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO products (id, shop_id, name, sku, barcode, qr_code, internal_code, image_url, images_json, brand, category, cost_price, selling_price, quantity, reorder_level, warranty, description, location, status, variants_json, sale_rules, wholesale_price, dealer_price)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21::jsonb, $22, $23) ON CONFLICT (id) DO NOTHING`,
         [
           p.id,
           p.shopId || 'shop-main',
@@ -915,7 +922,7 @@ export const seedDatabase = async (initialState: any) => {
           p.description,
           p.location || null,
           p.status || 'Active',
-          JSON.stringify(p.variants || []),
+          JSON.stringify(p.variants || []), p.saleRules?JSON.stringify(p.saleRules):null, p.wholesalePrice||0,p.dealerPrice||0,
         ]
       );
     }
@@ -1066,12 +1073,17 @@ export const updateProductWithAudit = async (
   try {
     await client.query('BEGIN');
     const locked = await client.query(
-      'SELECT quantity, variants_json, shared_stock_units, selling_price, wholesale_price, dealer_price FROM products WHERE id = $1 AND shop_id = $2 FOR UPDATE',
+      'SELECT quantity, variants_json, shared_stock_units, sale_rules, selling_price, wholesale_price, dealer_price FROM products WHERE id = $1 AND shop_id = $2 FOR UPDATE',
       [product.id, product.shopId]
     );
     if (!locked.rowCount) throw new Error('Product not found in this shop.');
     if (locked.rows[0].shared_stock_units && variants.length) throw new Error('Shared-stock products cannot have independent variants.');
     if (Boolean(locked.rows[0].shared_stock_units) !== Boolean(product.sharedStockUnits)) throw new Error('Product packaging mode changed. Reload before editing.');
+    const oldRules=parseRules(locked.rows[0].sale_rules);
+    const nextRules=parseRules(product.saleRules);
+    if(oldRules?.measure!==nextRules?.measure)throw Error('Stock measurement cannot be changed on an existing item.');
+    if(JSON.stringify(oldRules)!==JSON.stringify(nextRules)&&!['Store Manager','Super Admin'].includes(role))throw Error('Manager access required for pricing rules.');
+    if(nextRules?.measure&&(variants.length||product.sharedStockUnits))throw Error('Measured items require one stock unit.');
     const previousQty = Number(locked.rows[0].quantity);
     if (previousQty !== expectedQuantity) {
       throw new Error('Product stock changed since it was opened. Reload before editing.');
@@ -1102,7 +1114,7 @@ export const updateProductWithAudit = async (
        images_json=$7::jsonb,brand=$8,category=$9,cost_price=$10,selling_price=$11,
        wholesale_price=$12,dealer_price=$13,quantity=$14,reorder_level=$15,
        warranty=$16,description=$17,long_description=$18,location=$19,status=$20,
-       variants_json=$21::jsonb,updated_at=NOW()
+       variants_json=$21::jsonb,sale_rules=$24::jsonb,updated_at=NOW()
        WHERE id=$22 AND shop_id=$23`,
       [product.name, product.sku, product.barcode || null, product.qrCode || null,
        product.internalCode || null, product.imageUrl || null, JSON.stringify(product.images || []),
@@ -1110,7 +1122,7 @@ export const updateProductWithAudit = async (
        product.wholesalePrice || 0, product.dealerPrice || 0, product.quantity,
        product.reorderLevel, product.warranty, product.description, product.longDescription || null,
        product.location || null, product.status || 'Active', JSON.stringify(variants),
-       product.id, product.shopId]
+       product.id, product.shopId, nextRules?JSON.stringify(nextRules):null]
     );
     const rateSnapshot=(p:{sellingPrice:number;wholesalePrice?:number;dealerPrice?:number},rows:ProductVariant[])=>({
       retail:p.sellingPrice,wholesale:p.wholesalePrice||0,dealer:p.dealerPrice||0,
@@ -1119,10 +1131,10 @@ export const updateProductWithAudit = async (
     const prior=locked.rows[0];
     const before=rateSnapshot({sellingPrice:Number(prior.selling_price),wholesalePrice:Number(prior.wholesale_price),dealerPrice:Number(prior.dealer_price)},oldVariants);
     const after=rateSnapshot(product,variants);
-    if(JSON.stringify(before)!==JSON.stringify(after)){
+    if(JSON.stringify(before)!==JSON.stringify(after)||JSON.stringify(oldRules)!==JSON.stringify(nextRules)){
       await client.query(
         "INSERT INTO activity_logs (id,shop_id,date,user_name,role,action,details) VALUES ($1,$2,NOW(),$3,$4,'Product prices changed',$5)",
-        ['rates-'+product.id+'-'+Date.now(),product.shopId,actor,role,JSON.stringify({productId:product.id,before,after})]);
+        ['rates-'+product.id+'-'+Date.now(),product.shopId,actor,role,JSON.stringify({productId:product.id,before,after,oldRules,nextRules})]);
     }
     const delta = product.quantity - previousQty;
     if (delta !== 0) {
@@ -1160,6 +1172,9 @@ export const createProductWithIntake = async (
     throw new Error('Initial stock must be a nonnegative whole number.');
   }
   // Only new products may enter this path with active packaging. No history can be rewritten.
+  const rules=parseRules(product.saleRules);
+  if(rules&&!['Store Manager','Super Admin'].includes(role))throw Error('Manager access required for pricing rules.');
+  if(rules?.measure&&(product.variants?.length||product.sharedStockUnits))throw Error('Measured items require one stock unit.');
   const shared=product.sharedStockUnits===undefined?null:parsePackagingDraft(product.sharedStockUnits);
   if(shared){
     if(!sharedStockActivationEnabled()||!['Super Admin','Store Manager'].includes(role))throw Error('Manager authorization and enabled shared stock are required.');
@@ -1179,8 +1194,8 @@ export const createProductWithIntake = async (
        (id, shop_id, name, sku, barcode, qr_code, internal_code, image_url,
         images_json, brand, category, cost_price, selling_price, wholesale_price,
         dealer_price, quantity, reorder_level, warranty, description,
-        long_description, location, status, variants_json, shared_stock_units)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb,$24::jsonb)`,
+        long_description, location, status, variants_json, shared_stock_units, sale_rules)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb,$24::jsonb,$25::jsonb)`,
       [product.id, product.shopId, product.name, product.sku, product.barcode || null,
        product.qrCode || null, product.internalCode || null, product.imageUrl || null,
        JSON.stringify(product.images || []), product.brand, product.category,
@@ -1188,7 +1203,7 @@ export const createProductWithIntake = async (
        shared ? shared.units.find(u=>u.baseUnits===1)!.dealerPrice||0 : product.dealerPrice || 0, product.quantity, product.reorderLevel,
        product.warranty, product.description, product.longDescription || null,
        product.location || null, product.status || 'Active',
-       JSON.stringify(product.variants || []),shared?JSON.stringify(shared):null]
+       JSON.stringify(product.variants || []),shared?JSON.stringify(shared):null,rules?JSON.stringify(rules):null]
     );
     if (product.quantity > 0) {
       await client.query(
@@ -1845,6 +1860,13 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         throw new Error('Quotation was modified. Reload it before converting.');
     }
 
+    if(tx.wholesaleMeta?.paperReference||tx.wholesaleMeta?.paperDate){
+      const entry=paperEntry(tx.wholesaleMeta.paperReference,tx.wholesaleMeta.paperDate,reportDay(new Date()));
+      if(!entry||!request||!['Store Manager','Super Admin'].includes(cashierRole))throw Error('Manager access required for paper bills.');
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify([tx.shopId,entry.paperReference.toUpperCase()])]);
+      const duplicate=await client.query("SELECT 1 FROM sales_transactions WHERE shop_id=$1 AND (upper(wholesale_meta->>'paperReference')=upper($2) OR upper(invoice_number)=upper($2)) LIMIT 1",[tx.shopId,entry.paperReference]);
+      if(duplicate.rowCount)throw Error('This paper bill is already recorded.');
+    }
     const sharedSnapshots = new Map<SalesTransaction['items'][number], SharedSaleSnapshot>();
     // 1) Verify and update stock using SELECT FOR UPDATE to lock rows
     for (const item of tx.items) {
@@ -1862,6 +1884,20 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       }
       const variantsList = Array.isArray(dbProduct.variants_json) ? dbProduct.variants_json as ProductVariant[] : [];
 
+      const rules=parseRules(dbProduct.sale_rules);
+      if(rules){
+        const unit=dbProduct.shared_stock_units?.units?.find((u:any)=>u.id===item.sellingUnitId);
+        const units=item.quantity*(unit?.baseUnits??1);
+        if(!quotationId&&lineDiscount(rules,units,item.discount)!==item.discount)throw Error('Billing prices changed. Review the invoice again.');
+        const net=invoiceLinePricing(item.sellingPrice,item.quantity,item.discount,item.discountAmount).lineTotal;
+        if(underMinimum(rules,units,net,tx.subtotal,tx.discountAmount)){
+          const reason=tx.wholesaleMeta?.minimumReason;
+          if(cashierRole!=='Super Admin'||!request||quotationId||typeof reason!=='string'||!reason.trim()||reason.length>250)
+            throw Error('Below minimum price. Owner approval required.');
+          await client.query("INSERT INTO activity_logs (id,shop_id,date,user_name,role,action,details) VALUES ($1,$2,NOW(),$3,$4,'Below minimum price',$5)",
+            [randomUUID(),tx.shopId,request.actor,cashierRole,JSON.stringify({invoice:tx.id,product:item.productId,minimum:rules.minimum,units,net,reason})]);
+        }
+      }
       const lockedVariant=variantsList.find(v=>v.id===item.variantId);
       const lockedUnit=dbProduct.shared_stock_units?.units?.find((u:any)=>u.id===item.sellingUnitId);
       const rates=lockedUnit??lockedVariant??{sellingPrice:Number(dbProduct.selling_price),

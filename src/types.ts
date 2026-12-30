@@ -10,6 +10,9 @@ export type InvoiceCopyType =
   | 'Reprinted Invoice';
 
 export interface WholesaleInvoiceMeta {
+  paperDate?:string;
+  paperReference?:string;
+  minimumReason?:string;
   billingMode?: 'retail'|'wholesale'|'dealer';
   receiptFormat?: 'thermal'|'thermal58'|'a4';
   /** Server-assigned arithmetic version; absent on legacy documents. */
@@ -43,6 +46,7 @@ export interface InvoiceCompanyMeta {
 }
 
 export interface Product {
+  saleRules?:import('./utils/hardwareSales').SaleRules|null;
   id: string;
   shopId?: string;
   name: string;

@@ -54,7 +54,8 @@ test('key route requires current authenticated account, session, shop and non-ca
 test('all registered work-copy categories persist and reopen without invoking any business handler',async()=>{
  const disk=storage(),v=await openVault(key,disk);
  const titles=readdirSync('src/components').filter(x=>x.endsWith('.tsx')).flatMap(f=>[...readFileSync('src/components/'+f,'utf8').matchAll(/useWorkCopy\('([^']+)'/g)].map(m=>m[1]));
- assert.equal(new Set(titles).size,58);
+ assert.equal(new Set(titles).size,60);
+ assert.ok(titles.includes('Shop record')&&titles.includes('Record progress'));
  for(const [i,title] of titles.entries())await v.put(String(i),title,{sample:'A'+i});
  const restored=await (await openVault(key,disk)).list();
  assert.equal(restored.length,titles.length);

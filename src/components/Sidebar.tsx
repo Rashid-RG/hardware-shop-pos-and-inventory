@@ -8,7 +8,7 @@ import {
 import { Role } from '../types';
 import {BusinessBrand} from './BusinessBrand';
 
-type Tab = 'dashboard' | 'pos' | 'products' | 'inventory' | 'purchases' | 'imports' | 'shipments' | 'warehouse-receiving' | 'partners' | 'customers' | 'staff' | 'payroll' | 'reports' | 'quotations' | 'shifts' | 'accounting' | 'company-profile' | 'backup-recovery' | 'software-update' | 'db-admin' | 'calculators' | 'my-collections' | 'outstandings' | 'customer-outstandings';
+type Tab = 'dashboard' | 'pos' | 'products' | 'inventory' | 'purchases' | 'imports' | 'shipments' | 'warehouse-receiving' | 'partners' | 'customers' | 'staff' | 'payroll' | 'reports' | 'quotations' | 'shifts' | 'accounting' | 'company-profile' | 'backup-recovery' | 'software-update' | 'db-admin' | 'calculators' | 'my-collections' | 'register' | 'outstandings' | 'customer-outstandings';
 interface SidebarProps {
   canBackup?:boolean;
   activeTab: Tab;
@@ -39,6 +39,7 @@ const pinnedItems: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ALL_ROLES },
   { id: 'pos', label: 'Billing & Invoices', icon: ShoppingCart, roles: SALES_ROLES },
   { id: 'customer-outstandings', label: 'Customer Outstandings', icon: Users2, roles: MANAGERS },
+  { id: 'register', label: 'Manual Entry Center', icon: ClipboardCheck, roles: MANAGERS },
   { id: 'outstandings', label: 'Outstandings', icon: Landmark, roles: MANAGERS },
   { id: 'my-collections', label: 'My Collections', icon: Landmark, roles: ['Cashier'] },
 ];

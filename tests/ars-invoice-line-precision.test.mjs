@@ -47,7 +47,7 @@ test('new checkout and quotation paths share math and guard financial writes',()
  assert.match(db,/Invoice line amounts or totals do not reconcile to stored precision/);
  assert.ok(db.indexOf("Invoice line amounts or totals do not reconcile to stored precision")<db.indexOf("const sharedSnapshots = new Map"));
  assert.match(db,/Quotation arithmetic version changed/);
- assert.match(pos,/return invoiceLinePricing\(unitPrice,item.quantity,item.discount,item.discountAmount\)/);
+ assert.match(pos,/return invoiceLinePricing\(unitPrice,item.quantity,lineDiscount\(item.product.saleRules,baseCount\(item\),item.discount\),item.discountAmount\)/);
  assert.match(pos,/savedInvoiceLinePricing\(itm,receiptModel.wholesaleMeta\?\.lineMathVersion\)/);
  assert.match(quote,/sumMoney\(quoteItems.map\(item=>invoiceLinePricing/);
  assert.match(pdf,/lineMathVersion===1\?savedInvoiceLinePricing\(item,1\).lineTotal:Math.round/);

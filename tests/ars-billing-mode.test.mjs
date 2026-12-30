@@ -1,3 +1,4 @@
+import * as hardware from '../src/utils/hardwareSales.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {billingModes,catalogRate,checkBillRate,repriceInvoice,cashTender,checkSaleMode,priceSource} from '../src/utils/billingMode.ts';
@@ -98,7 +99,7 @@ const compile=stripTypeScriptTypes(
 async function issue(mode,role,changes={}){
  const cartItems=repriceInvoice(lines,mode,true,products);
  const reviewedTotal=amount(cartItems);
- const deps={...money,checkSaleMode,checkBillRate,cashTender,isBillingMode,catalogRate,baseQuantity,randomUUID,createHash,
+ const deps={...money,...hardware,reportDay:()=>'2026-12-30',checkSaleMode,checkBillRate,cashTender,isBillingMode,catalogRate,baseQuantity,randomUUID,createHash,
    databaseWriteHealthy:true,desktopCheckpoint:false,validChequeRequestId:()=>true,
    db:{products,customers:[{shopId,id:'registered',name:'Registered shop'}],employees:[{shopId,id:'rep',name:'Rep'}],settings:{taxRate:0}},
    pool:{query:async()=>({rowCount:0})},getActiveShopContext:()=>({activeShopId:shopId,activeShopName:'Test shop'}),
@@ -144,4 +145,27 @@ test('no sale constructed for unauthorized or stale prices, missing trade detail
    assert.ok([400,403,409].includes(status),JSON.stringify(value));
    assert.ok(value.error);
  }
+});
+test('a manager can record a handwritten bill, but cashiers cannot supply a paper reference or minimum override',async()=>{
+ const wholesaleMeta={billingMode:'retail',paperReference:' P-405 ',paperDate:'2026-12-20'};
+ assert.equal((await issue('retail','Cashier',{wholesaleMeta})).status,403);
+ assert.equal((await issue('retail','Store Manager',{wholesaleMeta:{...wholesaleMeta,minimumReason:'ok'}})).status,403);
+ assert.equal((await issue('retail','Store Manager',{wholesaleMeta:{...wholesaleMeta,paperDate:'2027-01-01'}})).status,400);
+ const sale=await issue('retail','Store Manager',{wholesaleMeta});
+ assert.equal(sale.status,200,sale.value.error);
+ assert.equal(sale.value.wholesaleMeta.paperReference,'P-405');
+ assert.equal(sale.value.wholesaleMeta.paperDate,'2026-12-20');
+});
+test('checkout calculates bulk pricing from shop stock units and rejects an outdated reviewed total',async()=>{
+ products[0].saleRules={measure:'m',bulkFrom:2,bulkPercent:10};
+ try{
+  assert.equal((await issue('retail','Cashier')).status,409);
+  const bill=await issue('retail','Cashier',{reviewedTotal:18800});
+  assert.equal(bill.status,200,bill.value.error);
+  assert.equal(bill.value.items[0].discount,10);
+  assert.equal(bill.value.items[0].quantity,2);
+  assert.equal(bill.value.items[0].variantUnit,'cm');
+  assert.match(bill.value.items[0].productName,/0\.02 m/);
+  assert.equal(bill.value.total,18800);
+ }finally{delete products[0].saleRules;}
 });
