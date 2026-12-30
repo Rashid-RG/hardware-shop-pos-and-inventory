@@ -11,14 +11,14 @@ export async function initReceivableAging(db:Pool|PoolClient){
 }
 
 /** Current outstanding snapshot, not a reconstructed historical balance. */
-export async function receivableAging(db:Pool|PoolClient,shopId:string){
+export async function receivableAging(db:Pool|PoolClient,shopId:string,includeSettled=false){
  const result=await db.query(`WITH today AS (
  SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date AS day
  ), payments AS (
  SELECT p.customer_id,p.invoice_id,SUM(p.amount) AS paid,MAX(p.date)::text AS last_payment_date
  FROM customer_credit_payments p WHERE p.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_historical_receivable_payments h WHERE h.shop_id=p.shop_id AND h.payment_id=p.id) GROUP BY p.customer_id,p.invoice_id
  ), returns AS (
- SELECT customer_id,invoice_id,SUM(receivable_reduction) AS reduction FROM ars_gl_sales_returns WHERE shop_id=$1 GROUP BY customer_id,invoice_id
+ SELECT customer_id,invoice_id,SUM(receivable_reduction) AS reduction,COUNT(*) AS return_count FROM ars_gl_sales_returns WHERE shop_id=$1 GROUP BY customer_id,invoice_id
  ), return_review AS (
  SELECT DISTINCT r.invoice_id FROM ars_gl_sales_returns r
  LEFT JOIN sales_transactions t ON t.shop_id=r.shop_id AND t.id=r.invoice_id
@@ -29,7 +29,7 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string){
  SELECT 'Sale'::text AS source,t.id,t.invoice_number,t.customer_id,t.customer_name,t.cashier_name AS recorded_sales_by,p.last_payment_date,
  (t.date AT TIME ZONE 'Asia/Colombo')::date AS invoice_day,
  d.due_date,d.evidence AS due_date_evidence,d.recorded_by AS due_date_recorded_by,t.total,COALESCE(p.paid,0) AS paid,
- COALESCE(r.reduction,0) AS return_reduction,EXISTS(SELECT 1 FROM return_review rr WHERE rr.invoice_id=t.id) AS return_requires_review,t.total-COALESCE(p.paid,0)-COALESCE(r.reduction,0) AS outstanding
+ COALESCE(r.reduction,0) AS return_reduction,COALESCE(r.return_count,0) AS return_count,EXISTS(SELECT 1 FROM return_review rr WHERE rr.invoice_id=t.id) AS return_requires_review,t.total-COALESCE(p.paid,0)-COALESCE(r.reduction,0) AS outstanding
  FROM sales_transactions t
  LEFT JOIN payments p ON p.invoice_id=t.id AND p.customer_id=t.customer_id
  LEFT JOIN returns r ON r.invoice_id=t.id AND r.customer_id=t.customer_id
@@ -37,7 +37,7 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string){
  WHERE t.shop_id=$1 AND t.payment_method='Credit Account' AND t.status='Completed'
  ), historical AS (
  SELECT 'Historical'::text AS source,a.id,d.bill_number AS invoice_number,a.customer_id,c.name AS customer_name,a.activated_by AS recorded_sales_by,p.last_payment_date,
- d.bill_date AS invoice_day,d.due_date,d.evidence AS due_date_evidence,a.activated_by AS due_date_recorded_by,a.opening_amount AS total,COALESCE(p.paid,0) AS paid,0 AS return_reduction,FALSE AS return_requires_review,a.opening_amount-COALESCE(p.paid,0) AS outstanding
+ d.bill_date AS invoice_day,d.due_date,d.evidence AS due_date_evidence,a.activated_by AS due_date_recorded_by,a.opening_amount AS total,COALESCE(p.paid,0) AS paid,0 AS return_reduction,0 AS return_count,FALSE AS return_requires_review,a.opening_amount-COALESCE(p.paid,0) AS outstanding
  FROM ars_historical_receivable_activations a JOIN ars_historical_receivable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id
  LEFT JOIN customers c ON c.shop_id=a.shop_id AND c.id=a.customer_id
  LEFT JOIN LATERAL (SELECT SUM(cp.amount) AS paid,MAX(cp.date)::text AS last_payment_date FROM ars_historical_receivable_payments h JOIN customer_credit_payments cp ON cp.shop_id=h.shop_id AND cp.id=h.payment_id WHERE h.shop_id=a.shop_id AND h.bill_id=a.id) p ON TRUE
@@ -51,8 +51,9 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string){
  FROM customers c WHERE c.shop_id=$1
  ), lines AS (
  SELECT i.*,q.pending_cheques,today.day-i.invoice_day AS invoice_age,
- CASE WHEN i.due_date IS NULL THEN NULL ELSE GREATEST(today.day-i.due_date,0) END AS overdue_days,
+ CASE WHEN i.due_date IS NULL OR i.outstanding=0 THEN NULL ELSE GREATEST(today.day-i.due_date,0) END AS overdue_days,
  CASE WHEN i.return_requires_review OR i.outstanding<0 OR i.total<=0 OR i.paid<0 OR q.pending_cheques<0 OR q.pending_cheques>i.outstanding OR i.customer_id IS NULL OR NOT EXISTS(SELECT 1 FROM accounts a WHERE a.id=i.customer_id) THEN 'Review'
+ WHEN i.outstanding=0 THEN 'Settled'
  WHEN i.due_date IS NULL THEN 'No due date'
  WHEN i.due_date>=today.day THEN 'Not overdue'
  WHEN today.day-i.due_date<=30 THEN '1–30'
@@ -60,11 +61,11 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string){
  WHEN today.day-i.due_date<=90 THEN '61–90'
  ELSE '90+' END AS bucket FROM debts i CROSS JOIN today
  LEFT JOIN LATERAL (SELECT COALESCE(SUM(ch.amount),0) AS pending_cheques FROM ars_customer_cheques ch WHERE ch.shop_id=$1 AND ch.customer_id=i.customer_id AND ch.status IN ('Received','Deposited') AND ((i.source='Sale' AND ch.invoice_id=i.id) OR (i.source='Historical' AND ch.historical_bill_id=i.id))) q ON TRUE
- WHERE i.outstanding<>0 OR i.total<=0 OR i.paid<0 OR i.return_requires_review OR q.pending_cheques<>0
+ WHERE i.outstanding<>0 OR i.total<=0 OR i.paid<0 OR i.return_requires_review OR q.pending_cheques<>0 OR $2::boolean
  )
  SELECT (SELECT day::text FROM today) AS as_of,
  COALESCE((SELECT jsonb_agg(lines ORDER BY invoice_day,id) FROM lines),'[]'::jsonb) AS invoices,
- COALESCE((SELECT jsonb_agg(a ORDER BY name,id) FROM (SELECT *,recorded_balance-invoice_balance-historical_balance AS difference FROM accounts WHERE recorded_balance<>0 OR invoice_balance<>0 OR historical_balance<>0 OR unallocated_payments<>0 OR pending_cheques<>0 OR EXISTS(SELECT 1 FROM lines l WHERE l.customer_id=accounts.id AND l.bucket='Review')) a),'[]'::jsonb) AS customers`,[shopId]);
+ COALESCE((SELECT jsonb_agg(a ORDER BY name,id) FROM (SELECT *,recorded_balance-invoice_balance-historical_balance AS difference FROM accounts WHERE recorded_balance<>0 OR invoice_balance<>0 OR historical_balance<>0 OR unallocated_payments<>0 OR pending_cheques<>0 OR EXISTS(SELECT 1 FROM lines l WHERE l.customer_id=accounts.id AND l.bucket='Review')) a),'[]'::jsonb) AS customers`,[shopId,includeSettled]);
  const r=result.rows[0];
  const invoices=r.invoices.map((i:any)=>({...i,total:Number(i.total),paid:Number(i.paid),return_reduction:Number(i.return_reduction),pending_cheques:Number(i.pending_cheques),outstanding:Number(i.outstanding)}));
  const customers=r.customers.map((c:any)=>({...c,recorded_balance:Number(c.recorded_balance),invoice_balance:Number(c.invoice_balance),historical_balance:Number(c.historical_balance),unallocated_payments:Number(c.unallocated_payments),difference:Number(c.difference),pending_cheques:Number(c.pending_cheques),requires_review:false}));
@@ -72,9 +73,61 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string){
  for(const c of customers)c.requires_review=c.difference!==0||c.unallocated_payments!==0||c.pending_cheques<0||c.pending_cheques>c.recorded_balance||reviewIds.has(c.id);
  const disputed=new Set(customers.filter((c:any)=>c.requires_review).map((c:any)=>c.id));
  for(const i of invoices){if(disputed.has(i.customer_id))i.bucket='Review';}
+ // Only display uncovered amounts when every pending cheque has an invoice allocation.
+ if(includeSettled){
+  const reserved=new Map<string,number>();
+  for(const i of invoices)reserved.set(i.customer_id,(reserved.get(i.customer_id)||0)+Math.round(i.pending_cheques*100));
+  const unassigned=new Set(customers.filter((c:any)=>(reserved.get(c.id)||0)!==Math.round(c.pending_cheques*100)).map((c:any)=>c.id));
+  for(const i of invoices)i.uncovered=i.bucket==='Review'||unassigned.has(i.customer_id)?null:
+    (Math.round(i.outstanding*100)-Math.round(i.pending_cheques*100))/100;
+ }
  const buckets=['Not overdue','1–30','31–60','61–90','90+','No due date','Review'].map(bucket=>({bucket,amount:Math.round(invoices.filter((i:any)=>i.bucket===bucket).reduce((n:number,i:any)=>n+i.outstanding,0)*100)/100}));
  const sum=(rows:any[],field:string)=>Math.round(rows.reduce((n,r)=>n+r[field],0)*100)/100;
- return {asOf:r.as_of,invoices,customers,buckets,recordedReceivable:sum(customers,'recorded_balance'),invoiceOutstanding:sum(customers,'invoice_balance'),historicalOutstanding:sum(customers,'historical_balance'),unallocatedPayments:sum(customers,'unallocated_payments'),pendingCheques:sum(customers,'pending_cheques'),needsReview:customers.filter((c:any)=>c.requires_review).length,invoicesRequiringReview:invoices.filter((i:any)=>i.bucket==='Review').length};
+ return {asOf:r.as_of,includeSettled,invoices,customers,buckets,recordedReceivable:sum(customers,'recorded_balance'),invoiceOutstanding:sum(customers,'invoice_balance'),historicalOutstanding:sum(customers,'historical_balance'),unallocatedPayments:sum(customers,'unallocated_payments'),pendingCheques:sum(customers,'pending_cheques'),needsReview:customers.filter((c:any)=>c.requires_review).length,invoicesRequiringReview:invoices.filter((i:any)=>i.bucket==='Review').length};
+}
+
+/** Read only the selected bill's timeline. Historical IDs and sale IDs can overlap.
+ * Cheque events describe custody. Only linked collections enter paid totals. */
+export async function receivableActivity(db:Pool|PoolClient,shopId:string,source:'Sale'|'Historical',id:string){
+ const result=await db.query(`WITH bill AS (
+   SELECT t.customer_id FROM sales_transactions t WHERE $2='Sale' AND t.shop_id=$1 AND t.id=$3
+     AND t.status='Completed' AND t.payment_method='Credit Account'
+   UNION ALL
+   SELECT a.customer_id FROM ars_historical_receivable_activations a
+     WHERE $2='Historical' AND a.shop_id=$1 AND a.id=$3
+ ), collections AS (
+   SELECT p.* FROM customer_credit_payments p JOIN bill b ON b.customer_id=p.customer_id
+   LEFT JOIN ars_historical_receivable_payments h ON h.shop_id=p.shop_id AND h.payment_id=p.id
+   WHERE p.shop_id=$1 AND (($2='Sale' AND p.invoice_id=$3 AND h.payment_id IS NULL)
+     OR ($2='Historical' AND h.bill_id=$3))
+ ), returns AS (
+   SELECT r.* FROM ars_gl_sales_returns r JOIN bill b ON b.customer_id=r.customer_id
+   WHERE $2='Sale' AND r.shop_id=$1 AND r.invoice_id=$3
+ ), cheques AS (
+   SELECT q.* FROM ars_customer_cheques q JOIN bill b ON b.customer_id=q.customer_id
+   WHERE q.shop_id=$1 AND (($2='Sale' AND q.invoice_id=$3) OR ($2='Historical' AND q.historical_bill_id=$3))
+ ), events AS (
+   SELECT p.date AS day,p.created_at AS at_time,'Payment' AS kind,p.id AS reference,p.payment_method AS detail,
+     p.amount AS amount,0::numeric AS extra FROM collections p
+   UNION ALL
+   SELECT r.return_date,r.recorded_at,'Sales return',r.id,r.reason,r.receivable_reduction,r.customer_credit FROM returns r
+   UNION ALL
+   SELECT f.refund_date,f.recorded_at,'Return refund',f.id,r.id,f.amount,0 FROM returns r
+     JOIN ars_gl_sales_return_refunds f ON f.shop_id=$1 AND f.return_id=r.id
+   UNION ALL
+   SELECT m.effective_date,m.recorded_at,'Payment refund',m.id,p.id,-m.amount,0 FROM collections p
+     JOIN ars_financial_movements m ON m.shop_id=$1 AND m.source_id=p.id AND m.movement_kind='Invoice Refund'
+   UNION ALL
+   SELECT COALESCE(e.effective_date,q.received_date),COALESCE(e.recorded_at,q.recorded_at),'Cheque',q.cheque_number,
+     COALESCE(e.next_status,q.status),q.amount,0 FROM cheques q
+     LEFT JOIN ars_customer_cheque_events e ON e.shop_id=$1 AND e.cheque_id=q.id
+ )
+ SELECT customer_id,COALESCE((SELECT jsonb_agg(jsonb_build_object('date',day,'kind',kind,'reference',reference,
+   'detail',detail,'amount',amount,'extra',extra) ORDER BY day,at_time,kind,reference) FROM events),'[]'::jsonb) AS events,
+   (SELECT COALESCE(SUM(amount),0) FROM cheques WHERE status IN ('Received','Deposited')) AS pending
+ FROM bill`,[shopId,source,id]);
+ const row=result.rows[0];
+ return row?{shopId,source,id,customerId:row.customer_id,events:row.events,pending:Number(row.pending)}:null;
 }
 
 /** Register the first verified due date only; changing agreed terms needs an audited amendment. */

@@ -130,3 +130,13 @@ test('customer details use the reusable responsive side panel without changing r
   assert.match(panel,/report=\{customerStatementReport\}/);
   assert.match(panel,/canOnboard && selectedCustomer\.id !== 'cust-walkin'/);
 });
+
+test('recent activity is independent of history filters and verification belongs to email',()=>{
+  const panel=customer.split('<SidePanelFrame id="ars-customer-workspace"')[1].split('</SidePanelFrame>')[0];
+  assert.match(panel,/Email<\/p>[^]*?emailBadge\(selectedCustomer\)[^]*?selectedCustomer\.email/);
+  assert.match(panel,/profileUsage===null[^]*?Math\.min\(profileUsage,100\)/);
+  assert.match(panel,/aria-label="Recent customer activity"[^]*?activityRows\.slice\(0,5\)/);
+  assert.match(customer,/const historyRows = activityRows\.filter/);
+  assert.doesNotMatch(customer,/historyRows\.slice\(/);
+  assert.match(panel,/historyRows\.map/);
+});

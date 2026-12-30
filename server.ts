@@ -141,7 +141,7 @@ import {initImportShipmentTables} from './backend/importShipmentSchema';
 import { initLandedCostTables, previewLandedCost, approveLandedCost } from './backend/landedCost';
 import {createImportRateLookup} from './backend/importExchangeRate';
 import { inventoryValuation, inventoryCostHistory } from './backend/inventoryValuation';
-import { initReceivableAging, receivableAging, registerInvoiceDueDate } from './backend/receivableAging';
+import { initReceivableAging, receivableAging, receivableActivity, registerInvoiceDueDate } from './backend/receivableAging';
 import {initHistoricalReceivables,listHistoricalReceivables,registerHistoricalReceivable,reviewHistoricalReceivable,activateHistoricalReceivable,collectHistoricalReceivable,listHistoricalPayments} from './backend/historicalReceivables';
 import {initHistoricalPayables,listHistoricalPayables,registerHistoricalPayable,reviewHistoricalPayable,activateHistoricalPayable,settleHistoricalPayable,listHistoricalSupplierPayments} from './backend/historicalPayables';
 import { initPayableAging, supplierPayableAging, registerSupplierDueDate } from './backend/payableAging';
@@ -167,7 +167,7 @@ import { submitOpeningProposal, listOpeningProposals, reviewOpeningProposal } fr
 import { listLedgerAccounts, createLedgerAccount, updateLedgerAccount, seedWholesaleAccounts, ledgerAccountAudit } from './backend/chartOfAccounts';
 import { initPositionRegisters, listPositionRegisters, recordPositionBalance, positionKinds, type PositionKind } from './backend/positionRegisters';
 import { listImportExpenseReview, linkImportExpense } from './backend/importExpenseReconciliation';
-import { initFinancialAccounts, listFinancialAccounts, createFinancialAccount, registerFinancialOpeningBalance, recordFinancialTransfer, registerCustomerCheque, listCustomerCheques, transitionCustomerCheque, registerSupplierCheque, listSupplierCheques, transitionSupplierCheque, recordFinancialReconciliation, listFinancialReconciliations, listFinancialMovements, recordPaidExpense, assignRepresentativeAccount, listRepresentativeAccounts, linkRepresentativeLogin, resolveRepresentativeFinancialIdentity, requestCashHandover, decideCashHandover, financialCashFlow, financialProfitReport, correctHistoricalInvoiceCost, type FinancialAccountKind } from './backend/financialAccounts';
+import { initFinancialAccounts, listFinancialAccounts, createFinancialAccount, registerFinancialOpeningBalance, recordFinancialTransfer, registerCustomerCheque, customerChequeHistory, listCustomerCheques, transitionCustomerCheque, registerSupplierCheque, listSupplierCheques, transitionSupplierCheque, recordFinancialReconciliation, listFinancialReconciliations, listFinancialMovements, recordPaidExpense, assignRepresentativeAccount, listRepresentativeAccounts, linkRepresentativeLogin, resolveRepresentativeFinancialIdentity, requestCashHandover, decideCashHandover, financialCashFlow, financialProfitReport, correctHistoricalInvoiceCost, type FinancialAccountKind } from './backend/financialAccounts';
 import { initArsProfitLedger, recordArsProfitAllocation, recordArsOwnershipAgreement } from './backend/partnerProfit';
 import {reviewTestRecords,applyTestRecord} from './backend/testRecordCleanup.mjs';
 import { pool, checkoutTransaction, refundInTransaction, refundTransaction, previewMixedInvoiceRefund, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
@@ -7482,7 +7482,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   try{if(immediatePayments)mixedPlan=planMixedCheckout(total,immediatePayments,checkoutCheques||[]);else if(checkoutCheques)planChequeAllocation(total,checkoutCheques);}catch(error){return res.status(400).json({error:(error as Error).message});}
 
   // A configured positive customer credit limit is enforced BEFORE stock changes.
-  // Zero/absent legacy limits remain unrestricted until an owner sets a policy.
+  // A zero limit permits collections and cash sales, but no new customer debt.
   if (paymentMethod === 'Credit Account' && checkoutCustomer) {
     const outstanding = Number(checkoutCustomer.creditBalance || 0);
     const limit = Number(checkoutCustomer.creditLimit || 0);
@@ -7490,7 +7490,8 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
       return res.status(400).json({ error: 'Customer credit account has invalid balances' });
     }
     if(mixedPlan&&limit<=0)return res.status(409).json({error:'Configure a positive customer credit limit before mixed credit billing.'});
-    if (limit > 0 && Math.round(outstanding * 100)+(mixedPlan?mixedPlan.outstandingCents:Math.round(total*100)) > Math.round(limit * 100)) {
+    if (limit <= 0) return res.status(409).json({error:'Credit sale blocked: set a positive limit for this customer or use a fully paid sale.'});
+    if (Math.round(outstanding * 100)+(mixedPlan?mixedPlan.outstandingCents:Math.round(total*100)) > Math.round(limit * 100)) {
       return res.status(409).json({
         error: `Credit limit exceeded. Available credit: Rs.${Math.max(0, limit - outstanding).toFixed(2)}.`,
       });
@@ -7566,7 +7567,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     if((checkoutCheque||checkoutCheques)&&error instanceof Error&&['Duplicate cheque in this invoice.','Cheque amounts exceed the invoice total.','Enter positive cheque amounts with at most two decimal places.','Cheque already registered for this customer.','Pending cheques plus this cheque exceed customer outstanding balance.','Pending cheques plus this cheque exceed invoice outstanding balance.','Cheque exceeds invoice outstanding balance.','Cheque exceeds customer outstanding balance or customer is unavailable.','Direct cheque requires a protected manager-authorized credit invoice.','Cheque date must be on or after the receipt date.','Enter valid checkout cheque details.'].includes(error.message))return res.status(409).json({error:error.message});
     if(immediatePayments&&error instanceof Error&&['Protected manager-authorized mixed credit invoice required.','Verified positive credit limit and nonnegative balance required for mixed checkout.','Historical unallocated collections require reconciliation before mixed checkout.','Resolve existing pending cheques before mixed checkout.','Select an active matching mixed payment account.','Mixed payment exceeds permitted debt allocation.','Mixed payment customer balance changed.','Cheque amounts exceed remaining invoice debt.'].includes(error.message))return res.status(409).json({error:error.message});
     if(error instanceof Error&&error.message==='Saved invoice draft changed or access denied.')return res.status(409).json({error:error.message});
-    if(error instanceof Error&&error.message.startsWith('Credit sale blocked:'))return res.status(409).json({error:error.message});
+    if(error instanceof Error&&(error.message.startsWith('Credit sale blocked:')||error.message.startsWith('Credit limit exceeded.')))return res.status(409).json({error:error.message});
     if(error instanceof Error&&error.message==='Invoice request identifier already used for different details.')return res.status(409).json({error:error.message});
     console.error('Checkout database transaction failed:', error);
     return res.status(500).json({error:'Invoice could not be saved. Check the server log and database schema before retrying.'});
@@ -9753,6 +9754,26 @@ app.post('/api/supplier-payable-aging/:purchaseOrderId/due-date',requireRole(['S
  try{const result=await registerSupplierDueDate(pool,{shopId:scope.shopId,purchaseOrderId:req.params.purchaseOrderId,dueDate,evidence,recordedBy:scope.recordedBy});return res.status(result.replayed?200:201).json(result);}
  catch(error){const message=error instanceof Error?error.message:'';if(['Valid supplier due date and evidence required.','Purchase order not found in this shop.','Supplier due date already registered. An audited amendment is required.','Only received purchase orders can receive verified payable terms.','Due date cannot precede the purchase order date.'].includes(message))return res.status(409).json({error:message});console.error('Supplier due date registration failed',error);return res.status(500).json({error:'Unable to confirm supplier due date. Retry the same details.'});}
 });
+app.get('/api/customers/:id/payment-destinations',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+  const scope=chequeShopAccess(req);
+  if(!scope)return res.status(403).json({error:'Payment history access denied.'});
+  res.setHeader('Cache-Control','no-store');
+  try{
+    // Retain the account name only for a single matching collection, including archived accounts.
+    const result=await pool.query(`SELECT p.id AS "paymentId",
+      CASE WHEN COUNT(*)=1 AND MAX(m.amount)=p.amount AND MAX(m.effective_date)=p.date
+        THEN MAX(a.name) END AS "accountName"
+      FROM customer_credit_payments p
+      JOIN ars_financial_movements m ON m.shop_id=p.shop_id AND m.source_id=p.id
+        AND m.movement_kind='Customer Collection'
+      LEFT JOIN ars_financial_accounts a ON a.shop_id=m.shop_id AND a.id=m.account_id
+      WHERE p.shop_id=$1 AND p.customer_id=$2
+      GROUP BY p.id,p.amount,p.date`,[scope.shopId,req.params.id]);
+    return res.json({shopId:scope.shopId,customerId:req.params.id,rows:result.rows});
+  }catch{
+    return res.status(503).json({error:'Cannot verify receiving accounts.'});
+  }
+});
 app.get('/api/customer-return-history',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);
  if(!scope)return res.status(403).json({error:'Customer return history access denied.'});
@@ -9825,8 +9846,20 @@ app.post('/api/outstanding-credit-policy',requireRole(['Super Admin']),async(req
 app.get('/api/receivable-aging',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);
  if(!scope)return res.status(403).json({error:'Receivable aging access denied.'});
- try{const data=await receivableAging(pool,scope.shopId);res.setHeader('Cache-Control','no-store');return res.json(data);}
+ try{const data=await receivableAging(pool,scope.shopId,req.query.includeSettled==='1');res.setHeader('Cache-Control','no-store');return res.json(data);}
  catch(error){console.error('Receivable aging failed',error);return res.status(500).json({error:'Unable to load receivable aging.'});}
+});
+app.get('/api/receivable-activity',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ res.setHeader('Cache-Control','no-store');
+ if(!scope)return res.status(403).json({error:'Receivable history access denied.'});
+ const {source,id}=req.query;
+ if((source!=='Sale'&&source!=='Historical')||typeof id!=='string'||!id.trim())return res.status(400).json({error:'Select a valid invoice.'});
+ try{
+  const activity=await receivableActivity(pool,scope.shopId,source,id);
+  if(!activity)return res.status(404).json({error:'Invoice unavailable. Refresh receivables.'});
+  return res.json(activity);
+ }catch{return res.status(500).json({error:'Could not read the invoice history.'});}
 });
 app.post('/api/receivable-aging/:invoiceId/due-date',requireRole(['Super Admin']),async(req,res)=>{
  if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
@@ -10029,7 +10062,7 @@ app.post('/api/supplier-cheques',requireRole(['Super Admin','Store Manager']),as
     return res.status(result.replayed?200:201).json(result);
   }catch(error){
     const message=error instanceof Error?error.message:'';
-    if(['Select an active historical supplier bill.','Cheque exceeds available historical supplier balance.','Invalid supplier cheque details.','Supplier cheque request identifier already used for different details.','Select a non-cancelled purchase order belonging to this supplier.','Supplier not found in this shop.','Select an active bank account in this shop.','Supplier cheque number already registered for this bank account.'].includes(message))return res.status(409).json({error:message});
+    if(['Select a purchase order or historical supplier bill.','Select an active historical supplier bill.','Cheque exceeds available historical supplier balance.','Invalid supplier cheque details.','Supplier cheque request identifier already used for different details.','Select a non-cancelled purchase order belonging to this supplier.','Supplier not found in this shop.','Select an active bank account in this shop.','Supplier cheque number already registered for this bank account.'].includes(message))return res.status(409).json({error:message});
     console.error('Supplier cheque registration failed',error);return res.status(500).json({error:'Unable to confirm supplier cheque registration. Retry the same request identifier.'});
   }
 });
@@ -10079,6 +10112,18 @@ app.post('/api/supplier-cheques/:id/clear',requireRole(['Super Admin','Store Man
     console.error('Supplier cheque clearance failed',error);return res.status(500).json({error:'Unable to confirm supplier cheque clearance. Review the register or retry the same request.'});
   }
 });
+/** Read-only lookup. A missing event is never proof that a write was cancelled. */
+app.get('/api/customer-cheques/:id/history',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+  const scope=chequeShopAccess(req);
+  if(!scope)return res.status(403).json({error:'Cheque shop access denied.'});
+  res.setHeader('Cache-Control','no-store');
+  try{
+    const data=await customerChequeHistory(pool,scope.shopId,String(req.params.id),scope.recordedBy);
+    if(!data)return res.status(404).json({error:'Cheque not found in this shop.'});
+    return res.json(data);
+  }catch{return res.status(503).json({error:'Unable to verify cheque history. Keep the original request.'});}
+});
+
 app.get('/api/customer-cheques',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
   const scope=chequeShopAccess(req);
   if(!scope)return res.status(403).json({error:'Cheque shop access denied.'});
@@ -10101,7 +10146,7 @@ app.post('/api/customer-cheques',requireRole(['Super Admin','Store Manager']),as
     return res.status(result.replayed?200:201).json(result);
   }catch(error){
     const message=error instanceof Error?error.message:'';
-    if(['Select an invoice for this customer cheque.','Historical unallocated collections require reconciliation before cheque registration.','Collection date precedes a posted sales return.','Invoice receivable requires reconciliation.','Select an active historical customer bill.','Cheque exceeds available historical bill balance.','Invalid cheque details.','Cheque request identifier already used for different details.','Select a valid customer credit invoice.','Cheque exceeds invoice outstanding balance.','Cheque exceeds customer outstanding balance or customer is unavailable.','Pending cheques plus this cheque exceed customer outstanding balance.','Pending cheques plus this cheque exceed invoice outstanding balance.','Cheque already registered for this customer.'].includes(message))return res.status(409).json({error:message});
+    if(['Cheque date cannot precede receipt.','Select an invoice for this customer cheque.','Historical unallocated collections require reconciliation before cheque registration.','Collection date precedes a posted sales return.','Invoice receivable requires reconciliation.','Select an active historical customer bill.','Cheque exceeds available historical bill balance.','Invalid cheque details.','Cheque request identifier already used for different details.','Select a valid customer credit invoice.','Cheque exceeds invoice outstanding balance.','Cheque exceeds customer outstanding balance or customer is unavailable.','Pending cheques plus this cheque exceed customer outstanding balance.','Pending cheques plus this cheque exceed invoice outstanding balance.','Cheque already registered for this customer.'].includes(message))return res.status(409).json({error:message});
     console.error('Cheque registration failed',error);return res.status(500).json({error:'Unable to confirm cheque registration. Retry the same request identifier.'});
   }
 });

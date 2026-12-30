@@ -38,6 +38,12 @@ test('financial accounts, collections, handovers, cheque clearance, reconciliati
     await assert.rejects(transitionCustomerCheque(pool,{...deposit,effectiveDate:day}),/before its due date/);
     await transitionCustomerCheque(pool,deposit);
     assert.equal(await debt(),850);assert.equal((await balances())[bank],0);
+    const {customerChequeHistory}=await import('../backend/financialAccounts.ts');
+    assert.equal(await customerChequeHistory(pool,otherShop,cheque.id,recordedBy),null);
+    const deposited=await customerChequeHistory(pool,shopId,cheque.id,recordedBy);
+    assert.deepEqual(deposited.events.map(e=>e.status),['Received','Deposited']);
+    assert.equal(deposited.depositAccountId,bank);
+    assert.equal(deposited.verifiedClearance,false);
     const clearing={id:'cpay-cheque-'+cheque.id,shopId,customerId,customerName:'Finance CI customer',amount:300,date:'2026-11-25',paymentMethod:'Cheque',createdBy:recordedBy,note:'CI cheque clearance'};
     const event={chequeId:cheque.id,eventId:id(),recordedBy};
     await assert.rejects(addCustomerCreditPayment({...clearing,amount:301},true,bank,event),/do not match/);
@@ -46,6 +52,11 @@ test('financial accounts, collections, handovers, cheque clearance, reconciliati
     assert.equal(await debt(),550);assert.equal((await balances())[bank],300);
     assert.equal((await listCustomerCheques(pool,shopId)).find(c=>c.id===cheque.id).status,'Cleared');
     await assert.rejects(transitionCustomerCheque(pool,{shopId,chequeId:cheque.id,eventId:id(),nextStatus:'Bounced',effectiveDate:'2026-11-25',recordedBy,note:'Invalid after clearance'}),/Invalid cheque status transition/);
+    const proof=await customerChequeHistory(pool,shopId,cheque.id,recordedBy);
+    assert.equal(proof.verifiedClearance,true);
+    assert.equal(proof.events.length,3);
+    assert.equal(proof.events[2].own,true);
+    assert.equal(proof.events[2].id,event.eventId);
     const bounced={...cheque,id:'cheque-'+id(),chequeNumber:'CI-003',amount:100};
     await registerCustomerCheque(pool,bounced);
     await transitionCustomerCheque(pool,{...deposit,chequeId:bounced.id,eventId:id()});
@@ -72,7 +83,10 @@ test('financial accounts, collections, handovers, cheque clearance, reconciliati
     await assert.rejects(insertSupplierPayment({...supplierPayment,amount:101},bank),/identifier already used/);
     assert.equal((await balances())[bank],200);
     // Outgoing cheque commitments must not create a payment or change posted funds.
-    const outgoing={id:'supplier-cheque-'+id(),shopId,supplierId,bankAccountId:bank,chequeNumber:'OUT-001',amount:150,issuedDate:day,dueDate:'2026-11-25',recordedBy};
+    const issueOrder=id();
+    await pool.query("INSERT INTO purchase_orders(id,shop_id,po_number,date,supplier_id,supplier_name,total,status) VALUES($1,$2,$3,$4,$5,'CI supplier',500,'Ordered')",[issueOrder,shopId,'CI-PO-'+issueOrder,day,supplierId]);
+    const outgoing={id:'supplier-cheque-'+id(),shopId,supplierId,purchaseOrderId:issueOrder,bankAccountId:bank,chequeNumber:'OUT-001',amount:150,issuedDate:day,dueDate:'2026-11-25',recordedBy};
+    await assert.rejects(registerSupplierCheque(pool,{...outgoing,purchaseOrderId:undefined}),/purchase order or historical/);
     const issues=await Promise.all([registerSupplierCheque(pool,outgoing),registerSupplierCheque(pool,outgoing)]);
     assert.deepEqual(issues.map(x=>x.replayed).sort(),[false,true]);
     await assert.rejects(registerSupplierCheque(pool,{...outgoing,amount:151}),/identifier already used/);
@@ -341,7 +355,9 @@ test('financial accounts, collections, handovers, cheque clearance, reconciliati
     const capitalBalance=async()=> (await listFinancialAccounts(pool,capitalShop))[0].balance;
     assert.equal(await capitalBalance(),500);
     await insertSupplier({id:capitalSupplier,shopId:capitalShop,name:'Capital CI supplier',companyName:'Capital CI supplier',phone:'',email:'',address:'',taxNumber:''});
-    await registerSupplierCheque(pool,{id:'supplier-cheque-'+id(),shopId:capitalShop,supplierId:capitalSupplier,bankAccountId:capitalBank,chequeNumber:'CAP-CI',amount:350,issuedDate:day,dueDate:day,recordedBy});
+    const capitalOrder=id();
+    await pool.query("INSERT INTO purchase_orders(id,shop_id,po_number,date,supplier_id,supplier_name,total,status) VALUES($1,$2,$3,$4,$5,'CI supplier',500,'Ordered')",[capitalOrder,capitalShop,'CI-PO-'+capitalOrder,day,capitalSupplier]);
+    await registerSupplierCheque(pool,{id:'supplier-cheque-'+id(),shopId:capitalShop,supplierId:capitalSupplier,purchaseOrderId:capitalOrder,bankAccountId:capitalBank,chequeNumber:'CAP-CI',amount:350,issuedDate:day,dueDate:day,recordedBy});
     const drawing={...capital,id:'capital-'+id(),entryType:'Drawing',amount:'151.00',reference:'CI drawing'};
     await assert.rejects(postPartnerCapital(pool,drawing),/Insufficient uncommitted funds/);
     assert.equal(await capitalBalance(),500);

@@ -48,6 +48,14 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
       paymentMethod: 'Credit Account', paymentStatus: 'CREDIT SALE',
     });
 
+    // Rejected credit must leave invoice, stock and debt unchanged, even for legacy accounts.
+    const noCredit='ci-zero-'+randomUUID();
+    await pool.query('UPDATE customers SET credit_limit=0 WHERE id=$1',[customerId]);
+    await assert.rejects(checkoutTransaction(tx(1,noCredit),'Cashier','CI Shop'),/Credit sale blocked/);
+    assert.equal((await pool.query('SELECT 1 FROM sales_transactions WHERE id=$1',[noCredit])).rowCount,0);
+    assert.equal(Number((await pool.query('SELECT quantity FROM products WHERE id=$1',[productId])).rows[0].quantity),10);
+    assert.equal(Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[customerId])).rows[0].credit_balance),0);
+    await pool.query('UPDATE customers SET credit_limit=250 WHERE id=$1',[customerId]);
     const first = 'ci-tx-' + randomUUID();
     const terms={dueDate:'2099-12-31',evidence:'CI agreed payment terms',recordedBy:'CI Manager'};
     const creditRequest={actor:'CI Manager',fingerprint:'ci-credit-terms'};

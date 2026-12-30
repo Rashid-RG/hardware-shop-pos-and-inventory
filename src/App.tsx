@@ -1563,38 +1563,38 @@ export default function App() {
         )}
         {isResetModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
-            <div className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
+            <div role="dialog" aria-modal="true" aria-labelledby="ars-password-title" className="max-h-[92dvh] overflow-y-auto w-full max-w-md rounded-xl border border-slate-300 bg-white p-5 shadow-2xl">
               <div className="mb-4">
-                <h3 className="text-base font-semibold text-slate-100">Change Password</h3>
-                <p className="text-xs text-slate-400">Verify current password and set a new one.</p>
+                <h3 id="ars-password-title" className="text-base font-semibold text-slate-900">Change Password</h3>
+                <p className="text-xs text-slate-600">Verify current password and set a new one.</p>
               </div>
 
               <form className="space-y-3" onSubmit={handleLoginPasswordReset}>
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Email</label>
-                  <input
+                  <label htmlFor="ars-reset-email" className="text-xs text-slate-700">Email</label>
+                  <input id="ars-reset-email"
                     type="email"
                     value={resetEmail}
                     onChange={(event) => setResetEmail(event.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none"
                     required
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Current Password</label>
+                  <label htmlFor="ars-reset-current" className="text-xs text-slate-700">Current Password</label>
                   <div className="relative">
-                    <input
+                    <input id="ars-reset-current"
                       type={showResetCurrentPassword ? 'text' : 'password'}
                       value={resetCurrentPassword}
                       onChange={(event) => setResetCurrentPassword(event.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none pr-20"
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none pr-20"
                       required
                     />
                     <button
                       type="button"
                       onClick={() => setShowResetCurrentPassword((current) => !current)}
-                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-700 bg-slate-700/70 px-2 text-[10px] font-semibold text-slate-200 hover:bg-slate-600"
+                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-300 bg-slate-100 px-2 text-[10px] font-semibold text-slate-800 hover:bg-slate-200"
                     >
                       {showResetCurrentPassword ? 'Hide' : 'Show'}
                     </button>
@@ -1602,19 +1602,19 @@ export default function App() {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">New Password</label>
+                  <label htmlFor="ars-reset-new" className="text-xs text-slate-700">New Password</label>
                   <div className="relative">
-                    <input
+                    <input id="ars-reset-new"
                       type={showResetNewPassword ? 'text' : 'password'}
                       value={resetNewPassword}
                       onChange={(event) => setResetNewPassword(event.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none pr-20"
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none pr-20"
                       required
                     />
                     <button
                       type="button"
                       onClick={() => setShowResetNewPassword((current) => !current)}
-                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-700 bg-slate-700/70 px-2 text-[10px] font-semibold text-slate-200 hover:bg-slate-600"
+                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-300 bg-slate-100 px-2 text-[10px] font-semibold text-slate-800 hover:bg-slate-200"
                     >
                       {showResetNewPassword ? 'Hide' : 'Show'}
                     </button>
@@ -1622,33 +1622,33 @@ export default function App() {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Confirm New Password</label>
+                  <label htmlFor="ars-reset-confirm" className="text-xs text-slate-700">Confirm New Password</label>
                   <div className="relative">
-                    <input
+                    <input id="ars-reset-confirm"
                       type={showResetConfirmPassword ? 'text' : 'password'}
                       value={resetConfirmPassword}
                       onChange={(event) => setResetConfirmPassword(event.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none pr-20"
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none pr-20"
                       required
                     />
                     <button
                       type="button"
                       onClick={() => setShowResetConfirmPassword((current) => !current)}
-                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-700 bg-slate-700/70 px-2 text-[10px] font-semibold text-slate-200 hover:bg-slate-600"
+                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-300 bg-slate-100 px-2 text-[10px] font-semibold text-slate-800 hover:bg-slate-200"
                     >
                       {showResetConfirmPassword ? 'Hide' : 'Show'}
                     </button>
                   </div>
                 </div>
 
-                {resetError && <p className="text-xs text-rose-400">{resetError}</p>}
-                {resetSuccess && <p className="text-xs text-emerald-400">{resetSuccess}</p>}
+                {resetError && <p className="text-xs text-rose-800">{resetError}</p>}
+                {resetSuccess && <p className="text-xs text-emerald-800">{resetSuccess}</p>}
 
                 <div className="flex items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
                     onClick={() => setIsResetModalOpen(false)}
-                    className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                    className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100"
                   >
                     Close
                   </button>
@@ -2022,14 +2022,14 @@ export default function App() {
 
       {registrationGuide && authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4">
-          <section key={sessionToken} role="dialog" aria-modal="true" aria-label="Complete business account setup" className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
-            <header className="shrink-0 border-b border-slate-700 bg-[#182a45] px-5 py-4"><p className="text-xs font-bold uppercase tracking-wide text-amber-300">{productName} · Account setup</p><h3 className="mt-1 text-xl font-semibold text-slate-100">Complete your business account</h3></header>
+          <section key={sessionToken} role="dialog" aria-modal="true" aria-label="Complete business account setup" className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-2xl">
+            <header className="shrink-0 border-b border-slate-300 bg-slate-50 px-5 py-4"><p className="text-xs font-bold uppercase tracking-wide text-amber-800">{productName} · Account setup</p><h3 className="mt-1 text-xl font-semibold text-slate-900">Complete your business account</h3></header>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-3">
-            <p className="mt-2 text-sm text-slate-300">Verify the registered email to receive business notifications and invoice emails. Then connect Google Drive for encrypted backups. You can finish later without interrupting offline billing.</p>
+            <p className="mt-2 text-sm text-slate-700">Verify the registered email to receive business notifications and invoice emails. Then connect Google Drive for encrypted backups. You can finish later without interrupting offline billing.</p>
             <BusinessEmailPanel authToken={sessionToken} initiallyOpen registrationVerification={registrationVerification} onConfigureTransport={()=>{setRegistrationGuide(false);setRegistrationVerification(null);openProfileModal('email');}}/>
             </div>
-            <div className="shrink-0 flex flex-wrap justify-end gap-2 border-t border-slate-700 p-4">
-              <button type="button" className="rounded border border-slate-500 px-3 py-2 text-sm text-slate-200" onClick={()=>{setRegistrationGuide(false);setRegistrationVerification(null);}}>Finish later</button>
+            <div className="shrink-0 flex flex-wrap justify-end gap-2 border-t border-slate-300 p-4">
+              <button type="button" className="rounded border border-slate-500 px-3 py-2 text-sm text-slate-800" onClick={()=>{setRegistrationGuide(false);setRegistrationVerification(null);}}>Finish later</button>
               <button type="button" className="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-slate-900" onClick={()=>{setRegistrationGuide(false);setRegistrationVerification(null);requestAnimationFrame(()=>navigateToTab('backup-recovery'));}}>Open backup setup</button>
             </div>
           </section>
@@ -2037,50 +2037,50 @@ export default function App() {
       )}
       {isProfileModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-2 sm:p-4">
-          <section role="dialog" aria-modal="true" aria-labelledby="account-settings-title" className="flex max-h-[calc(100dvh-1rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl sm:max-h-[calc(100dvh-2rem)]">
-            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-700 bg-slate-800/70 px-4 py-4 sm:px-6">
+          <section role="dialog" aria-modal="true" aria-labelledby="account-settings-title" className="flex max-h-[calc(100dvh-1rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white text-slate-900 shadow-2xl sm:max-h-[calc(100dvh-2rem)]">
+            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-300 bg-slate-50 px-4 py-4 sm:px-6">
               <div className="min-w-0">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-300">{productName} · Account</p>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-800">{productName} · Account</p>
                 <h3 id="account-settings-title" className="text-lg font-bold">My account</h3>
-                <p className="truncate text-xs text-slate-300">{authUser?.name} · {authUser?.role==='Cashier'?'Sales Representative':authUser?.role}</p>
+                <p className="truncate text-xs text-slate-700">{authUser?.name} · {authUser?.role==='Cashier'?'Sales Representative':authUser?.role}</p>
               </div>
-              <button type="button" disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||profileEmailBusy||!!ownerKeyValue} onClick={()=>navigateProfile('close')} className="shrink-0 rounded-lg border border-slate-600 px-3 py-2 text-sm font-semibold hover:bg-slate-700 disabled:opacity-50">Close</button>
+              <button type="button" disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||profileEmailBusy||!!ownerKeyValue} onClick={()=>navigateProfile('close')} className="shrink-0 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50">Close</button>
             </header>
             <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-              <nav aria-label="Account settings sections" className="flex shrink-0 gap-2 overflow-x-auto border-b border-slate-700 bg-slate-950/40 p-3 sm:w-56 sm:flex-col sm:overflow-x-hidden sm:border-b-0 sm:border-r">
-                {([{id:'profile',name:'Personal profile',detail:'Display name and account details'},{id:'email',name:'Business email',detail:'Registered address and verification'},{id:'notifications',name:'Notifications',detail:'Automatic delivery status'},{id:'recovery',name:'Security',detail:'Password and offline recovery key'},{id:'cloud',name:'Cloud backup',detail:'Encrypted backup status'}] as const) .filter(item=>item.id==='profile'||item.id==='recovery'||(authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length)).map(item=><button key={item.id} type="button" aria-current={profileSection===item.id?'page':undefined} disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||profileEmailBusy||!!ownerKeyValue} onClick={()=>{if(profileSection!==item.id)navigateProfile(item.id);}} className={'min-w-max rounded-xl border px-3 py-3 text-left text-sm font-semibold transition sm:min-w-0 '+(profileSection===item.id?'border-amber-400/50 bg-amber-400/10 text-amber-300':'border-transparent text-slate-200 hover:bg-slate-800')}><span className="block">{item.name}</span><span className="mt-1 hidden text-xs font-normal text-slate-400 sm:block">{item.detail}</span></button>)}
+              <nav aria-label="Account settings sections" className="flex shrink-0 gap-2 overflow-x-auto border-b border-slate-300 bg-slate-50 p-3 sm:w-56 sm:flex-col sm:overflow-x-hidden sm:border-b-0 sm:border-r">
+                {([{id:'profile',name:'Personal profile',detail:'Display name and account details'},{id:'email',name:'Business email',detail:'Registered address and verification'},{id:'notifications',name:'Notifications',detail:'Automatic delivery status'},{id:'recovery',name:'Security',detail:'Password and offline recovery key'},{id:'cloud',name:'Cloud backup',detail:'Encrypted backup status'}] as const) .filter(item=>item.id==='profile'||item.id==='recovery'||(authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length)).map(item=><button key={item.id} type="button" aria-current={profileSection===item.id?'page':undefined} disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||profileEmailBusy||!!ownerKeyValue} onClick={()=>{if(profileSection!==item.id)navigateProfile(item.id);}} className={'min-w-max rounded-xl border px-3 py-3 text-left text-sm font-semibold transition sm:min-w-0 '+(profileSection===item.id?'border-amber-400/50 bg-amber-400/10 text-amber-800':'border-transparent text-slate-800 hover:bg-slate-100')}><span className="block">{item.name}</span><span className="mt-1 hidden text-xs font-normal text-slate-600 sm:block">{item.detail}</span></button>)}
               </nav>
               <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6">
-                {profileDiscardTarget&&<div role="alert" className="mb-3 rounded-xl border border-amber-500/50 bg-amber-950/40 p-3 text-sm"><p>There are unsaved account changes. Keep editing or discard them before leaving this section.</p><div className="mt-2 flex flex-wrap gap-2"><button type="button" onClick={()=>setProfileDiscardTarget(null)} className="rounded-lg border border-slate-500 px-3 py-2">Keep editing</button><button type="button" onClick={()=>navigateProfile(profileDiscardTarget,true)} className="rounded-lg bg-amber-400 px-3 py-2 font-semibold text-slate-900">Discard changes</button></div></div>}
+                {profileDiscardTarget&&<div role="alert" className="mb-3 rounded-xl border border-amber-500/50 bg-amber-50 p-3 text-sm"><p>There are unsaved account changes. Keep editing or discard them before leaving this section.</p><div className="mt-2 flex flex-wrap gap-2"><button type="button" onClick={()=>setProfileDiscardTarget(null)} className="rounded-lg border border-slate-500 px-3 py-2">Keep editing</button><button type="button" onClick={()=>navigateProfile(profileDiscardTarget,true)} className="rounded-lg bg-amber-400 px-3 py-2 font-semibold text-slate-900">Discard changes</button></div></div>}
                 {(profileSection==='profile'||profileSection==='recovery') && <form className="space-y-4" onSubmit={handleProfileSave}>
                   {profileSection==='profile'?<>
-                  <div><h4 className="text-base font-bold">Personal profile</h4><p className="mt-1 text-sm text-slate-400">Update your display name. Use Security to change your password.</p><p className="mt-3 break-all text-sm text-slate-300">{authUser?.email}</p></div>
+                  <div><h4 className="text-base font-bold">Personal profile</h4><p className="mt-1 text-sm text-slate-600">Update your display name. Use Security to change your password.</p><p className="mt-3 break-all text-sm text-slate-700">{authUser?.email}</p></div>
               <div className="space-y-1">
-                <label className="text-xs text-slate-300">Display Name</label>
+                <label className="text-xs text-slate-700">Display Name</label>
                 <input
                   value={profileName}
                   onChange={(event) => setProfileName(event.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none"
                   required
                 />
               </div>
 
                   </>:<>
-              <div><h4 className="text-base font-bold">Change password</h4><p className="mt-1 text-sm text-slate-400">Confirm your current password before choosing a new one.</p></div>
+              <div><h4 className="text-base font-bold">Change password</h4><p className="mt-1 text-sm text-slate-600">Confirm your current password before choosing a new one.</p></div>
               <div className="space-y-1">
-                <label className="text-xs text-slate-300">Current Password</label>
+                <label className="text-xs text-slate-700">Current Password</label>
                   <div className="relative">
                     <input
                       type={showProfileCurrentPassword ? 'text' : 'password'}
                       value={profileCurrentPassword}
                       onChange={(event) => setProfileCurrentPassword(event.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none pr-20"
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none pr-20"
                       placeholder="Enter current password" autoComplete="current-password" required
                     />
                     <button
                       type="button"
                       onClick={() => setShowProfileCurrentPassword((current) => !current)}
-                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-700 bg-slate-700/70 px-2 text-[10px] font-semibold text-slate-200 hover:bg-slate-600"
+                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-300 bg-slate-100 px-2 text-[10px] font-semibold text-slate-800 hover:bg-slate-200"
                     >
                       {showProfileCurrentPassword ? 'Hide' : 'Show'}
                     </button>
@@ -2088,19 +2088,19 @@ export default function App() {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs text-slate-300">New Password</label>
+                <label className="text-xs text-slate-700">New Password</label>
                   <div className="relative">
                     <input
                       type={showProfileNewPassword ? 'text' : 'password'}
                       value={profileNewPassword}
                       onChange={(event) => setProfileNewPassword(event.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none pr-20"
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none pr-20"
                       placeholder="Minimum 12 characters" autoComplete="new-password" minLength={12} required
                     />
                     <button
                       type="button"
                       onClick={() => setShowProfileNewPassword((current) => !current)}
-                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-700 bg-slate-700/70 px-2 text-[10px] font-semibold text-slate-200 hover:bg-slate-600"
+                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-300 bg-slate-100 px-2 text-[10px] font-semibold text-slate-800 hover:bg-slate-200"
                     >
                       {showProfileNewPassword ? 'Hide' : 'Show'}
                     </button>
@@ -2108,18 +2108,18 @@ export default function App() {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs text-slate-300">Confirm New Password</label>
+                <label className="text-xs text-slate-700">Confirm New Password</label>
                   <div className="relative">
                     <input
                       type={showProfileConfirmPassword ? 'text' : 'password'}
                       value={profileConfirmPassword} autoComplete="new-password" required
                       onChange={(event) => setProfileConfirmPassword(event.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none pr-20"
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-none pr-20"
                     />
                     <button
                       type="button"
                       onClick={() => setShowProfileConfirmPassword((current) => !current)}
-                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-700 bg-slate-700/70 px-2 text-[10px] font-semibold text-slate-200 hover:bg-slate-600"
+                      className="absolute inset-y-0 right-2 my-auto h-7 rounded-md border border-slate-300 bg-slate-100 px-2 text-[10px] font-semibold text-slate-800 hover:bg-slate-200"
                     >
                       {showProfileConfirmPassword ? 'Hide' : 'Show'}
                     </button>
@@ -2131,39 +2131,39 @@ export default function App() {
                   <button type="submit" disabled={isSavingProfile||smtpConfigBusy||ownerKeyBusy||ownerKeyPanel} className="rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-900 hover:bg-amber-300 disabled:opacity-50">{isSavingProfile?'Saving…':profileSection==='recovery'?'Change password':'Save profile'}</button>
                 </form>}
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='email' && <div className="space-y-4">
-                  <div><h4 className="text-base font-bold">Business email</h4><p className="mt-1 text-sm text-slate-400">Use your registered address for business notifications. Secure address changes are not available in this release.</p></div>
+                  <div><h4 className="text-base font-bold">Business email</h4><p className="mt-1 text-sm text-slate-600">Use your registered address for business notifications. Secure address changes are not available in this release.</p></div>
                   <div key={emailPanelRevision}><BusinessEmailPanel authToken={sessionToken} initiallyOpen onStatusChange={setProfileEmailStatus} onBusyChange={setProfileEmailBusy}/></div>
-              {profileEmailStatus && !profileEmailStatus.managedSignup && !profileEmailStatus.managedStaging && !profileEmailStatus.managedActivated && <details className="border-t border-slate-700 pt-3">
-                <summary className="cursor-pointer text-xs font-semibold text-slate-300">Advanced · Administrator settings</summary>
-                <button type="button" disabled={profileEmailBusy||smtpConfigBusy} onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Manage manual SMTP connection</button>
-                {recoveryPanel && <div className="mt-2 space-y-2 rounded-xl bg-slate-800 p-3">
-                  <p className="text-xs text-slate-300">Brevo SMTP · STARTTLS · Port 587</p>
+              {profileEmailStatus && !profileEmailStatus.managedSignup && !profileEmailStatus.managedStaging && !profileEmailStatus.managedActivated && <details className="border-t border-slate-300 pt-3">
+                <summary className="cursor-pointer text-xs font-semibold text-slate-700">Advanced · Administrator settings</summary>
+                <button type="button" disabled={profileEmailBusy||smtpConfigBusy} onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-800">Manage manual SMTP connection</button>
+                {recoveryPanel && <div className="mt-2 space-y-2 rounded-xl bg-slate-50 p-3">
+                  <p className="text-xs text-slate-700">Brevo SMTP · STARTTLS · Port 587</p>
                   {recoveryConfigured && !recoveryRotate ? <div className="space-y-2">
-                    <p className="text-xs text-emerald-400">Email connection configured. Password recovery and business notifications share this protected connection.</p>
-                    {recoveryLocalConfigured&&<p className="text-xs text-slate-300">{configuredBusinessSender?'Separate business sender: '+configuredBusinessSender:'Shared system and business sender'}</p>}
-                    {recoveryLocalConfigured ? <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryRotate(true);setSmtpConfigMessage('');setRecoveryForm({username:'',smtpKey:'',sender:'',businessSender:configuredBusinessSender,currentPassword:''});}} className="rounded-lg border border-slate-500 px-3 py-2 text-xs font-semibold text-slate-100">Manage sender identities / replace SMTP credentials</button> : <p className="text-xs text-slate-300">Email recovery is managed by your system administrator.</p>}
+                    <p className="text-xs text-emerald-800">Email connection configured. Password recovery and business notifications share this protected connection.</p>
+                    {recoveryLocalConfigured&&<p className="text-xs text-slate-700">{configuredBusinessSender?'Separate business sender: '+configuredBusinessSender:'Shared system and business sender'}</p>}
+                    {recoveryLocalConfigured ? <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryRotate(true);setSmtpConfigMessage('');setRecoveryForm({username:'',smtpKey:'',sender:'',businessSender:configuredBusinessSender,currentPassword:''});}} className="rounded-lg border border-slate-500 px-3 py-2 text-xs font-semibold text-slate-900">Manage sender identities / replace SMTP credentials</button> : <p className="text-xs text-slate-700">Email recovery is managed by your system administrator.</p>}
                   </div> : <>
-                    {recoveryRotate && <p className="text-xs text-amber-300">Your previous settings remain active until the replacement passes the email test. Existing recovery codes will no longer work after replacement.</p>}
-                    {([{key:'username',label:'SMTP username',type:'text'},{key:'smtpKey',label:'SMTP key',type:'password'},{key:'sender',label:'RS Nextward system sender email',type:'email'},{key:'businessSender',label:'Business sender email (optional)',type:'email'},{key:'currentPassword',label:'Current administrator password',type:'password'}] as const).map(field => <label key={field.key} className="block text-xs text-slate-300">{field.label}<input type={field.type} autoComplete="off" value={recoveryForm[field.key]} onChange={e=>setRecoveryForm(v=>({...v,[field.key]:e.target.value}))} className="mt-1 block w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-white" /></label>)}
+                    {recoveryRotate && <p className="text-xs text-amber-800">Your previous settings remain active until the replacement passes the email test. Existing recovery codes will no longer work after replacement.</p>}
+                    {([{key:'username',label:'SMTP username',type:'text'},{key:'smtpKey',label:'SMTP key',type:'password'},{key:'sender',label:'RS Nextward system sender email',type:'email'},{key:'businessSender',label:'Business sender email (optional)',type:'email'},{key:'currentPassword',label:'Current administrator password',type:'password'}] as const).map(field => <label key={field.key} className="block text-xs text-slate-700">{field.label}<input type={field.type} autoComplete="off" value={recoveryForm[field.key]} onChange={e=>setRecoveryForm(v=>({...v,[field.key]:e.target.value}))} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white p-2 text-slate-900" /></label>)}
                     <button type="button" disabled={smtpConfigBusy || recoveryRequiredMissing()} onClick={saveRecoveryConfig} className="rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-900 disabled:opacity-50">{smtpConfigBusy?'Testing connection…':recoveryRotate?'Test email and replace credentials':'Test email and enable recovery'}</button>
-                    {recoveryRotate && <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryRotate(false);setSmtpConfigMessage('');setRecoveryForm({username:'',smtpKey:'',sender:'',businessSender:'',currentPassword:''});}} className="block text-xs text-slate-300">Cancel replacement</button>}
+                    {recoveryRotate && <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryRotate(false);setSmtpConfigMessage('');setRecoveryForm({username:'',smtpKey:'',sender:'',businessSender:'',currentPassword:''});}} className="block text-xs text-slate-700">Cancel replacement</button>}
                   </>}
-                  <p className="text-xs text-slate-300">Use two Brevo-verified senders to separate security and business messages. Leaving the business sender empty uses the system sender for both. Both addresses are tested before saving. Direct customer automation remains separately gated.</p>
-                  {smtpConfigMessage && <p role="status" className="text-xs text-slate-200">{smtpConfigMessage}</p>}
-                  <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryPanel(false);setRecoveryForm({username:'',smtpKey:'',sender:'',businessSender:'',currentPassword:''});}} className="block text-xs text-slate-300">Close recovery settings</button>
+                  <p className="text-xs text-slate-700">Use two Brevo-verified senders to separate security and business messages. Leaving the business sender empty uses the system sender for both. Both addresses are tested before saving. Direct customer automation remains separately gated.</p>
+                  {smtpConfigMessage && <p role="status" className="text-xs text-slate-800">{smtpConfigMessage}</p>}
+                  <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryPanel(false);setRecoveryForm({username:'',smtpKey:'',sender:'',businessSender:'',currentPassword:''});}} className="block text-xs text-slate-700">Close recovery settings</button>
                 </div>}
               </details>}
 
                 </div>}
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && (profileSection==='notifications'||profileSection==='cloud')&&<div className="space-y-3"><h4 className="text-base font-bold">{profileSection==='notifications'?'Notifications':'Cloud backup'}</h4><React.Fragment key={profileSection}><AccountServiceStatus kind={profileSection} status={profileEmailStatus} onOpenEmail={()=>navigateProfile('email')}/></React.Fragment></div>}
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='recovery' && <div className="space-y-4">
-                  <div><h4 className="text-base font-bold">Account recovery</h4><p className="mt-1 text-sm text-slate-400">Prepare a private offline recovery key. Keep it separate from your computer.</p></div>
-              {authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && <div className="border-t border-slate-700 pt-3">
-                <button type="button" disabled={ownerKeyBusy} onClick={openOwnerKeyPanel} className="text-sm font-semibold text-amber-300">Offline owner recovery key</button>
-                {ownerKeyPanel && <div className="mt-2 space-y-3 rounded-xl bg-slate-800 p-3 text-xs text-slate-200">
+                  <div><h4 className="text-base font-bold">Account recovery</h4><p className="mt-1 text-sm text-slate-600">Prepare a private offline recovery key. Keep it separate from your computer.</p></div>
+              {authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && <div className="border-t border-slate-300 pt-3">
+                <button type="button" disabled={ownerKeyBusy} onClick={openOwnerKeyPanel} className="text-sm font-semibold text-amber-800">Offline owner recovery key</button>
+                {ownerKeyPanel && <div className="mt-2 space-y-3 rounded-xl bg-slate-50 p-3 text-xs text-slate-800">
                   <p>{ownerKeyActive?'A recovery key is active.':'No active recovery key. Generate one before you need it.'}</p>
-                  {ownerKeyValue ? <><p className="font-semibold text-amber-300">Save this key in a secure offline location. It will not be displayed again.</p><output className="block select-all break-all rounded-lg border border-slate-600 bg-slate-950 p-3 font-mono text-sm">{ownerKeyValue}</output><button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(ownerKeyValue);setOwnerKeyMessage('Copied. Save securely and clear your clipboard afterward.');}catch{setOwnerKeyMessage('Copy unavailable. Select the key manually.');}}} className="rounded-lg border border-slate-500 px-3 py-2">Copy recovery key</button><button type="button" onClick={clearOwnerKey} className="block rounded-lg bg-amber-400 px-3 py-2 font-bold text-slate-900">I saved my key — close</button></>:<>
-                  <label className="block">Current administrator password<input type="password" autoComplete="current-password" value={ownerKeyPassword} onChange={e=>setOwnerKeyPassword(e.target.value)} disabled={ownerKeyBusy} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>
+                  {ownerKeyValue ? <><p className="font-semibold text-amber-800">Save this key in a secure offline location. It will not be displayed again.</p><output className="block select-all break-all rounded-lg border border-slate-300 bg-white p-3 font-mono text-sm">{ownerKeyValue}</output><button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(ownerKeyValue);setOwnerKeyMessage('Copied. Save securely and clear your clipboard afterward.');}catch{setOwnerKeyMessage('Copy unavailable. Select the key manually.');}}} className="rounded-lg border border-slate-500 px-3 py-2">Copy recovery key</button><button type="button" onClick={clearOwnerKey} className="block rounded-lg bg-amber-400 px-3 py-2 font-bold text-slate-900">I saved my key — close</button></>:<>
+                  <label className="block">Current administrator password<input type="password" autoComplete="current-password" value={ownerKeyPassword} onChange={e=>setOwnerKeyPassword(e.target.value)} disabled={ownerKeyBusy} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2" /></label>
                   <label className="flex items-start gap-2"><input type="checkbox" checked={ownerKeyConfirmed} onChange={e=>setOwnerKeyConfirmed(e.target.checked)} disabled={ownerKeyBusy}/><span>I will save the new key securely. Generating it invalidates any previous recovery key.</span></label>
                   <button type="button" disabled={ownerKeyBusy||!ownerKeyPassword||!ownerKeyConfirmed} onClick={issueOwnerKey} className="rounded-lg bg-amber-400 px-3 py-2 font-bold text-slate-900 disabled:opacity-50">{ownerKeyBusy?'Generating…':ownerKeyActive?'Replace recovery key':'Generate recovery key'}</button>
                   <button type="button" disabled={ownerKeyBusy} onClick={clearOwnerKey} className="block">Cancel</button></>}
@@ -2172,11 +2172,11 @@ export default function App() {
               </div>}
 
                 </div>}
-                {profileError && <p role="alert" className="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 text-sm text-rose-300">{profileError}</p>}
-                {profileSuccess && <p role="status" className="mt-4 rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-3 text-sm text-emerald-300">{profileSuccess}</p>}
+                {profileError && <p role="alert" className="mt-4 rounded-xl border border-rose-500/40 bg-rose-50 p-3 text-sm text-rose-800">{profileError}</p>}
+                {profileSuccess && <p role="status" className="mt-4 rounded-xl border border-emerald-500/40 bg-emerald-50 p-3 text-sm text-emerald-800">{profileSuccess}</p>}
               </div>
             </div>
-            <footer className="shrink-0 border-t border-slate-700 px-4 py-3 text-xs text-slate-400 sm:px-6">Your local billing remains available while email or cloud services are offline. · RS Nextward</footer>
+            <footer className="shrink-0 border-t border-slate-300 px-4 py-3 text-xs text-slate-600 sm:px-6">Your local billing remains available while email or cloud services are offline. · RS Nextward</footer>
           </section>
         </div>
       )}

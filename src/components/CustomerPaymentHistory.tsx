@@ -1,0 +1,138 @@
+import React,{useEffect,useState} from 'react';
+import type {Customer,CustomerCreditPayment,SalesTransaction,StoreSettings} from '../types';
+import type {CustomerReturnHistory} from '../utils/customerReturnHistory';
+import {classifyCollection,summarizeCollections,type ClearedCollectionEvidence} from '../utils/collectionHistory';
+import {reportDay} from '../utils/reporting';
+import type {BusinessReport} from '../utils/businessReport';
+import {ReportExportMenu} from './ReportExportMenu';
+
+type Props={
+  shopId?:string; token?:string; customer:Customer; settings:StoreSettings;
+  payments:CustomerCreditPayment[]; invoices:SalesTransaction[]; returns?:CustomerReturnHistory;
+  receipt:(id:string,mode:'print'|'download')=>Promise<void>;
+};
+type Evidence={accounts:Map<string,string>; cheques:ClearedCollectionEvidence[]};
+type Filters={query:string;method:string;from:string;to:string};
+const empty:Filters={query:'',method:'',from:'',to:''};
+const money=(n:number)=>'Rs. '+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const field='mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal';
+const button='rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold hover:bg-slate-50';
+
+export function paymentRows(props:Pick<Props,'shopId'|'customer'|'payments'|'invoices'|'returns'>,filters:Filters,evidence?:Evidence){
+  const {shopId,customer,payments,invoices,returns}=props;
+  if(!shopId||customer.shopId!==shopId)return [];
+  const scoped=invoices.filter(i=>i.customerId===customer.id&&i.shopId===shopId);
+  const search=filters.query.trim().toLowerCase();
+  return payments.filter(p=>p.customerId===customer.id&&p.shopId===shopId).map(p=>{
+    const day=reportDay(p.date);
+    const invoice=p.receiptSnapshot?.invoiceNumber||scoped.find(i=>i.id===p.invoiceId)?.invoiceNumber||p.invoiceId||'Customer account';
+    const classification=classifyCollection(p,scoped,returns,evidence?.cheques);
+    const account=p.paymentMethod==='Advance Allocation'?'—':evidence?.accounts.get(p.id)??(evidence?'No linked account':'Unavailable');
+    return {...p,invoice,classification,account,day};
+  }).filter(r=>(!filters.from||r.day>=filters.from)&&(!filters.to||r.day<=filters.to)
+    &&(!filters.method||r.paymentMethod===filters.method)
+    &&[r.id,r.invoice,r.note,r.account,r.createdBy,r.paymentMethod,r.classification].join(' ').toLowerCase().includes(search))
+    .sort((a,b)=>b.day.localeCompare(a.day)||a.id.localeCompare(b.id));
+}
+
+export function CustomerPaymentHistory(props:Props){
+  const {shopId,token,customer,payments,settings,receipt}=props;
+  const [filters,setFilters]=useState(empty);
+  const [limit,setLimit]=useState(25);
+  const [revision,retry]=useState(0);
+  const [loaded,setLoaded]=useState<{key:string;token:string;evidence?:Evidence}>();
+  const scoped=!!shopId&&shopId===customer.shopId;
+  const source=payments.filter(p=>scoped&&p.shopId===shopId&&p.customerId===customer.id);
+  const key=JSON.stringify([shopId,customer.id,revision,source.map(p=>[p.id,p.amount,p.date,p.paymentMethod])]);
+  const needCheques=source.some(p=>p.paymentMethod==='Cheque');
+  const enabled=scoped&&!!token&&source.length>0;
+  const current=enabled&&loaded?.key===key&&loaded.token===token?loaded:undefined;
+  useEffect(()=>{
+    if(!enabled||!token||!shopId)return;
+    const abort=new AbortController();
+    async function read(url:string){
+      const res=await fetch(url,{headers:{Authorization:'Bearer '+token,'X-Shop-Id':shopId!},cache:'no-store',signal:abort.signal});
+      if(!res.ok)throw Error('History unavailable');
+      return res.json();
+    }
+    Promise.all([read('/api/customers/'+encodeURIComponent(customer.id)+'/payment-destinations'),
+      needCheques?read('/api/customer-cheques'):[]]).then(([data,cheques])=>{
+      if(data?.shopId!==shopId||data.customerId!==customer.id||!Array.isArray(data.rows)||!Array.isArray(cheques))throw Error();
+      const accounts=new Map<string,string>();
+      for(const r of data.rows){
+        if(typeof r.paymentId!=='string'||accounts.has(r.paymentId))throw Error();
+        accounts.set(r.paymentId,typeof r.accountName==='string'&&r.accountName.trim()?r.accountName:'Check account');
+      }
+      if(!abort.signal.aborted)setLoaded({key,token,evidence:{accounts,cheques}});
+    }).catch(()=>{if(!abort.signal.aborted)setLoaded({key,token});});
+    return ()=>abort.abort();
+  },[enabled,token,shopId,customer.id,key,needCheques]);
+
+  if(!scoped)return <p role="alert">Reopen this customer in the active shop.</p>;
+  const rows=paymentRows(props,filters,current?.evidence);
+  const totals=summarizeCollections(rows);
+  const invalid=!!filters.from&&!!filters.to&&filters.from>filters.to;
+  const loading=enabled&&!current;
+  const update=(changes:Partial<Filters>)=>{setFilters({...filters,...changes});setLimit(25);};
+  const report=():BusinessReport=>({
+    title:'Payment history — '+customer.name,filename:'ars-customer-payments',
+    period:[filters.from||'All dates',filters.to||'Latest',filters.method||'All methods',filters.query].filter(Boolean).join(' | '),
+    headers:['Date','Invoice','Receipt reference','Method','Received into','Recorded by','Status','Amount (LKR)','Note'],
+    rows:rows.map(r=>[r.day,r.invoice,r.id,r.paymentMethod,r.account,r.createdBy||'—',r.classification,r.amount,r.note||'']),
+    moneyColumns:[7],summary:[{label:'Matching payments',value:rows.length},{label:'For review',value:totals.reviewCount},
+      ...(!totals.reviewCount?[{label:'Retained receipts (LKR)',value:totals.received},{label:'Refunded (LKR)',value:totals.refunded},{label:'Advance allocations (LKR)',value:totals.allocated}]:[])]
+  });
+  return <section aria-label="Payment history" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-900">
+    <header className="flex flex-wrap items-center justify-between gap-2">
+      <div><h3 className="text-lg font-bold">Payment history</h3>
+        <p className="text-xs text-slate-600">Credit payments by receipt date. Pending cheques appear in Cheques.</p></div>
+      <div className="flex items-center gap-2">
+        <button type="button" className={button} onClick={()=>update(empty)}>Clear filters</button>
+        {!invalid&&!loading&&rows.length>0&&<ReportExportMenu report={report} settings={settings}/>}
+      </div>
+    </header>
+    <div className="grid grid-cols-1 gap-3 text-xs font-semibold sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr]">
+      <label>Search payments<input className={field} type="search" placeholder="Invoice, receipt, account or note" value={filters.query} onChange={e=>update({query:e.target.value})}/></label>
+      <label>Method<select className={field} value={filters.method} onChange={e=>update({method:e.target.value})}>
+        <option value="">All methods</option>{[...new Set(source.map(p=>p.paymentMethod))].sort().map(m=><option key={m}>{m}</option>)}
+      </select></label>
+      <label>From<input className={field} type="date" value={filters.from} onChange={e=>update({from:e.target.value})}/></label>
+      <label>To<input className={field} type="date" value={filters.to} onChange={e=>update({to:e.target.value})}/></label>
+    </div>
+    {loading&&<p role="status">Checking receiving accounts…</p>}
+    {current&&!current.evidence&&<p role="alert">Account or cheque details unavailable. <button type="button" className={button} onClick={()=>retry(n=>n+1)}>Retry lookup</button></p>}
+    {invalid?<p role="alert">Choose an end date on or after the start date.</p>:!rows.length?
+      <p className="py-6 text-center text-slate-600">{source.length?'No payments match these filters.':'No credit payments recorded for this customer.'}</p>:<>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#182a45] px-4 py-3 text-white tabular-nums">
+        <span>{rows.length} matching {rows.length===1?'record':'records'}</span>
+        {totals.reviewCount?<span className="text-amber-300">{totals.reviewCount} for review · Totals unavailable</span>:<>
+          <span>Retained receipts <strong className="text-amber-300">{money(totals.received)}</strong></span>
+          <span>Refunded <strong>{money(totals.refunded)}</strong></span>
+          <span>Advances applied <strong>{money(totals.allocated)}</strong></span></>}
+      </div>
+      {!token&&<p className="text-xs text-slate-600">Ask a manager to verify refunds and receiving accounts.</p>}
+      <div className="max-h-[48dvh] overflow-auto rounded-lg border">
+        <table className="w-full min-w-[700px] text-left text-sm">
+          <thead className="sticky top-0 bg-slate-100 text-xs text-slate-600"><tr>
+            {['Date','Invoice','Method / received into','Status','Amount','Receipt'].map(h=><th key={h} scope="col" className={'p-3 '+(h==='Amount'?'text-right':'')}>{h}</th>)}
+          </tr></thead>
+          <tbody>{rows.slice(0,limit).map(r=><tr className="border-t border-slate-100 align-top" key={r.id}>
+            <td className="whitespace-nowrap p-3">{r.day}</td>
+            <td className="max-w-56 break-words p-3"><strong>{r.invoice}</strong>
+              <details className="mt-1 text-xs text-slate-600"><summary className="cursor-pointer font-semibold text-indigo-800">Receipt details</summary>
+                <p className="mt-2 break-all">Reference · {r.id}</p><p>Recorded by · {r.createdBy||'Unknown'}</p>
+                {r.note&&<p>{r.note}</p>}</details></td>
+            <td className="max-w-48 break-words p-3">{r.paymentMethod}<p className="text-xs text-slate-600">{loading?'Checking…':r.account}</p></td>
+            <td className="p-3"><span className={'inline-block rounded-full px-2 py-1 text-xs font-bold '+(r.classification==='Received'?'bg-emerald-50 text-emerald-800':r.classification==='Review'?'bg-amber-50 text-amber-900':'bg-slate-100 text-slate-700')}>{r.classification}</span></td>
+            <td className="whitespace-nowrap p-3 text-right font-bold tabular-nums">{money(r.amount)}</td>
+            <td className="p-3"><div className="flex gap-1">
+              <button type="button" className={button} aria-label={'Reprint receipt '+r.id} onClick={()=>void receipt(r.id,'print')}>Reprint</button>
+              <button type="button" className={button} aria-label={'Download receipt '+r.id} onClick={()=>void receipt(r.id,'download')}>PDF</button>
+            </div></td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      {rows.length>limit&&<button type="button" className={button} onClick={()=>setLimit(n=>n+25)}>Show more · {limit} of {rows.length}</button>}
+    </>}
+  </section>;
+}

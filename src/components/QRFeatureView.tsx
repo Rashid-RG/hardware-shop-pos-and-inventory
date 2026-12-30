@@ -134,14 +134,14 @@ export const QRFeatureView: React.FC<QRFeatureViewProps> = ({
 
   return (
     <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto">
+      <div role="dialog" aria-modal="true" aria-label="QR Product Lookup" className="bg-white rounded-2xl shadow-2xl w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto">
         {/* Header */}
         <div className="sticky top-0 bg-white border-b border-slate-200 p-4 flex items-center justify-between">
           <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
             <QrCode className="w-5 h-5 text-indigo-600" />
             QR Product Lookup
           </h2>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-600">
+          <button type="button" aria-label="Close product lookup" onClick={onClose} className="text-slate-700 hover:text-slate-900">
             <X className="w-5 h-5" />
           </button>
         </div>

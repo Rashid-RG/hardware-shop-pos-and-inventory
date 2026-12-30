@@ -321,6 +321,8 @@ export async function registerSupplierCheque(db:Pool,input:SupplierChequeRegistr
         prior.issued_day!==issuedDate||prior.due_day!==dueDate||prior.recorded_by!==recordedBy||(prior.note||null)!==note)throw Error('Supplier cheque request identifier already used for different details.');
       await client.query('COMMIT');return {id,status:prior.status,replayed:true};
     }
+    // Existing commitments remain replayable under their original request ID.
+    if(!purchaseOrderId&&!historicalBillId)throw Error('Select a purchase order or historical supplier bill.');
     if(historicalBillId){
       const a=(await client.query('SELECT opening_amount FROM ars_historical_payable_activations WHERE shop_id=$1 AND id=$2 AND supplier_id=$3 FOR UPDATE',[shopId,historicalBillId,supplierId])).rows[0];
       if(!a)throw Error('Select an active historical supplier bill.');
@@ -398,6 +400,7 @@ export async function registerCustomerChequeInTransaction(client:PoolClient,inpu
       if(p.shop_id!==shopId||p.customer_id!==customerId||(p.invoice_id||null)!==(invoiceId||null)||(p.historical_bill_id||null)!==(historicalBillId||null)||p.cheque_number!==chequeNumber||p.issuing_bank!==issuingBank||p.drawer_name!==drawerName||Number(p.amount)!==amount||p.received_day!==receivedDate||p.due_day!==dueDate||p.recorded_by!==recordedBy||(p.note||null)!==note)throw Error('Cheque request identifier already used for different details.');
       return {id,replayed:true};
     }
+    if(dueDate<receivedDate)throw Error('Cheque date cannot precede receipt.');
     let invoiceRemainingCents:number|undefined;
     if(invoiceId){
       const invoice=await client.query("SELECT total FROM sales_transactions WHERE id=$1 AND shop_id=$2 AND customer_id=$3 AND payment_method='Credit Account' AND status='Completed' FOR UPDATE",[invoiceId,shopId,customerId]);
@@ -821,4 +824,21 @@ export async function correctHistoricalInvoiceCost(db:Pool,input:{id:string;shop
   await client.query("INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details) VALUES($1,$2,NOW(),$3,'Super Admin','Historical Invoice Cost Corrected',$4)",['cost-correction-'+id,shopId,recordedBy,transactionId+' / item '+itemId+' / '+current+' -> '+correctedCost+' / '+reason]);
   await client.query('COMMIT');return {id,replayed:false};
  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+}
+
+export async function customerChequeHistory(db:Pool|PoolClient,shopId:string,id:string,actor:string){
+  const result=await db.query(`SELECT q.id,q.shop_id AS "shopId",q.customer_id AS "customerId",
+    q.invoice_id AS "invoiceId",q.historical_bill_id AS "historicalBillId",q.cheque_number AS "chequeNumber",
+    q.issuing_bank AS "issuingBank",q.drawer_name AS "drawerName",q.amount,q.status,
+    q.received_date::text AS "receivedDate",q.due_date::text AS "dueDate",q.payment_id AS "paymentId",
+    q.deposit_account_id AS "depositAccountId",a.name AS "bankName",
+    q.status='Cleared' AND COALESCE((${clearedCustomerChequeEvidence}),false) AS "verifiedClearance",
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'status',e.next_status,
+      'day',e.effective_date,'actor',e.recorded_by,'own',e.recorded_by=$3,'note',e.note)
+      ORDER BY e.recorded_at,e.id) FROM ars_customer_cheque_events e
+      WHERE e.shop_id=q.shop_id AND e.cheque_id=q.id),'[]'::jsonb) AS events
+    FROM ars_customer_cheques q LEFT JOIN ars_financial_accounts a ON a.shop_id=q.shop_id AND a.id=q.deposit_account_id
+    WHERE q.shop_id=$1 AND q.id=$2`,[shopId,id,actor]);
+  const row=result.rows[0];
+  return row?{...row,amount:Number(row.amount)}:null;
 }

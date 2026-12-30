@@ -33,3 +33,24 @@ test('company settings guard includes all edited fields and refuses stale mounte
  assert.match(settings,/finally\{settingsLock.current=false;setSettingsBusy\(false\);\}/);
  assert.match(settings,/if\(!settingsCanSwitch\(\)\|\|settingsConflict\)return/);
 });
+
+test('native dialogs and shared editors retain light surfaces under a dark host',()=>{
+ const css=readFileSync(new URL('../src/index.css',import.meta.url),'utf8');
+ assert.match(css,/:root\s*\{[^}]*color-scheme:\s*only light/);
+ assert.match(css,/:where\(dialog,\s*\[role="dialog"\]:not\(\.fixed\)\)\s*\{[^}]*background-color:\s*white/);
+ const frame=read('EditorDialogFrame');
+ assert.match(frame,/data-ars-editor/);
+ assert.match(frame,/<header[^>]*bg-white[^>]*text-slate-900/);
+ for(const name of ['ConfirmationDialog','UnsavedEditorDialog']){
+  assert.match(read(name),/<dialog[\s\S]*?className="[^"]*bg-white/,name);
+ }
+});
+
+test('customer, stock and invoice detail share the expandable panel and a short-window scroll fallback',()=>{
+ const css=readFileSync(new URL('../src/index.css',import.meta.url),'utf8');
+ assert.match(read('SidePanelFrame'),/data-ars-panel=\{expanded/);
+ for(const name of ['CustomerEmployeeView','InventoryView','ReportsView']){
+  assert.match(read(name),/<SidePanelFrame\b/,name);
+ }
+ assert.match(css,/@media \(max-height:480px\)[^{]*\{\s*\[data-ars-editor\], \[data-ars-panel\]\s*\{\s*overflow-y:auto/);
+});

@@ -55,14 +55,14 @@ export default function InvoiceSetupPanel({email,setupId,authToken,onBusyChange}
   }
  }
  const button='rounded-lg bg-amber-300 px-3 py-2 font-semibold text-slate-900 disabled:opacity-50';
- return <section className="space-y-3 rounded-xl border border-slate-600 bg-slate-900 p-4 text-sm text-slate-100">
+ return <section className="space-y-3 rounded-xl border border-slate-300 bg-white p-4 text-sm text-slate-900">
   <h4 className="font-semibold">Automatic customer invoices</h4>
   <p className="break-all">Business email <strong>{email}</strong></p>
   <p className="break-all">Setup ID <code>{setupId}</code></p>
   <p>Only new completed sales qualify. Customers must agree to invoice emails and verify their address. Older invoices stay on hold.</p>
-  <label className="block">Current administrator password<input type="password" autoComplete="current-password" maxLength={128} disabled={busy} value={password} onChange={e=>setPassword(e.target.value)} className="mt-1 block w-full rounded bg-slate-800 p-2"/></label>
+  <label className="block">Current administrator password<input type="password" autoComplete="current-password" maxLength={128} disabled={busy} value={password} onChange={e=>setPassword(e.target.value)} className="mt-1 block w-full rounded bg-slate-50 p-2"/></label>
   {!enrolled&&!uncertain&&<>
-   {step==='confirm'&&<label className="block">Email code<input inputMode="numeric" autoComplete="one-time-code" value={code} disabled={busy} maxLength={6} onChange={e=>setCode(e.target.value.replace(/\D/g,''))} className="block w-full rounded bg-slate-800 p-2"/></label>}
+   {step==='confirm'&&<label className="block">Email code<input inputMode="numeric" autoComplete="one-time-code" value={code} disabled={busy} maxLength={6} onChange={e=>setCode(e.target.value.replace(/\D/g,''))} className="block w-full rounded bg-slate-50 p-2"/></label>}
    <label className="block"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/> {step==='enable'?'I approve automatic invoice delivery for this setup ID.':'I authorize this step for the business email shown above.'}</label>
    <button type="button" className={button} disabled={busy||!password||!consent||(step==='confirm'&&code.length!==6)} onClick={()=>void run(step)}>{labels[step]}</button>
    {step!=='request'&&<button type="button" className="ml-3 underline" disabled={busy} onClick={()=>{setStep('request');setChallenge('');setPassword('');setCode('');setConsent(false);setMessage('');}}>Start verification again</button>}

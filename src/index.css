@@ -384,3 +384,178 @@
  #ars-customer-workspace {animation:ars-customer-enter .22s ease-out}
  @keyframes ars-customer-enter {from{opacity:0;translate:26px 0}}
 }
+
+/* Desktop forms are light even when the host window uses a dark theme.
+   Keep the dimming layer separate from the paper and leave forced colors enabled. */
+:root { color-scheme: light; color-scheme: only light; }
+@media screen {
+  :where(dialog, [role="dialog"], form, main) {
+    --ars-ink: #162d43;
+    --ars-rule: #c6d3df;
+    --ars-active: #00675f;
+    color-scheme: light;
+  }
+  :where(dialog, [role="dialog"]:not(.fixed)) {
+    color: #162d43;
+    background-color: white;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+  }
+  /* Low specificity keeps explicit validation and status colors intact. */
+  :where(input:not([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="file"],[type="hidden"]),select,textarea) {
+    color: #162d43;
+    background-color: #fff;
+    border-color: #93a7b9;
+    min-width: 0;
+    max-width: 100%;
+    scroll-margin-block: 1rem;
+  }
+  :where(input,select,textarea):disabled { cursor: not-allowed; }
+  select option,select optgroup { color: #162d43; background-color: white; }
+  :is(dialog,[role="dialog"],main,form) :is(label,fieldset,.grid > *) { min-width: 0; }
+  :is(dialog,[role="dialog"],main,form) :is(input,textarea)::placeholder { color:#5a6c80; opacity:1; }
+  :is(dialog,[role="dialog"],main,form) :is(input,select,textarea):focus-visible {
+    outline:2px solid #1b64b1; outline-offset:1px;
+  }
+  :where(dialog,[role="dialog"]) :where(input:not([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="file"]),select,textarea):disabled {
+    color:#45596e; background-color:#eef2f6; opacity:1;
+  }
+  :is(dialog,[role="dialog"]) :is(footer,.shrink-0.border-t) button:disabled {
+    background:#e5ebf1; color:#495c6f; opacity:1; cursor:not-allowed;
+    box-shadow:inset 0 0 0 1px #cbd5df;
+  }
+  [data-ars-editor] {
+    max-height:min(94dvh,calc(100dvh - 1.75rem));
+    border-top:3px solid var(--ars-active);
+    background:#fff; color:var(--ars-ink);
+  }
+  [data-ars-editor] > header { position:relative; min-width:0; }
+  [data-ars-editor] > form { min-width:0; min-height:0; background:white; }
+  [data-ars-editor] :is(.overflow-y-auto,.overflow-auto),
+  [data-ars-panel] > .overflow-y-auto {
+    min-height:0; scrollbar-gutter:stable; overscroll-behavior:contain; scroll-padding-block:.75rem;
+  }
+  [data-ars-editor] :is(label,fieldset) { overflow-wrap:anywhere; }
+  [data-ars-editor] :is(input,select,textarea):not([type="checkbox"],[type="radio"],[type="file"],[type="range"],[type="color"]) {
+    max-width:100%; min-width:0; border-color:#96aabd; border-radius:.5rem;
+  }
+  [data-ars-editor] > form > :is(footer,.shrink-0.border-t),
+  [data-ars-editor] > footer {
+    flex-wrap:wrap; flex-shrink:0; max-height:32dvh; overflow-y:auto; padding:.625rem 1rem;
+    background:#f7f9fc; border-color:var(--ars-rule);
+  }
+  [data-ars-editor] :is(footer,.shrink-0.border-t) button {
+    min-width:0; max-width:100%; overflow-wrap:anywhere; white-space:normal;
+  }
+  /* Side panels share one readable workspace. Widen only on request. */
+  [data-ars-panel] {
+    color:var(--ars-ink); background:#f3f6fa;
+    border-left:1px solid #d4dfe9; border-top:3px solid var(--ars-active);
+  }
+  [data-ars-panel] > header, #ars-customer-reports > header {
+    min-width:0; max-height:29dvh; overflow-y:auto;
+    padding:.625rem 1rem; gap:.5rem;
+  }
+  [data-ars-panel] > nav { max-height:22dvh; overflow-y:auto; }
+  [data-ars-panel] :where(th,td) { font-variant-numeric:tabular-nums; }
+  [data-ars-panel] :is(div,section).overflow-x-auto { max-width:100%; }
+  #ars-customer-workspace > nav + div { scrollbar-gutter:stable; }
+  #ars-customer-workspace > nav + div table :is(th,td) { padding:.5rem .625rem; }
+  #ars-customer-workspace :is([aria-label="Payment history"],#ars-customer-ledger) { padding:.75rem; }
+  #ars-customer-workspace [hidden] { display:none; }
+  #ars-credit-statement-export { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
+  #ars-credit-statement-export > button { margin:0; }
+  .ars-credit-summary :is(span,strong) { display:block; overflow-wrap:anywhere; }
+  .ars-credit-summary span { font-size:.8rem; font-weight:600; }
+  .ars-credit-summary strong { font-size:1.08rem; font-variant-numeric:tabular-nums; margin-top:.25rem; }
+  .ars-credit-summary progress {
+    appearance:none; flex:1 1 8rem; min-width:0; height:.5rem; border:none;
+    border-radius:1rem; overflow:hidden; background:#e1e8ef; accent-color:var(--ars-active);
+  }
+  .ars-credit-summary progress::-webkit-progress-bar { background:#e1e8ef; }
+  .ars-credit-summary progress::-webkit-progress-value { background:var(--ars-active); }
+  .ars-credit-summary progress::-moz-progress-bar { background:var(--ars-active); }
+  .ars-activity-row {
+    display:grid; grid-template-columns:7rem 5rem minmax(0,1fr) minmax(6rem,auto) minmax(6rem,auto);
+    align-items:center; gap:.5rem; border-top:1px solid #e1e8ef; padding:.55rem 0;
+    font-size:.85rem; overflow-wrap:anywhere;
+  }
+  .ars-activity-status {
+    display:inline-block; width:fit-content; max-width:100%; border-radius:.625rem;
+    padding:.2rem .55rem; font-size:.75rem; font-weight:600; background:#edf2f6; color:#334b62;
+  }
+  .ars-activity-status:is([data-state="Paid"],[data-state="Received"]) { color:#075d47; background:#def5eb; }
+  .ars-activity-status[data-state="Unpaid"] { color:#982939; background:#ffebed; }
+  .ars-activity-status:is([data-state="Partially paid"],[data-state="Reconciliation required"]) { color:#764307; background:#fff1d3; }
+  :is(nav[aria-label="Finance categories"],nav[aria-label="Partner management workspaces"],nav[aria-label="Outstanding workspace"],nav[aria-label="Product editor sections"]) {
+    display:flex; flex-wrap:wrap; gap:.25rem; padding:.375rem; overflow-x:visible;
+  }
+  :is(nav[aria-label="Finance categories"],nav[aria-label="Partner management workspaces"],nav[aria-label="Outstanding workspace"],nav[aria-label="Product editor sections"]) > button {
+    min-width:0; flex:1 1 8rem; padding:.45rem .5rem; gap:.375rem; font-size:.8125rem;
+    white-space:normal; overflow-wrap:anywhere; min-height:2.25rem;
+  }
+  nav[aria-label="Product editor sections"] { max-height:22dvh; overflow-y:auto; }
+  nav[aria-label="Account settings sections"] { max-height:100%; overflow-y:auto; }
+  nav[aria-label="Finance categories"] + div > label { max-width:100%; }
+  nav[aria-label="Finance categories"] + div > label > select { min-width:0; }
+  .ars-balance-totals { grid-template-columns:repeat(5,minmax(0,1fr)); gap:.5rem; }
+  .ars-balance-totals > div { padding:.75rem; overflow-wrap:anywhere; }
+  .ars-balance-totals strong { font-size:1.02rem; font-variant-numeric:tabular-nums; }
+  .ars-balance-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap:.5rem; }
+  .ars-balance-actions > :is(h3,p) { grid-column:1/-1; }
+  .ars-balance-actions > :not([hidden]) ~ :not([hidden]) { margin-top:0; }
+  .ars-balance-actions > button { min-width:0; padding:.55rem .7rem; }
+  @media (max-width:1050px) {
+    .ars-balance-totals { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .ars-balance-totals > div:last-child { grid-column:1/-1; }
+  }
+  @media (max-width:850px) {
+    [data-ars-panel] { width:100%; }
+    .ars-activity-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+    .ars-activity-row > :nth-child(3) { grid-column:1/-1; }
+  }
+  @media (max-width:639px) {
+    nav[aria-label="Account settings sections"] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); max-height:24dvh; gap:.25rem; padding:.375rem; }
+    nav[aria-label="Account settings sections"] button { min-width:0; padding:.375rem; }
+    [data-ars-panel] > nav button { flex:1 1 40%; }
+    #ars-customer-workspace > header { padding:.5rem; }
+  }
+  @media (max-height:740px) {
+    [data-ars-editor] > header { padding-block:.375rem; }
+    [data-ars-editor] > header h2 { font-size:1rem; line-height:1.35; }
+    [data-ars-editor] > header p { font-size:.75rem; }
+    [data-ars-editor] > form > :is(.overflow-y-auto,.overflow-auto) { padding:.625rem .875rem; }
+    [data-ars-editor] :is(fieldset,.grid) { row-gap:.5rem; }
+    [data-ars-editor] :is(.space-y-3,.space-y-4) > :not([hidden]) ~ :not([hidden]) { margin-top:.5rem; }
+    [data-ars-editor] :is(input:not([type="checkbox"],[type="radio"],[type="file"],[type="range"],[type="color"]),select) { padding-block:.375rem; }
+    [data-ars-editor] > form > :is(footer,.shrink-0.border-t) { padding:.5rem .875rem; }
+    [data-ars-editor] footer button { padding-block:.425rem; }
+  }
+  /* At high zoom a single scroll region keeps every action reachable. */
+  @media (max-height:480px), (max-width:480px) {
+    [data-ars-editor], [data-ars-panel] { overflow-y:auto; }
+    [data-ars-editor] > :is(form,header,footer,.flex-1),
+    [data-ars-editor] > form > :is(.flex-1,footer,nav,.shrink-0.border-t),
+    [data-ars-panel] > :is(.flex-1,header,nav) {
+      flex:none; max-height:none; overflow-y:visible;
+    }
+    [data-ars-editor] > form { overflow:visible; }
+  }
+}
+
+@media screen {
+  .ars-receivables { min-width:0; color-scheme:light; overflow-wrap:anywhere; }
+  .ars-receivables strong { font-variant-numeric:tabular-nums; }
+  .ars-receivables :is(th,td) { padding:.6rem .65rem; vertical-align:middle; }
+  .ars-receivables :is(td,th).text-right { white-space:nowrap; }
+  .ars-receivables td:first-child { min-width:10.5rem; }
+  .ars-receivables td:nth-child(2) { min-width:6.75rem; }
+  .ars-receivables td:last-child { min-width:7.5rem; }
+  .ars-receivables tbody tr:hover { background:#f6fafb; }
+  .ars-receivables input[type="search"] { min-width:min(100%,12rem); }
+  @media (max-width:640px) {
+    .ars-receivables { padding:.625rem; }
+    .ars-receivables :is(select,input[type="search"]) { flex:1 1 100%; }
+  }
+}

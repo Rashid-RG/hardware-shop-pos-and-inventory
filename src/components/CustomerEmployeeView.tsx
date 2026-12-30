@@ -1,3 +1,4 @@
+import {CustomerPaymentHistory} from './CustomerPaymentHistory';
 import {useResumeForm} from './WorkspaceResume';
 import {ReturnLabel} from './WorkspaceNavigation';
 import {useDraftParent,useWorkCopy} from './WorkRecovery';
@@ -101,7 +102,7 @@ export default function CustomerEmployeeView({
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [emailPreferencesId,setEmailPreferencesId]=useState<string|null>(null);
   useEffect(()=>setEmailPreferencesId(null),[collectionAuthToken,collectionShopId,currentRole,viewMode]);
-  const [customerFileTab, setCustomerFileTab] = useState<'overview'|'ledger'|'activity'>('overview');
+  const [customerFileTab, setCustomerFileTab] = useState<'overview'|'ledger'|'activity'|'receipts'>('overview');
   useEffect(()=>{if(!selectedCustomerId){setCustomerFileTab('overview');setEmailPreferencesId(null);}},[selectedCustomerId]);
   const [isReportsOpen, setIsReportsOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
@@ -113,7 +114,7 @@ export default function CustomerEmployeeView({
   const [customerHistoryFrom, setCustomerHistoryFrom] = useState('');
   const [customerHistoryTo, setCustomerHistoryTo] = useState('');
   const [customerHistoryType, setCustomerHistoryType] = useState<'all' | 'invoices' | 'payments'>('all');
-  const [balanceFilter, setBalanceFilter] = useState<'all' | 'owing' | 'clear'>('all');
+  const [balanceFilter, setBalanceFilter] = useState<'all' | 'owing' | 'clear' | 'no-credit' | 'at-limit'>('all');
 
 
   // Customer Form states
@@ -148,7 +149,13 @@ export default function CustomerEmployeeView({
   const paymentStorageKey='ars:pending-collection:'+JSON.stringify([paymentDraftOwner,taxConfig.activeShopId]);
   const [pendingCollection,setPendingCollection]=useState<PendingCollection|null>(()=>{try{return JSON.parse(localStorage.getItem(paymentStorageKey)||'null');}catch{return null;}});
   const paymentLock=useRef(false);
+  const accountRequest=useRef<AbortController|null>(null);
+  const [addingAccount,setAddingAccount]=useState(false);
+  const [accountRevision,setAccountRevision]=useState(0);
+  const [newAccountName,setNewAccountName]=useState('');
+  const [createdAccount,setCreatedAccount]=useState('');
   useWorkspaceBlocker(()=>paymentLock.current||isPaymentSubmitting);
+  useWorkspaceBlocker(()=>!!accountRequest.current);
   const [destinationAccountId,setDestinationAccountId]=useState('');
   const [collectionAccounts,setCollectionAccounts]=useState<CollectionAccount[]>([]);
   const [destinationError,setDestinationError]=useState('');
@@ -159,6 +166,7 @@ export default function CustomerEmployeeView({
   const compatibleDestinations=collectionAccounts.filter(a=>a.active&&(paymentMethod==='Cash'?['Office Cash','Representative Cash'].includes(a.kind):paymentMethod==='Bank Transfer'?a.kind==='Bank':false));
   useEffect(()=>{
     setDestinationAccountId('');setCollectionAccounts([]);setDestinationError('');
+    setCreatedAccount('');setNewAccountName('');setAddingAccount(false);
     setRepresentativeBalance(null);setDestinationLoading(false);
     if(!paymentDraft||(!destinationEnabled&&!representativeCollection))return;
     if(representativeCollection&&(!collectionAuthToken||!collectionShopId)){setDestinationError('Representative account access is unavailable.');return;}
@@ -170,7 +178,39 @@ export default function CustomerEmployeeView({
       .catch(error=>{if(!controller.signal.aborted)setDestinationError(error.message||'Unable to load destinations.');})
       .finally(()=>{if(!controller.signal.aborted)setDestinationLoading(false);});
     return ()=>controller.abort();
-  },[paymentDraft?.id,destinationEnabled,representativeCollection,collectionAuthToken,collectionShopId]);
+  },[paymentDraft?.id,destinationEnabled,representativeCollection,collectionAuthToken,collectionShopId,accountRevision]);
+
+  const needsDestination=destinationEnabled&&(paymentMethod==='Cash'||paymentMethod==='Bank Transfer');
+  const destinationKind=paymentMethod==='Cash'?'Office Cash':'Bank';
+  const missingDestination=needsDestination&&!destinationLoading&&!destinationError&&!compatibleDestinations.length;
+  const accountNameTaken=missingDestination&&collectionAccounts.some(a=>a.name.trim().toLowerCase()===newAccountName.trim().toLowerCase());
+  useEffect(()=>()=>{accountRequest.current?.abort();accountRequest.current=null;},
+    [paymentDraft?.id,collectionAuthToken,collectionShopId,currentRole]);
+  // This action creates an empty destination only. Never submit or replay a collection here.
+  const addDestination=async()=>{
+    const name=newAccountName.trim();
+    if(!paymentDraft||paymentDraft.shopId!==collectionShopId||!collectionShopId||!collectionAuthToken||
+       !missingDestination||!name||name.length>120||accountNameTaken||paymentDiscard.request||
+       accountRequest.current||addingAccount||paymentLock.current||isPaymentSubmitting||pendingCollection)return;
+    const controller=new AbortController();
+    accountRequest.current=controller;setAddingAccount(true);
+    try{
+      const response=await fetch('/api/financial-accounts',{
+        method:'POST',headers:{Authorization:'Bearer '+collectionAuthToken,'X-Shop-Id':collectionShopId,'Content-Type':'application/json'},
+        body:JSON.stringify({name,kind:destinationKind}),signal:controller.signal,
+      });
+      const data=await response.json();
+      if(controller.signal.aborted)return;
+      if(response.status!==201||typeof data?.id!=='string'||!data.id||data.name!==name||
+         data.kind!==destinationKind||data.active!==true||data.balance!==0)throw Error();
+      setCollectionAccounts(rows=>[...rows,{id:data.id,name,kind:destinationKind,active:true}]);
+      setNewAccountName('');setDestinationAccountId(data.id);setCreatedAccount(data.id);
+    }catch{
+      if(!controller.signal.aborted)setDestinationError('Account creation unconfirmed. Refresh accounts and check the list before trying again.');
+    }finally{
+      if(accountRequest.current===controller){accountRequest.current=null;setAddingAccount(false);}
+    }
+  };
 
 
   // Employee Form states
@@ -406,7 +446,10 @@ export default function CustomerEmployeeView({
     const matchesText = [c.name, c.id, c.phone, c.email, c.address]
       .some((value) => String(value || '').toLowerCase().includes(normalizedCustomerSearch));
     const matchesBalance = balanceFilter === 'all'
-      || (balanceFilter === 'owing' ? Number(c.creditBalance || 0) > 0 : Number(c.creditBalance || 0) <= 0);
+      || (balanceFilter === 'owing' && Number(c.creditBalance || 0)>0)
+      || (balanceFilter === 'clear' && Number(c.creditBalance || 0)<=0)
+      || (balanceFilter === 'no-credit' && c.id!=='cust-walkin' && Number(c.creditLimit||0)<=0)
+      || (balanceFilter === 'at-limit' && Number(c.creditLimit||0)>0 && Number(c.creditBalance||0)>=Number(c.creditLimit));
     return matchesText && matchesBalance;
   });
   const owingCustomers = customers.filter(c=>Number(c.creditBalance || 0)>0);
@@ -460,6 +503,9 @@ export default function CustomerEmployeeView({
         payment.customerId === selectedCustomer.id && matchesShop(payment.shopId))
     : [];
 
+  const profileLimit=Number(selectedCustomer?.creditLimit||0);
+  const profileDebt=Number(selectedCustomer?.creditBalance||0);
+  const profileUsage=profileLimit>0?Math.max(0,profileDebt)/profileLimit*100:null;
   const selectedInvoice = selectedInvoices.find((invoice) => invoice.id === selectedInvoiceId);
   const selectedRefundRecovery=selectedInvoice&&collectionShopId&&selectedInvoice.shopId===collectionShopId?refundRecoveryState(collectionShopId,selectedInvoice.id).state:'clear';
   const invoiceCollectionSummary=(tx:SalesTransaction)=>{
@@ -469,33 +515,38 @@ export default function CustomerEmployeeView({
       const paid=tx.paymentStatus==='UNPAID'?0:Math.min(total,Math.max(0,Number(tx.cashReceived??total)));
       return {status:paid>=total?'Paid':paid>0?'Partially paid':'Unpaid',paid,balance:Math.max(0,total-paid),uncertain:false};
     }
-    const uncertain=selectedPayments.some(p=>!p.invoiceId)||(['Super Admin','Store Manager'].includes(currentRole)&&!returnHistoryState.history);
+    const incomplete=selectedPayments.some(p=>!p.invoiceId)||(['Super Admin','Store Manager'].includes(currentRole)&&!returnHistoryState.history);
     const paid=Math.round(selectedPayments.filter(p=>p.invoiceId===tx.id).reduce((sum,p)=>sum+Number(p.amount),0)*100)/100;
     const returned=invoiceReturnReduction(tx,returnHistoryState.history);
     const balance=Math.max(0,Math.round((total-paid-returned)*100)/100);
-    return {status:uncertain?'Reconciliation required':balance===0?'Paid':paid>0?'Partially paid':'Unpaid',paid,balance,uncertain};
+    const uncertain=incomplete||Math.round((total-paid-returned)*100)<0;
+    const settled=returned>0?(paid>0?'Paid + return':'Returned'):'Paid';
+    return {status:uncertain?'Reconciliation required':balance===0?settled:paid>0?'Partially paid':'Unpaid',paid,balance,returned,uncertain};
   };
   const selectedCollectionSummary=selectedInvoice?invoiceCollectionSummary(selectedInvoice):null;
   const selectedMixedSummary=selectedInvoice?readCheckoutPaymentSummary(selectedInvoice.wholesaleMeta?.checkoutPaymentSummary,selectedInvoice.total):undefined;
   const normalizedHistorySearch = customerHistorySearch.trim().toLowerCase();
-  const historyRows = [
-    ...(customerHistoryType === 'payments' ? [] : selectedInvoices.map((tx) => ({
+  const activityRows = [
+    ...(selectedInvoices.map((tx) => ({
       id: tx.id, type: 'Invoice' as const, date: tx.date, reference: tx.invoiceNumber,
       description: `${tx.items.length} product line(s) · ${tx.paymentMethod}`,
       amount: Number(tx.total || 0), status: invoiceCollectionSummary(tx).status,
     }))),
-    ...(customerHistoryType === 'invoices' ? [] : selectedPayments.map((payment) => ({
+    ...(selectedPayments.map((payment) => ({
       id: payment.id, type: 'Payment' as const, date: payment.date,
-      reference: payment.invoiceId ? selectedInvoices.find(tx=>tx.id===payment.invoiceId)?.invoiceNumber || payment.invoiceId : payment.paymentMethod, description: payment.note || 'Credit repayment',
+      reference: payment.invoiceId ? selectedInvoices.find(tx=>tx.id===payment.invoiceId)?.invoiceNumber || payment.invoiceId : payment.paymentMethod, description: [payment.paymentMethod, payment.note].filter(Boolean).join(' · ') || 'Credit repayment',
       amount: Number(payment.amount || 0), status: returnHistoryState.history?.refunds.some(r=>r.paymentId===payment.id&&r.shopId===payment.shopId&&r.customerId===payment.customerId)?'Refunded collection':'Received',
     }))),
-  ].filter((row) => {
+  ].sort((left, right) => String(right.date).localeCompare(String(left.date)));
+  const historyRows = activityRows.filter((row) => {
+    if(customerHistoryType==='payments'&&row.type!=='Payment')return false;
+    if(customerHistoryType==='invoices'&&row.type!=='Invoice')return false;
     const date = reportDay(row.date);
     const text = [row.reference, row.description, row.status, row.type].join(' ').toLowerCase();
     return (!customerHistoryFrom || date >= customerHistoryFrom)
       && (!customerHistoryTo || date <= customerHistoryTo)
       && (!normalizedHistorySearch || text.includes(normalizedHistorySearch));
-  }).sort((left, right) => String(right.date).localeCompare(String(left.date)));
+  });
 
   const openCustomerFile = (customerId: string,section:'overview'|'ledger'|'email'='overview') => {
     setCustomerFileTab(section==='ledger'?'ledger':'overview');
@@ -573,7 +624,7 @@ export default function CustomerEmployeeView({
   const collectionAmount=Number(paymentAmount);
   const validCollectionAmount=Number.isFinite(collectionAmount)&&collectionAmount>0&&collectionAmount<=collectionMaximum&&Math.abs(collectionAmount*100-Math.round(collectionAmount*100))<1e-6;
   const collectionDestinationReady=representativeCollection ? paymentMethod==='Cash'&&!destinationLoading&&compatibleDestinations.some(a=>a.id===destinationAccountId) : !(destinationEnabled&&['Cash','Bank Transfer'].includes(paymentMethod))||(!destinationLoading&&compatibleDestinations.some(a=>a.id===destinationAccountId));
-  const collectionReady=validCollectionAmount&&collectionDestinationReady&&(hasUnallocatedCollections||!!selectedCollectionInvoice)&&!!paymentDate&&paymentDate<=reportDay(new Date());
+  const collectionReady=!addingAccount&&validCollectionAmount&&collectionDestinationReady&&(hasUnallocatedCollections||!!selectedCollectionInvoice)&&!!paymentDate&&paymentDate<=reportDay(new Date());
 
   const openCustomerPayment=(customer:Customer,invoiceId='')=>{
     if(paymentDraft||pendingCollection||paymentLock.current||paymentDiscard.request||customer.id==='cust-walkin')return;
@@ -581,9 +632,9 @@ export default function CustomerEmployeeView({
     paymentInitial.current={invoiceId,date};
     setPaymentDraft(customer);setPaymentInvoiceId(invoiceId);setPaymentAmount('');setPaymentMethod('Cash');setPaymentDate(date);setPaymentNote('');setDestinationAccountId('');
   };
-  const paymentDirty=!!paymentDraft&&(paymentInvoiceId!==paymentInitial.current.invoiceId||paymentDate!==paymentInitial.current.date||paymentAmount!==''||paymentMethod!=='Cash'||paymentNote!==''||(!representativeCollection&&destinationAccountId!==''));
+  const paymentDirty=!!paymentDraft&&(!!newAccountName.trim()||paymentInvoiceId!==paymentInitial.current.invoiceId||paymentDate!==paymentInitial.current.date||paymentAmount!==''||paymentMethod!=='Cash'||paymentNote!==''||(!representativeCollection&&destinationAccountId!==''));
   const closePaymentEditor=async()=>{
-    if(!paymentDraft||pendingCollection||isPaymentSubmitting||paymentLock.current||paymentDiscard.request)return;
+    if(!paymentDraft||pendingCollection||isPaymentSubmitting||paymentLock.current||accountRequest.current||paymentDiscard.request)return;
     // Financial recording must remain an explicit Save or Save & Print action.
     // A close prompt must never submit a payment or discard a preserved request.
     if(paymentDirty&&!await paymentDiscard.ask({title:'Discard unrecorded payment?',message:'These payment details have not been recorded. Keep editing to record the payment using Save Payment or Save & Print Receipt. Discarding this form does not change customer balances.',confirmLabel:'Discard draft',destructive:true}))return;
@@ -620,7 +671,7 @@ export default function CustomerEmployeeView({
 
   const handleSubmitCreditPayment = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!paymentDraft || isPaymentSubmitting || paymentLock.current || pendingCollection || paymentDiscard.request) return;
+    if (!paymentDraft || isPaymentSubmitting || paymentLock.current || accountRequest.current || pendingCollection || paymentDiscard.request) return;
     const amount = Number(paymentAmount);
     if(!hasUnallocatedCollections&&!selectedCollectionInvoice){notify.warning('Select an unpaid invoice.');return;}
     if(!Number.isFinite(amount)||amount>collectionMaximum){notify.warning('Payment exceeds the outstanding balance.');return;}
@@ -710,6 +761,8 @@ export default function CustomerEmployeeView({
               <option value="all">All customers</option>
               <option value="owing">Outstanding</option>
               <option value="clear">No outstanding</option>
+              <option value="no-credit">No credit limit</option>
+              <option value="at-limit">At or over credit limit</option>
             </select>
 
             <button type="button" id="ars-open-customer-reports" onClick={() => setIsReportsOpen(true)}
@@ -825,7 +878,7 @@ export default function CustomerEmployeeView({
                   <details className="mt-2 rounded-lg border border-slate-100 bg-slate-50/80 p-2 space-y-2">
                     <summary className="cursor-pointer rounded-lg px-2 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-2">Credit actions &amp; recent payments</summary>
                     <div className="mt-2 space-y-2">
-                    <p className="text-xs text-slate-600">Credit limit is the approved borrowing limit for this shop. Outstanding balance is the amount currently owed.</p>
+                    <p className="text-xs text-slate-600">A zero limit stops new credit. Existing bills stay payable. Cash sales and collections remain available.</p>
                     {canOnboard&&<div className="flex items-center gap-2">
                       <input
                         type="number"
@@ -867,13 +920,13 @@ export default function CustomerEmployeeView({
                 )}
               </div>
 
-              <div hidden={!cards} className="mt-auto flex items-center justify-between gap-2 pt-4">
-              <span className="text-xs text-slate-600">{c.purchaseCount} purchases</span>
+              {cards&&<div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-3">
+              <span className="text-xs text-slate-600">{c.purchaseCount} {c.purchaseCount===1?'purchase':'purchases'}</span>
               <button type="button" onClick={() => openCustomerFile(c.id)}
                 className="rounded-lg bg-[#182a45] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#294264] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700">
                 Open customer file
               </button>
-              </div>
+              </div>}
             </div>
           ))}
 
@@ -904,7 +957,7 @@ export default function CustomerEmployeeView({
             <div className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">
               <p className="text-xs font-bold uppercase tracking-wide text-indigo-700">Customer file</p>
               <h2 className="text-lg font-bold text-slate-900">{selectedCustomer.name}</h2>
-              <p className="text-xs text-slate-500">Customer ID: {selectedCustomer.id}</p>
+              <details className="text-xs text-slate-600"><summary className="w-fit cursor-pointer">Customer ID</summary>{selectedCustomer.id}</details>
             </div>
               {canOnboard && selectedCustomer.id !== 'cust-walkin' && (
                 <button type="button" onClick={() => beginCustomerEdit(selectedCustomer)}
@@ -917,23 +970,54 @@ export default function CustomerEmployeeView({
               <ReturnLabel destination="customers"/>
             </button>
           </header>
-          <nav aria-label="Customer file sections" className="flex shrink-0 gap-2 overflow-x-auto border-b bg-white px-3 py-2">{([["overview","Overview"],["ledger","Account ledger"],["activity","Invoices & payments"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={customerFileTab===id} onClick={()=>setCustomerFileTab(id)} className={customerFileTab===id?"rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white":"rounded-lg px-3 py-2 text-xs font-semibold text-slate-600"}>{label}</button>)}</nav>
+          <nav aria-label="Customer file sections" className="flex shrink-0 flex-wrap gap-2 border-b bg-white px-3 py-2">{([["overview","Overview"],["ledger","Account ledger"],["activity","Invoices & payments"],["receipts","Payment history"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={customerFileTab===id} onClick={()=>setCustomerFileTab(id)} className={customerFileTab===id?"rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white":"rounded-lg px-3 py-2 text-xs font-semibold text-slate-600"}>{label}</button>)}</nav>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-4">
             <div className="mx-auto max-w-7xl space-y-3">
-              <div hidden={customerFileTab!=="overview"} className="space-y-3"><div className="rounded-xl border bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-2"><strong>Credit used · {formatMoney(Number(selectedCustomer.creditBalance||0))} of {formatMoney(Number(selectedCustomer.creditLimit||0))}</strong>{emailBadge(selectedCustomer)}</div>
-              <progress className="mt-3 h-2 w-full accent-[#182a45]" aria-label="Credit used" max={Math.max(1,Number(selectedCustomer.creditLimit||0))} value={Math.max(0,Number(selectedCustomer.creditBalance||0))}/></div>
-              <section className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div hidden={customerFileTab!=="overview"} className="space-y-3">
+                <section aria-label="Credit overview" className="ars-credit-summary rounded-xl border bg-white p-3">
+                  <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                    <div><span>Outstanding balance</span><strong className={profileDebt>0?'text-rose-800':'text-slate-900'}>{formatMoney(profileDebt)}</strong></div>
+                    <div><span>Available credit</span><strong className="text-teal-800">{formatMoney(Math.max(0,profileLimit-Math.max(0,profileDebt)))}</strong></div>
+                    <div><span>Credit limit</span><strong>{formatMoney(profileLimit)}</strong></div>
+                    <button type="button" onClick={()=>setCustomerFileTab('receipts')} className="rounded-lg bg-teal-50 px-3 py-2 text-left text-teal-900 hover:bg-teal-100">
+                      <span>{selectedPayments.length} payment {selectedPayments.length===1?'record':'records'}</span>
+                      <strong>Payment history →</strong>
+                    </button>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-semibold">
+                    {profileUsage===null?<span>No new credit · cash sales and collections available</span>:<>
+                      <span>{profileUsage.toFixed(1)}% credit used</span>
+                      <progress aria-label="Credit used" max={100} value={Math.min(profileUsage,100)} />
+                      {profileDebt>profileLimit&&<span className="text-rose-800">Over limit by {formatMoney(profileDebt-profileLimit)}</span>}
+                    </>}
+                  </div>
+                </section>
+                <section className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div><p className="text-xs text-slate-500">Phone</p><p className="break-words font-semibold">{selectedCustomer.phone || 'Not provided'}</p></div>
-                <div><p className="text-xs text-slate-500">Email</p><p className="break-words font-semibold">{selectedCustomer.email || 'Not provided'}</p>{canOnboard&&collectionAuthToken&&collectionShopId&&selectedCustomer.shopId===collectionShopId&&selectedCustomer.id!=='cust-walkin'&&<button type="button" onClick={()=>setEmailPreferencesId(selectedCustomer.id)} className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800">Email preferences</button>}</div>
+                <div><p className="text-xs text-slate-500">Email</p><div className="my-1">{emailBadge(selectedCustomer)}</div><p className="break-words font-semibold">{selectedCustomer.email || 'Not provided'}</p>{canOnboard&&collectionAuthToken&&collectionShopId&&selectedCustomer.shopId===collectionShopId&&selectedCustomer.id!=='cust-walkin'&&<button type="button" onClick={()=>setEmailPreferencesId(selectedCustomer.id)} className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800">Email preferences</button>}</div>
                 <div><p className="text-xs text-slate-500">Address</p><p className="break-words font-semibold">{selectedCustomer.address || 'Not provided'}</p></div>
-                <div><p className="text-xs text-slate-500">Recorded purchases</p><p className="font-semibold">{selectedInvoices.length} invoices</p></div>
+                <div><p className="text-xs text-slate-500">Recorded purchases</p><p className="font-semibold">{selectedInvoices.length} {selectedInvoices.length===1?'invoice':'invoices'}</p></div>
               </section>
-              <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="rounded-xl border border-slate-200 bg-white p-4"><p className="text-xs text-slate-500">Credit limit</p><p className="mt-1 text-lg font-bold">{formatMoney(Number(selectedCustomer.creditLimit || 0))}</p></div>
-                <div className="rounded-xl border border-slate-200 bg-white p-4"><p className="text-xs text-slate-500">Outstanding balance</p><p className="mt-1 text-lg font-bold text-rose-700">{formatMoney(Number(selectedCustomer.creditBalance || 0))}</p></div>
-                <div className="rounded-xl border border-slate-200 bg-white p-4"><p className="text-xs text-slate-500">Recorded credit payments</p><p className="mt-1 text-lg font-bold">{formatMoney(selectedPayments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0))}</p></div>
-              </section>
+                <section aria-label="Recent customer activity" className="rounded-xl border bg-white p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-bold">Recent activity</h3>
+                    <button type="button" className="rounded-lg border px-3 py-2 text-xs font-semibold text-teal-800"
+                      onClick={()=>{setCustomerHistorySearch('');setCustomerHistoryFrom('');setCustomerHistoryTo('');setCustomerHistoryType('all');setCustomerFileTab('activity');}}>View all activity →</button>
+                  </div>
+                  {!activityRows.length&&<p className="text-sm text-slate-600">No invoices or credit payments recorded.</p>}
+                  {activityRows.slice(0,5).map(row=><div key={row.type+'-'+row.id} className="ars-activity-row">
+                    <span>{reportDay(row.date)}</span><strong>{row.type}</strong><span>{row.reference}</span>
+                    <span className="ars-activity-status" data-state={row.status}>{row.status}</span>
+                    <strong className="text-right tabular-nums">{formatMoney(row.amount)}</strong>
+                  </div>)}
+                </section>
               </div>
+              {customerFileTab==='receipts'&&<div key={JSON.stringify([collectionShopId,selectedCustomer.id,currentRole])}>
+                <CustomerPaymentHistory
+                customer={selectedCustomer} shopId={collectionShopId} settings={taxConfig}
+                token={destinationEnabled?collectionAuthToken:undefined}
+                invoices={selectedInvoices} payments={selectedPayments} returns={returnHistoryState.history}
+                receipt={openPaymentReceipt}/></div>}
               <div hidden={customerFileTab!=="ledger"} key={selectedCustomer.id}>
                 <CustomerLedgerPanel customer={selectedCustomer} settings={taxConfig}
                   invoices={selectedInvoices} payments={selectedPayments} authToken={['Super Admin','Store Manager'].includes(currentRole)?collectionAuthToken:undefined} shopId={collectionShopId} returnHistory={returnHistoryState.history} returnHistoryError={returnHistoryState.error} />
@@ -980,7 +1064,7 @@ export default function CustomerEmployeeView({
                             </button>
                           ) : row.reference}</td>
                           <td className="p-3">{row.description}</td>
-                          <td className="p-3">{row.status}</td>
+                          <td className="p-3"><span className="ars-activity-status" data-state={row.status}>{row.status}</span></td>
                           <td className="p-3 text-right font-semibold">{formatMoney(row.amount)}</td>
                           <td className="p-3">{row.type==='Payment'&&<div className="flex flex-wrap gap-2"><button type="button" onClick={()=>void openPaymentReceipt(row.id,'print')} className="rounded border px-2 py-1 text-xs font-semibold">Reprint</button><button type="button" onClick={()=>void openPaymentReceipt(row.id,'download')} className="rounded border px-2 py-1 text-xs font-semibold">PDF</button></div>}</td>
                         </tr>
@@ -1030,7 +1114,7 @@ export default function CustomerEmployeeView({
                     {selectedCollectionSummary&&<div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2"><strong>Payment status: {selectedCollectionSummary.status}</strong>
                       {!selectedCollectionSummary.uncertain&&selectedCollectionSummary.balance>0&&selectedInvoice.paymentMethod==='Credit Account'&&selectedCustomer&&<button type="button" onClick={()=>openCustomerPayment(selectedCustomer,selectedInvoice.id)} className="rounded bg-emerald-700 px-3 py-2 text-xs font-bold text-white">Record payment for this invoice</button>}</div>
-                      {selectedCollectionSummary.uncertain?<p className="mt-2 text-xs text-amber-800">Exact invoice balance requires reconciliation or verified return history. Refresh customer records.</p>:selectedInvoice.status!=='Refunded'&&<div className="mt-2 grid grid-cols-2 gap-2 text-sm"><p>Collected: <strong>{formatMoney(selectedCollectionSummary.paid)}</strong></p><p>Outstanding: <strong>{formatMoney(selectedCollectionSummary.balance)}</strong></p></div>}
+                      {selectedCollectionSummary.uncertain?<p className="mt-2 text-xs text-amber-800">Exact invoice balance requires reconciliation or verified return history. Refresh customer records.</p>:selectedInvoice.status!=='Refunded'&&<div className="mt-2 grid grid-cols-2 gap-2 text-sm"><p>Collected: <strong>{formatMoney(selectedCollectionSummary.paid)}</strong></p>{!!selectedCollectionSummary.returned&&<p>Return credit <strong>{formatMoney(selectedCollectionSummary.returned)}</strong></p>}<p>Outstanding: <strong>{formatMoney(selectedCollectionSummary.balance)}</strong></p></div>}
                     </div>}
                     {destinationEnabled&&collectionAuthToken&&collectionShopId&&selectedInvoice.shopId===collectionShopId&&onRefreshAfterRefund&&(selectedRefundRecovery==='pending'||(selectedInvoice.status==='Completed'&&selectedInvoice.paymentMethod==='Credit Account'&&((selectedMixedSummary&&(selectedMixedSummary.cash>0||selectedMixedSummary.bankTransfer>0))||selectedPayments.some(p=>p.invoiceId===selectedInvoice.id))))&&<MixedInvoiceRefundPanel key={JSON.stringify([paymentDraftOwner,collectionShopId,selectedInvoice.id])} invoice={selectedInvoice} token={collectionAuthToken} shopId={collectionShopId} onRefresh={onRefreshAfterRefund} recoveryOnly={selectedInvoice.status!=='Completed'||selectedInvoice.paymentMethod!=='Credit Account'||!((selectedMixedSummary&&(selectedMixedSummary.cash>0||selectedMixedSummary.bankTransfer>0))||selectedPayments.some(p=>p.invoiceId===selectedInvoice.id))}/>}
                   </section>
@@ -1092,35 +1176,41 @@ export default function CustomerEmployeeView({
       {paymentDiscard.request&&<ConfirmationDialog request={paymentDiscard.request} onDecision={paymentDiscard.settle}/>}
       {paymentDraft && !pendingCollection && createPortal(
         <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 z-[120]">
-          <EditorDialogFrame compact title="Record customer payment" subtitle={paymentDraft.name+' · Record money already received.'} section="Customer accounts" closeLabel="Close customer payment" busy={isPaymentSubmitting} onClose={()=>void closePaymentEditor()}>
+          <EditorDialogFrame title="Record customer payment" subtitle={paymentDraft.name+' · Record money already received.'} section="Customer accounts" closeLabel="Close customer payment" busy={isPaymentSubmitting||addingAccount} onClose={()=>void closePaymentEditor()}>
             <form id="ars-customer-payment-editor" onSubmit={handleSubmitCreditPayment} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
-              <fieldset disabled={isPaymentSubmitting} className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
-              <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2">
-                <div><p className="text-xs text-slate-600">Account outstanding</p><strong className="block break-words text-lg text-slate-900">{formatMoney(Number(paymentDraft.creditBalance||0))}</strong></div>
-                <div><p className="text-xs text-slate-600">Maximum for this payment</p><strong className="block break-words text-lg text-slate-900">{formatMoney(Math.max(0,collectionMaximum))}</strong></div>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-py-4 px-4 py-3">
+              <fieldset disabled={isPaymentSubmitting} className="min-w-0 space-y-3">
+              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 md:grid-cols-4">
+                <div><p className="text-xs text-slate-600">Customer outstanding</p><strong className="block break-words text-lg text-slate-900">{formatMoney(Number(paymentDraft.creditBalance||0))}</strong></div>
+                <div><p className="text-xs text-slate-600">Payment maximum</p><strong className="block break-words text-lg text-slate-900">{!hasUnallocatedCollections&&!selectedCollectionInvoice?'Select an invoice':formatMoney(Math.max(0,collectionMaximum))}</strong></div>
+                <div><p className="text-xs text-slate-600">Est. customer balance</p><strong className="block break-words text-lg text-emerald-800">{validCollectionAmount?formatMoney(Number(paymentDraft.creditBalance||0)-collectionAmount):'—'}</strong></div>
+                <div><p className="text-xs text-slate-600">Est. invoice balance</p><strong className="block break-words text-lg text-emerald-800">{validCollectionAmount&&!hasUnallocatedCollections&&selectedCollectionInvoice?formatMoney(selectedCollectionInvoice.balance-collectionAmount):'—'}</strong></div>
               </div>
 
-              <div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="min-w-0">
                 {hasUnallocatedCollections?<p role="status" className="mb-2 rounded bg-amber-50 p-2 text-amber-900">Historical payments are not allocated to invoices. Record against the customer account until reconciled.</p>:<>
                   <label htmlFor="collection-invoice" className="block font-semibold mb-1">Outstanding invoice *</label>
-                  <select id="collection-invoice" required value={paymentInvoiceId} onChange={e=>{setPaymentInvoiceId(e.target.value);setPaymentAmount('');}} className="mb-2 w-full rounded border p-2">
+                  <select id="collection-invoice" required value={paymentInvoiceId} onChange={e=>{setPaymentInvoiceId(e.target.value);setPaymentAmount('');}} className="w-full rounded-lg border border-slate-300 p-2">
                     <option value="">Select an invoice</option>
                     {[...collectibleInvoices].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(tx=><option key={tx.id} value={tx.id}>{tx.number} · {reportDay(tx.date)} · {formatMoney(tx.balance)}</option>)}
                   </select>
-                  {selectedCollectionInvoice&&<p className="mb-2 font-semibold">Invoice outstanding: {formatMoney(selectedCollectionInvoice.balance)}</p>}
                 </>}
                 {!hasUnallocatedCollections&&!collectibleInvoices.length&&<p role="status" className="mb-2 rounded bg-amber-50 p-2 text-amber-900">No collectible invoice found. Reconcile the account before recording a payment.</p>}
-                <label htmlFor="collection-amount" className="block text-slate-700 font-semibold mb-1">Amount *</label>
-                <input id="collection-amount" type="number" min="0.01" max={collectionMaximum} step="0.01" value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 font-mono" required />
-                <div className="mt-2 flex flex-wrap gap-2">{collectionMaximum>0&&<button type="button" onClick={()=>setPaymentAmount(collectionMaximum.toFixed(2))} className="rounded border border-indigo-200 px-3 py-1.5 font-semibold text-indigo-700">Pay maximum · {formatMoney(collectionMaximum)}</button>}</div>
-                {paymentAmount!==''&&!validCollectionAmount&&<p role="alert" className="mt-2 text-rose-700">Enter a valid amount up to {formatMoney(Math.max(0,collectionMaximum))}, with at most two decimal places.</p>}
-                {validCollectionAmount&&<div className="mt-2 grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2"><div><span className="block text-slate-500">Account remaining (estimate)</span><strong>{formatMoney(Number(paymentDraft.creditBalance||0)-collectionAmount)}</strong></div>{!hasUnallocatedCollections&&selectedCollectionInvoice&&<div><span className="block text-slate-500">Invoice remaining</span><strong>{formatMoney(selectedCollectionInvoice.balance-collectionAmount)}</strong></div>}</div>}
               </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="min-w-0">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-1">
+                <label htmlFor="collection-amount" className="font-semibold text-slate-700">Amount (Rs.) *</label>
+                {collectionMaximum>0&&<button type="button" onClick={()=>setPaymentAmount(collectionMaximum.toFixed(2))} className="font-semibold text-blue-800 underline underline-offset-2">Pay maximum</button>}
+                </div>
+                <input id="collection-amount" type="number" min="0.01" max={collectionMaximum} step="0.01" value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 font-mono" required />
+                {paymentAmount!==''&&!validCollectionAmount&&<p role="alert" className="mt-2 text-rose-700">Enter a valid amount up to {formatMoney(Math.max(0,collectionMaximum))}, with at most two decimal places.</p>}
+              </div>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-4">
                 <div>
                   <label htmlFor="collection-method" className="block text-slate-700 font-semibold mb-1">Method</label>
-                  <select id="collection-method" value={paymentMethod} onChange={(e) => {setPaymentMethod(e.target.value);setDestinationAccountId('');}} className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500">
+                  <select id="collection-method" disabled={addingAccount} value={paymentMethod} onChange={(e) => {setPaymentMethod(e.target.value);setDestinationAccountId('');setNewAccountName('');setCreatedAccount('');}} className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500">
                     <option>Cash</option>
                     {!representativeCollection&&<><option>Bank Transfer</option><option>Credit Card</option><option>QR Code</option></>}
                   </select>
@@ -1129,27 +1219,52 @@ export default function CustomerEmployeeView({
                   <label htmlFor="collection-date" className="block text-slate-700 font-semibold mb-1">Date</label>
                   <input id="collection-date" type="date" required max={reportDay(new Date())} value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 font-mono" />
                 </div>
+              {representativeCollection&&<div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1"><p className="font-semibold">Your assigned cash account</p>{destinationLoading?<p role="status">Loading account…</p>:destinationError?<p role="alert" className="text-red-700">{destinationError}</p>:compatibleDestinations.length?<><p>{compatibleDestinations[0].name}</p><p>Recorded cash held: {formatMoney(representativeBalance??0)}</p><p className="text-xs text-slate-500">Cash will be posted automatically to your assigned account.</p></>:<p className="text-amber-800">Ask a Super Admin to link your account before collecting.</p>}</div>}
+                {needsDestination&&<div className="min-w-0 sm:col-span-2">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label htmlFor="collection-destination" className="font-semibold text-slate-700">Received into *</label>
+                    <button type="button" disabled={destinationLoading||addingAccount} onClick={()=>setAccountRevision(r=>r+1)}
+                      className="text-xs font-semibold text-blue-800 underline underline-offset-2 disabled:opacity-50">Refresh accounts</button>
+                  </div>
+                  <select id="collection-destination" required disabled={destinationLoading||!!destinationError||missingDestination||addingAccount}
+                    value={destinationAccountId} onChange={e=>{setDestinationAccountId(e.target.value);setCreatedAccount('');}}
+                    className="w-full rounded-lg border border-slate-300 p-2 disabled:bg-slate-50">
+                    <option value="">{destinationLoading?'Loading accounts…':destinationError?'Refresh required':missingDestination?
+                      (paymentMethod==='Cash'?'No active cash account':'No active bank account'):'Select financial account'}</option>
+                    {compatibleDestinations.map(a=><option key={a.id} value={a.id}>{a.name} · {a.kind}</option>)}
+                  </select>
+                  {createdAccount&&<p role="status" className="mt-1 text-xs text-emerald-800">Account created and selected. Payment still unsaved.</p>}
+                </div>}
               </div>
-
-              {representativeCollection&&<div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1"><p className="font-semibold">Your assigned cash account</p>{destinationLoading?<p role="status">Loading account…</p>:destinationError?<p role="alert" className="text-red-700">{destinationError}</p>:compatibleDestinations.length?<><p>{compatibleDestinations[0].name}</p><p>Recorded cash held: {formatMoney(representativeBalance??0)}</p><p className="text-xs text-slate-500">Cash will be posted automatically to your assigned account.</p></>:<p className="text-amber-800">Ask a Super Admin to link your account before collecting.</p>}</div>}
-              {destinationEnabled&&['Cash','Bank Transfer'].includes(paymentMethod)&&<div>
-                <label htmlFor="collection-destination" className="block text-slate-500 font-semibold mb-1">Received into *</label>
-                <select id="collection-destination" required disabled={destinationLoading||isPaymentSubmitting} value={destinationAccountId} onChange={e=>setDestinationAccountId(e.target.value)} className="w-full rounded border p-2">
-                  <option value="">{destinationLoading?'Loading accounts…':'Select financial account'}</option>
-                  {compatibleDestinations.map(a=><option key={a.id} value={a.id}>{a.name} · {a.kind}</option>)}
-                </select>
-                {destinationError?<p role="alert" className="text-red-700 text-xs">{destinationError}</p>:!destinationLoading&&!compatibleDestinations.length?<p className="text-xs text-amber-800">Create a matching active account in Accounting before collecting.</p>:null}
-              </div>}
+              {needsDestination&&destinationError&&<p role="alert" className="rounded-lg bg-rose-50 p-2 text-rose-800">{destinationError}</p>}
+              {missingDestination&&<section aria-label="Set up receiving account" className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2">
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-0 flex-auto basis-48">
+                    <label className="mb-1 block font-semibold text-slate-900" htmlFor="new-destination">New {destinationKind} account name</label>
+                    <input id="new-destination" maxLength={120} value={newAccountName} disabled={addingAccount}
+                      onChange={e=>setNewAccountName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')e.preventDefault();}}
+                      placeholder={paymentMethod==='Cash'?'e.g. Main Cash':'e.g. Business Bank'}
+                      className="w-full rounded-lg border border-slate-300 bg-white p-2"/>
+                  </div>
+                  <button type="button" className="rounded-lg bg-[#182a45] px-4 py-2 font-semibold text-white disabled:opacity-50"
+                    disabled={addingAccount||!newAccountName.trim()||accountNameTaken} onClick={()=>void addDestination()}>
+                    {addingAccount?'Creating…':'Create & select'}
+                  </button>
+                </div>
+                {accountNameTaken&&<p role="alert" className="mt-1 text-rose-800">That account name is already in use.</p>}
+                <p className="mt-1 text-xs text-amber-950">Starts at Rs. 0.00. This creates an account only. Manage accounts in Accounting → Cash &amp; banking → Financial accounts.</p>
+              </section>}
               <div>
                 <label htmlFor="collection-note" className="block text-slate-700 font-semibold mb-1">Note</label>
                 <input id="collection-note" value={paymentNote} onChange={(e) => setPaymentNote(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500" placeholder="Receipt no, memo..." />
               </div>
 
               </fieldset>
-              <footer className="shrink-0 border-t border-slate-200 bg-white p-4">
-                <p role="status" className="mb-2 text-xs text-slate-600">{paymentDirty?'Unrecorded payment details':'No payment details entered'} · Balance changes only after a confirmed payment.</p>
+              </div>
+              <footer className="shrink-0 border-t border-slate-200 bg-white px-4 py-3">
+                <p role="status" className="mb-2 text-xs text-slate-600">{paymentDirty?'Unrecorded payment details':'No payment details entered'} · {pendingCollection?'Check the previous payment before saving.':!selectedCollectionInvoice&&!hasUnallocatedCollections?'Select an outstanding invoice.':!validCollectionAmount?'Enter a valid amount.':!collectionDestinationReady?'Check the receiving account.':!paymentDate||paymentDate>reportDay(new Date())?'Check the payment date.':'Confirm the amount and account before saving.'}</p>
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" disabled={isPaymentSubmitting} onClick={()=>void closePaymentEditor()} className="flex-1 rounded-lg bg-slate-100 px-3 py-2.5 text-sm font-semibold text-slate-700">Cancel</button>
+                  <button type="button" disabled={isPaymentSubmitting||addingAccount} onClick={()=>void closePaymentEditor()} className="flex-1 rounded-lg bg-slate-100 px-3 py-2.5 text-sm font-semibold text-slate-700">Cancel</button>
                   <button type="submit" disabled={!!pendingCollection || isPaymentSubmitting || !collectionReady} className="flex-1 rounded-lg bg-[#182a45] px-3 py-2.5 text-sm font-semibold text-white disabled:opacity-40">
                     {isPaymentSubmitting ? 'Saving...' : 'Save Payment'}
                   </button>

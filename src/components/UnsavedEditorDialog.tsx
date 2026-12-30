@@ -18,8 +18,8 @@ export function UnsavedEditorDialog({title,onDecision,description='You have unsa
  return createPortal(<dialog ref={ref} aria-labelledby={titleId} aria-describedby={descriptionId}
   onCancel={e=>{e.preventDefault();onDecision('stay');}}
   className="m-auto w-[min(92vw,480px)] max-h-[90dvh] overflow-auto rounded-2xl border border-slate-200 bg-white p-0 shadow-2xl backdrop:bg-slate-950/65">
-  <header className="flex items-center gap-3 bg-[#182a45] px-5 py-4 text-white">
-   <AlertTriangle aria-hidden="true" className="h-6 w-6 shrink-0 text-amber-300"/>
+  <header className="flex items-center gap-3 bg-slate-50 border-b border-slate-200 px-4 py-3 text-slate-900">
+   <AlertTriangle aria-hidden="true" className="h-6 w-6 shrink-0 text-amber-800"/>
    <h2 id={titleId} className="text-lg font-bold">{title}</h2>
   </header>
   <p id={descriptionId} className="px-5 py-4 text-sm text-slate-700">{description}</p>

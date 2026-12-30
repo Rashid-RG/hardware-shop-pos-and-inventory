@@ -1976,6 +1976,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
     }
 
     // 4) Update Customer credit and loyalty balances
+    if(tx.paymentMethod==='Credit Account'&&(!tx.customerId||tx.customerId==='cust-walkin'))throw Error('Credit sale blocked: select a customer account.');
     if (tx.customerId && tx.customerId !== 'cust-walkin') {
       const customerRes = await client.query(
         'SELECT * FROM customers WHERE id = $1 AND shop_id = $2 FOR UPDATE',
@@ -1992,8 +1993,11 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
             if((await client.query("SELECT 1 FROM customer_credit_payments p WHERE p.shop_id=$1 AND p.customer_id=$2 AND p.invoice_id IS NULL LIMIT 1",[tx.shopId,tx.customerId])).rowCount)throw Error('Historical unallocated collections require reconciliation before mixed checkout.');
             if((await client.query("SELECT 1 FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND status IN ('Received','Deposited') LIMIT 1",[tx.shopId,tx.customerId])).rowCount)throw Error('Resolve existing pending cheques before mixed checkout.');
           }
+          if (!Number.isFinite(currentCredit)||currentCredit<0||!Number.isFinite(creditLimit)||!(creditLimit > 0)) {
+            throw Error('Credit sale blocked: refresh customer balances and check the approved limit.');
+          }
           await enforceOverdueCreditPolicy(client,tx.shopId!,tx.customerId);
-          if (creditLimit > 0 && Math.round(currentCredit * 100) + (mixedPlan?mixedPlan.outstandingCents:Math.round(tx.total*100)) > Math.round(creditLimit * 100)) {
+          if (Math.round(currentCredit * 100) + (mixedPlan?mixedPlan.outstandingCents:Math.round(tx.total*100)) > Math.round(creditLimit * 100)) {
             throw new Error(`Credit limit exceeded. Outstanding: Rs.${currentCredit.toFixed(2)}, limit: Rs.${creditLimit.toFixed(2)}`);
           }
           await client.query(
@@ -2007,6 +2011,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
           );
         }
       }else if(mixedPlan)throw Error('Customer not found for mixed checkout.');
+      else if(tx.paymentMethod==='Credit Account')throw Error('Credit sale blocked: refresh and select a customer in this shop.');
     }
 
     if(creditTerms){

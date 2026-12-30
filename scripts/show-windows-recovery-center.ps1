@@ -1416,7 +1416,7 @@ $refresh.Add_Click({
     else {$notice.Text='Copying does not send a message or change your records.'}
     $form.ActiveControl=$copySummary
     $testState=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
-    if ($PSScriptRoot -ieq (Join-Path $testState 'prepared-releases\1.1.15\scripts') -and
+    if ($PSScriptRoot -ieq (Join-Path $testState 'prepared-releases\1.1.16\scripts') -and
         (Test-Path -LiteralPath (Join-Path $testState 'runtime\.ars-writer-loss.json') -PathType Leaf)) {
      $ownerReview.Visible=$true
      $notice.Text='Sole administrator? Select Recover as owner to check whether this interruption is eligible.'
