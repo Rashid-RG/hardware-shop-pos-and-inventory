@@ -2741,6 +2741,7 @@ const initPostgres = async (database:Pool|PoolClient=pool) => {
     ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS sales_rep_name TEXT;
     ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS shop_id TEXT;
     ALTER TABLE stock_logs ADD COLUMN IF NOT EXISTS shop_id TEXT;
+    ALTER TABLE stock_logs ADD COLUMN IF NOT EXISTS refund_costing_snapshot JSONB;
     ALTER TABLE activity_logs ADD COLUMN IF NOT EXISTS shop_id TEXT;
     ALTER TABLE manual_expenses ADD COLUMN IF NOT EXISTS shop_id TEXT;
     CREATE INDEX IF NOT EXISTS manual_expenses_shop_date ON manual_expenses(shop_id,date);

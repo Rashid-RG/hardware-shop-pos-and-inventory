@@ -68,6 +68,8 @@ test('real login, logout and password rotation revoke previous session tokens', 
     }
     assert.ok(ready, 'POS server failed to start: ' + output.slice(-3000));
 
+    // Start through the actual Windows server bootstrap, without relying on backend/db.ts initialization.
+    await pool.query('SELECT refund_costing_snapshot FROM stock_logs LIMIT 0');
     const recoveryStatus = await fetch(origin + '/api/auth/recovery-status');
     assert.equal(recoveryStatus.status, 200);
     assert.equal((await recoveryStatus.json()).emailEnabled, false);
