@@ -128,6 +128,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - run: node --test tests/ars-compact-purchasing-inventory-reports.test.mjs tests/ars-stock-adjustment-editor.test.mjs
+      - name: Verify customer payment to pending cheque handoff in Chrome
+        run: node tests/ui/check-customer-cheque.cjs
       - name: Check stock details, pack sizes and actions at four Chrome widths
         id: stock_layout
         run: node tests/ui/check-layout.cjs --stock-only
@@ -137,6 +139,18 @@ jobs:
         with:
           name: ars-stock-review
           path: ui-review/inventory-*.png
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Audit ERP layouts at four Chrome widths
+        id: erp_layout
+        run: node tests/ui/check-layout.cjs
+      - name: Retain synthetic ERP layouts
+        if: always() && (steps.erp_layout.outcome == 'success' || steps.erp_layout.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: ars-117-layout-review
+          path: ui-review/*.png
           if-no-files-found: error
           retention-days: 7
 
@@ -529,7 +543,6 @@ jobs:
           node tests/ui/check-backup.cjs
           node tests/ui/check-email.cjs
           node tests/ui/check-customer-save.cjs
-          node tests/ui/check-customer-cheque.cjs
           node tests/ui/check-workspace-resume.cjs
           node tests/ui/check-first-login-resume.cjs
           node tests/ui/check-practice.cjs
