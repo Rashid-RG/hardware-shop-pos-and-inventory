@@ -1,0 +1,70 @@
+name: Verify signed ARS Windows transfer 1.1.18
+on:
+  push:
+    branches: ['codex/ars-feed-transfer-1.1.18']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  verify:
+    if: github.repository == 'Rashid-RG/hardware-shop-pos-and-inventory'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '214c6ba7cb25525d2028205fe7fda658f71cb484'
+          fetch-depth: 1
+      - name: Verify signed CI files and prepare a candidate branch only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '214c6ba7cb25525d2028205fe7fda658f71cb484'
+          test "$(git rev-parse HEAD:feed/windows/release.zip)" = 'e04a485de8c5f6aa56ea0154f4e37a62c7795c08'
+          cd "$GITHUB_WORKSPACE"
+          artifact="$RUNNER_TEMP/windows-ci.zip"
+          curl --fail --silent --show-error --location --proto '=https' --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/Rashid-RG/hardware-shop-pos-and-inventory/actions/artifacts/18294862483/zip" -o "$artifact"
+          unset GH_TOKEN
+          echo "734d869ce645176929a722f102e750def3a08de61eabf950af8f29f0c7609849  $artifact" | sha256sum -c -
+          python3 - <<'CHECK'
+          import base64, hashlib, json, os, pathlib, subprocess, zipfile
+          def require(condition):
+              if not condition:
+                  raise RuntimeError('Unexpected Windows release input')
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+          tmp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          with zipfile.ZipFile(tmp/'windows-ci.zip') as z:
+              require(sorted(z.namelist())==['SHA256SUMS','manifest.json','release.zip'])
+              manifest=z.read('manifest.json')
+              archive=z.read('release.zip')
+          require(sha(manifest)=='78cc6f59795799d2f121678abd291f20238a29622782a2092d37626ce3c31110')
+          require(sha(archive)=='ccca0b1da11523b88a6dd51a607e310e06b1460348f01f631d9fcf5ca8b15e24')
+          m=json.loads(manifest)
+          require((m['version'],m['platform'],m['product'],m['commit'],m['sha256'])==('1.1.18','windows','ARS Distributor','68f25afd06298268f959d350a4a680f5e800239b',sha(archive)))
+          sig=base64.b64decode('mn5UU2Av/GuP2wRPGHxJqOjJlhiaZzu4sUMTPzJh3kjXeaOWPQQpBEbW8snlqWW3/OpLFv9Nk+4dTPpk/y954La2RiJxTF01/ED0YTkvksxAKjFHxuqFQXMnbOZcQWSIFgQRU4JjeTUfhV0GOyP9A8D3qauTrsu+Ok/VqPgKe0tZ9tG+fSqGZAdnL0qstcYsyk3abUP84U9mrqHIWq+l/zTp98ukdWk40HG9Fdji774o02vAS9aRLOPCM50z5YrkgbMCiSoKdle+HQgF2u9tTN6mXLJO0LJEBMdlfWqxNeGW95DTUKHVS56nR0HEqsm4UjZdv/BghK2VKlzTVX+hoGg4izAPBEmTyvv0PwHY3IGZiohBVRC9yZbn9avtdQM9HllRkApt2EwGJ8lfYqIxud8Vi8Bjjxg7ZMmVzd4IovYEgoSuxmJQhnNnSROkQFbQapIIOBKgAdoijpAZEx2F0NWSDBORkCLhC9TSSKg4xPeuB0uycQZI0lRUxpwCf0DxVHaX/7XN5OgpW9/0CudVng/pCd1ggeO9Vch3SFM53T/iKUjCOxgCsQOftou6K5K3pjFTXdJJXd3x1GDuWwvfVzbYTeMsdo5Voy9rGHKwIA5BqvBRph6ZkhJgzCEedzE+WFN8cstMF23clBFOe5BHwZbSSJpUTdsc8QoZrYZCNPY=',validate=True)
+          require(sha(sig)=='879a188736672f690a4be84c3fafbaa4c1fe7b4da2a27af8c734a8b4bddd1a5e')
+          key=tmp/'publisher.pem'
+          key.write_bytes(base64.b64decode('LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FnOEFNSUlDQ2dLQ0FnRUF2c2RkVCt1NklyVFA2ZG4weENtegpSTFFWNHhvZ1hoVU5yT2hiOU44ZW9pc21HdHNIY3pJVkdnanZROU1rNGJvdHZUckhsVlhsT3JvdTZUN0dMeE5vCm1aYTlXUHh6VU1YNzh2bVc0cks4RTZLSEZ5Y3dvN09renhjYVVTYzNVWTBBWDMwNHRucXkyQ1FOQ1UzWnNiR0oKSEE5OEdjdHg2ZWtaOGJuTXBRN2w5RUZBeWhtWTZ1Z2p5RlYxNXpHMG1XQVNoaXdERDRkNXdZU2JGU3RJQ3dacQo0dUpXQngyTnpONHQvcVNSU0hkMTkwWkdrZXJoY0szcTk2V3RXZUY5a1JvV3NkVFUzbXV1bGZObVNBUkFVVnBxCm8wdFpOdmczYmJObFRwcXhKT243b0puU2haZkluRDV4YlJKOCtkUmhjaXB0V3Iwb1RncDFQTFJHTnhya3Y3RVAKNk55MEpQajJod25VYXlKWW5XYncwTzZVWFBEMTRNdEJmUTg2ZHNjdFpUL3o5d0xXVm4zczRDVWx5NGVOMnB3cgovQUd3Z2V1ZTRweS80bEZ1ZVNJdHo4WXJKejhHOUtSWEpvenhoQ0FxdkwyOWJSTEViVTlKZ1YxYWs5UlhuM1dhCnVzWEgvaG5SVmZRSEk1cG9MUk9KKzZYaHJuQnR3L2lCSEI4SGFXYnREb0I1dGFORndmbS9nNktoNGp1dUZQQ1AKTENCM3h5OXVvNXlBSytWaXRhNVoxeXhMYk9QdjhZZlpqbkdmckg1Zld5WDkyK2hHNzNVOFBtMnhmeVhSS0xXdgpkVmdYU0l5N2pNbXJCWmErU3ZGM0lQV0xCU1RyWmdqYXVyc1ZVblBaNWRoTjRhUnJNN1p2bUtlR3BwUmZRSFVIClBqMUtTVzVIbGt1TjYvMlZEUHFhVUU4Q0F3RUFBUT09Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=',validate=True))
+          require(sha(subprocess.check_output(['openssl','pkey','-pubin','-in',str(key),'-outform','DER']))=='5585a52128cf936b283116885a9c6f47555827ea1f092e9e82651ef77a0a9fb6')
+          folder=pathlib.Path('feed/windows')
+          (folder/'manifest.json').write_bytes(manifest)
+          (folder/'manifest.sig').write_bytes(sig)
+          subprocess.run(['openssl','dgst','-sha256','-verify',str(key),'-signature',str(folder/'manifest.sig'),str(folder/'manifest.json')],check=True)
+          (folder/'release.zip').write_bytes(archive)
+          status=pathlib.Path('feed/status.json')
+          require(json.loads(status.read_bytes())['version']=='1.0.52')
+          status.write_bytes(base64.b64decode('eyJjaGFubmVsIjogInByb2R1Y3Rpb24iLCAiY29tbWl0IjogIjY4ZjI1YWZkMDYyOTgyNjhmOTU5ZDM1MGE0YTY4MGY1ZTgwMDIzOWIiLCAicGxhdGZvcm1zIjogWyJ3aW5kb3dzIl0sICJwcm9kdWN0IjogIkFSUyBEaXN0cmlidXRvcnMiLCAic3RhdHVzIjogInB1Ymxpc2hlZCIsICJ2ZXJzaW9uIjogIjEuMS4xOCJ9Cg==',validate=True))
+          print('Verified exact CI 52879181912 Windows artifact, publisher, version, signature and archive')
+          CHECK
+          git add -- feed/status.json feed/windows/manifest.json feed/windows/manifest.sig feed/windows/release.zip
+          test "$(git diff --cached --name-only)" = "$(printf '%s\n' feed/status.json feed/windows/manifest.json feed/windows/manifest.sig feed/windows/release.zip)"
+          test "$(git rev-parse :feed/windows/release.zip)" = dc4ed6c1001eb7c999c48c0c875795d3617e9d11
+          test "$(git rev-parse :feed/windows/manifest.json)" = b6c88946a9e1fe6ea890d77ab3bd447e42e733d5
+          test "$(git rev-parse :feed/windows/manifest.sig)" = acd385ceff0804b9d07dcfb21e482d1cdf4a87ff
+          test "$(git rev-parse :feed/status.json)" = ca2a7b9a7a248b218a4eb72707507732ac5e583c
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Publish signed ARS Windows update 1.1.18'
+          git push origin HEAD:refs/heads/codex/ars-verified-feed-1.1.18
+          git rev-parse HEAD
