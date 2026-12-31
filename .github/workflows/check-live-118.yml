@@ -1,0 +1,37 @@
+name: Check live Windows release 1.1.18
+on:
+  push:
+    branches: ['codex/ars-check-live-feed-1.1.18']
+    paths: ['.github/workflows/check-live-118.yml']
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Compare Render downloads with the signed and verified production commit 15841a7b0bfd
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          check_file() {
+            local path="$1" expected="$2" dst="${1##*/}"
+            curl -fsS --proto '=https' --max-time 60 --max-filesize 41943040 --retry 1 \
+              "https://ars-distributors-updates.onrender.com/$path" -o "$dst" || return 1
+            echo "$expected  $dst" | sha256sum -c -
+          }
+          for i in {1..6}; do
+            echo "Checking public feed ($i of 6)"
+            if check_file status.json c4b9d44b3053e954f88844271f802055709b696347b3c518b3988501d36ee6d2 &&
+               check_file windows/manifest.json 78cc6f59795799d2f121678abd291f20238a29622782a2092d37626ce3c31110 &&
+               check_file windows/manifest.sig 879a188736672f690a4be84c3fafbaa4c1fe7b4da2a27af8c734a8b4bddd1a5e &&
+               check_file windows/release.zip ccca0b1da11523b88a6dd51a607e310e06b1460348f01f631d9fcf5ca8b15e24; then
+              echo 'All four public files match the signed ARS Windows 1.1.18 release from CI 52879181912.'
+              exit 0
+            fi
+            if [[ -f status.json ]]; then
+              python3 -c 'import json,re; v=json.load(open("status.json")).get("version",""); print("Published version", v if re.fullmatch(r"[0-9.]{1,30}",v) else "unknown")' || true
+            fi
+            if [[ "$i" -lt 6 ]]; then sleep 20; fi
+          done
+          exit 1
