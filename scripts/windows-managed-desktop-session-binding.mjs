@@ -87,7 +87,7 @@ export async function inspectManagedDesktopRestartCheckpoint(client,loc,project,
 }
 export async function observeManagedCheckout(client,loc,project,version,intent){
  const evidence=await readManagedEvidence(client,loc,project,version,intent);
- if(evidence.phase!=='busy'||!evidence.checkout)throw Error('No recoverable managed checkout.');
+ if(evidence.phase!=='busy'||(!evidence.checkout&&!evidence.operation))throw Error('No recoverable managed checkout.');
  return Object.freeze({...evidence,startupAllowed:false,recoveryAllowed:false});
 }
 async function readManagedEvidence(client,loc,project,version,intent=undefined){
@@ -95,10 +95,11 @@ async function readManagedEvidence(client,loc,project,version,intent=undefined){
  const record=readDesktopEvidence(path.join(loc.control,'instance.json'),8192),r=parseDesktopEvidence(record);
  if(r?.schema!==1||!same(r.project,project)||!Number.isSafeInteger(r.pid)||r.pid<1||typeof r.startedUtc!=='string'||!/^[1-9]\d{0,18}$/.test(r.startedUtc))throw Error('Invalid managed desktop instance.');
  const name=restartCheckpointName(loc.control,r.pipe),saved=readDesktopEvidence(path.join(loc.control,name)),p=parseDesktopEvidence(saved);
- const {schema,kind,pid,pipe,sequence,phase,activationAllowed,checkout,...actual}=p;
+ const {schema,kind,pid,pipe,sequence,phase,activationAllowed,checkout,operation,...actual}=p;
+ if(Object.hasOwn(p,'operation')&&(!operation||phase!=='busy'||Object.hasOwn(p,'checkout')))throw Error('Unexpected operation marker.');
  if(Object.hasOwn(p,'checkout')&&phase!=='busy')throw Error('Unexpected checkout marker.');
  if(schema!==1||kind!=='windows-desktop-session-checkpoint'||pid!==r.pid||pipe!==r.pipe||!Number.isSafeInteger(sequence)||sequence<2||activationAllowed!==false||!isDeepStrictEqual(actual,binding))throw Error('Managed desktop checkpoint does not prove settlement.');
- return Object.freeze({binding,recordDigest:record.digest,checkpointDigest:saved.digest,checkpointName:name,pid:r.pid,startedUtc:r.startedUtc,phase,...(checkout?{checkout,pipe}:{})});
+ return Object.freeze({binding,recordDigest:record.digest,checkpointDigest:saved.digest,checkpointName:name,pid:r.pid,startedUtc:r.startedUtc,phase,...(operation?{operation,pipe}:{}),...(checkout?{checkout,pipe}:{})});
 }
 
 // A busy checkpoint can be compared, never passed to the idle restart path.

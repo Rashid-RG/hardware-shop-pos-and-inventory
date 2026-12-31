@@ -1010,6 +1010,8 @@ jobs:
       - name: Check account device maintenance across interruption and remount
         if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
         run: node --test tests/cloud-account-automation.test.mjs tests/device-billing-continuity.test.mjs
+      - name: Verify transactional receipts and interrupted responses
+        run: node --test tests/desktop-transaction-recovery.test.mjs
       - name: Verify autosave and draft retirement after a confirmed invoice
         run: node --test tests/transaction-fence-pool.test.mjs tests/ars-write-and-entry-autosave.test.mjs tests/ars-invoice-metadata-cash-shift-guards.test.mjs
       - name: Reject restart confirmation during incomplete wake checks

@@ -20,13 +20,13 @@ async function main(){
  const c=new Client(installedDatabaseConnection('win32',dotenv.parse(config.raw)));
  const instance=parseDesktopEvidence(readDesktopEvidence(path.join(loc.control,'instance.json'),8192));
  const previous=parseDesktopEvidence(readDesktopEvidence(path.join(loc.control,restartCheckpointName(loc.control,instance.pipe))));
- const evidence=previous.phase==='busy'&&previous.checkout?await reviewStoppedCheckout(c,loc,project,version,config.digest,true):await withMaintenanceSession(c,'hardware_pos_ars',scope=>withMaintenanceTableFence(c,scope,fence=>withExclusiveDesktopReview(c,fence,async strict=>{
+ const evidence=previous.phase==='busy'&&(previous.checkout||previous.operation)?await reviewStoppedCheckout(c,loc,project,version,config.digest,true):await withMaintenanceSession(c,'hardware_pos_ars',scope=>withMaintenanceTableFence(c,scope,fence=>withExclusiveDesktopReview(c,fence,async strict=>{
   const first=await inspectManagedDesktopRestartCheckpoint(c,loc,project,version);
   if(config.digest!==first.binding.configurationDigest)throw Error('Managed configuration differs.');
   await strict.assertActive();
   if(!isDeepStrictEqual(first,await inspectManagedDesktopRestartCheckpoint(c,loc,project,version)))throw Error('Managed restart evidence changed.');
   return first;
  })));
- console.log(JSON.stringify({schema:1,kind:'windows-managed-desktop-restart-review',recordDigest:evidence.recordDigest,checkpointDigest:evidence.checkpointDigest,checkpointName:evidence.checkpointName,pid:evidence.pid,startedUtc:evidence.startedUtc,phase:evidence.phase,previousPhase:evidence.previousPhase,checkoutDisposition:evidence.checkoutDisposition,automaticReplayAllowed:false,selectionDigest:evidence.binding.selectionDigest,operationalReceiptDigest:evidence.binding.operationalReceiptDigest,releaseDigest:evidence.binding.releaseDigest,serverDigest:evidence.binding.serverDigest,databaseVerified:true,activationAllowed:false}));
+ console.log(JSON.stringify({schema:1,kind:'windows-managed-desktop-restart-review',recordDigest:evidence.recordDigest,checkpointDigest:evidence.checkpointDigest,checkpointName:evidence.checkpointName,pid:evidence.pid,startedUtc:evidence.startedUtc,phase:evidence.phase,previousPhase:evidence.previousPhase,operationDisposition:evidence.operationDisposition,checkoutDisposition:evidence.checkoutDisposition,automaticReplayAllowed:false,selectionDigest:evidence.binding.selectionDigest,operationalReceiptDigest:evidence.binding.operationalReceiptDigest,releaseDigest:evidence.binding.releaseDigest,serverDigest:evidence.binding.serverDigest,databaseVerified:true,activationAllowed:false}));
 }
 try{await main();}catch{console.error('Selected desktop session not proven settled. All records retained.');process.exitCode=1;}

@@ -96,6 +96,10 @@ import {transferLiveFullOutageWriter,observeFullOutageIdleDatabase,retryIdleOuta
 import {captureIdleTableEvidence,captureIdleCatalogEvidence} from './scripts/idle-table-content-evidence.mjs';
 import {captureIdleProjection,readIdleProjectionBaseline} from './scripts/desktop-idle-projection-baseline.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
+import {inspectCheckoutDisposition} from './scripts/windows-desktop-restart-protection.mjs';
+import {beginDatabaseCommand,createReplyStore} from './scripts/desktop-transaction-recovery.mjs';
+import {transactionRoute,operationId} from './scripts/desktop-transaction-routes.mjs';
+import {initTransactionReceipts} from './scripts/desktop-transaction-receipt.mjs';
 import {isCalculationRequest,isLockingPreview} from './scripts/preview-requests.mjs';
 import {createMutationAdmissionTracker, bindAdmittedDesktopResponse, isAuditedDesktopReadRequest, withAuditedDesktopReadScope, desktopReadScopeActive, isDeviceMaintenanceRequest, withDeviceMaintenanceScope} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
@@ -360,6 +364,7 @@ app.use('/api', (req,res,next)=>{
   // readiness response is not an interrupted write. Writer-loss handlers still
   // invalidate the checkpoint independently if ownership is actually lost.
   if(req.method==='GET' && (req.path==='/health'||req.path==='/ready'))return next();
+  if(verifyingTransaction)return res.status(503).set('Cache-Control','no-store').json({error:'Confirming the original transaction.',code:'DATABASE_CONNECTION_CHECKING'});
   // Refuse a temporarily paused request before it enters durable activity.
   // The later admission guards remain in place to cover changes during parsing.
   if(registeredDesktopNeedsWriterCheck()&&singleWriterLease)void verifyWriterRead(singleWriterLease,true);
@@ -453,7 +458,9 @@ let pendingMutationRequests=0;
 let backgroundMutationActive=false;
 // A receipt for one completed scheduler cycle. Never a recovery credential.
 let settledBackgroundEpoch:bigint|undefined;
-const requestScope=new AsyncLocalStorage<{open:boolean;wakeRead:boolean}>();
+const requestScope=new AsyncLocalStorage<{open:boolean;wakeRead:boolean;verifyCheckout?:(xid:string,digest:string)=>Promise<boolean>;command?:ReturnType<typeof beginDatabaseCommand>}>();
+const operationReplies=createReplyStore();
+let verifyingTransaction=false;
 const stageScope=new AsyncLocalStorage<{cycle:ReturnType<typeof createBackgroundCompletion>;name:string;open:boolean;wakeRead:boolean}>();
 let backgroundCompletion:ReturnType<typeof createBackgroundCompletion>|undefined;
 // A completed operation must not disappear from an in-flight timeout check.
@@ -467,7 +474,7 @@ const desktopCheckpointFailure=(error:unknown)=>{
 };
 const beginDesktopActivity=(category:'database'|'request'|'background'='database')=>{
   let finish: ((ok?:boolean,requestFailure?:unknown)=>void)|undefined;
-  try{finish=desktopCheckpoint?.enter(category,requestScope.getStore());}catch(error){desktopCheckpointFailure(error);throw error;}
+  try{finish=desktopCheckpoint?.enter(category,requestScope.getStore(),category==='database'&&desktopReadScopeActive());}catch(error){desktopCheckpointFailure(error);throw error;}
   if(!finish)return undefined;
   return (ok=true,requestFailure?:unknown)=>{try{finish!(ok,requestFailure);}catch(error){desktopCheckpointFailure(error);}};
 };
@@ -2914,6 +2921,7 @@ const initPostgres = async (database:Pool|PoolClient=pool) => {
     CREATE UNIQUE INDEX IF NOT EXISTS products_shop_id_sku_key ON products (shop_id, sku);
   `);
   await initShopRegister(database);
+  if(testServiceBuild&&buildPackage.version==='1.1.18')await initTransactionReceipts(database);
   await initOperationalDatabaseIndexes(database);
 };
 
@@ -3630,6 +3638,7 @@ app.get('/api/ready', async (req, res) => {
       ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.outageObserved===true&&!continuityIncident.outageReviewRunning?{returnedDatabaseObservedAfterIdleOutage:true}:{}),
     });
   }
+  if(verifyingTransaction)return res.status(503).set('Cache-Control','no-store').json({ok:false,status:'checking',database:'connection-checking'});
   // A foreground poll can be the first event after resume. Pause admission
   // synchronously and report progress without tying up a readiness request.
   if(!writerHeartbeatRetrying&&singleWriterLease&&registeredDesktopNeedsWriterCheck())void verifyWriterRead(singleWriterLease,true);
@@ -4157,6 +4166,69 @@ app.post('/api/auth/offline-recovery/complete', recoveryLimiter, async (req,res)
 });
 
 app.use('/api', requireAuth);
+
+// Re-read a lost JSON reply only in the original authenticated shop and
+// session. A miss is never permission to send the transaction again.
+app.get('/api/desktop-operation-result',(req,res)=>{
+  res.setHeader('Cache-Control','private, no-store');
+  const key=req.get('X-ARS-Delivery');
+  const session=(req as AppRequest).authSessionId;
+  const {activeShopId}=getActiveShopContext(db,req);
+  const saved=desktopCheckpoint&&testServiceBuild&&operationId(key)&&operationReplies.get(key,session,activeShopId);
+  if(!saved)return res.status(404).json({state:'unconfirmed'});
+  return res.status(saved.status).set('X-ARS-Delivery',key!).type('application/json').send(saved.bytes);
+});
+app.use('/api',(req,res,next)=>{
+  const owner=requestScope.getStore(),checkpoint=desktopCheckpoint,writer=singleWriterLease;
+  if(!owner?.open||!checkpoint||!writer||!testServiceBuild||buildPackage.version!=='1.1.18')return next();
+  const route=transactionRoute(req.method,req.path);
+  if(!route)return next();
+  const auth=req as AppRequest;
+  const shop=getActiveShopContext(db,req).activeShopId;
+  if(!auth.authUser?.email||!auth.authSessionId||!shop)return res.sendStatus(403);
+  const key=req.get('X-ARS-Delivery');
+  const healthy=()=>desktopCheckpoint===checkpoint&&singleWriterLease===writer&&databaseWriteHealthy&&
+    !interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld;
+  const verify=async(work:(client:Client)=>Promise<boolean>)=>{
+    if(!healthy())return false;
+    const client=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:4000,query_timeout:5000});
+    let failed=false;
+    client.on('error',()=>{failed=true;});
+    try{
+      await assertWriterBeforeCommit();
+      await client.connect();
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      await client.query("SET LOCAL statement_timeout='4s'");
+      await checkpoint.verifyDatabase(client);
+      const result=await work(client);
+      await client.query('ROLLBACK');
+      await assertWriterBeforeCommit();
+      return result&&!failed&&healthy();
+    }finally{await client.end().catch(()=>{});}
+  };
+  // Preserve the dedicated invoice and draft proof on revision-bound sales.
+  if(route==='POST /transactions'&&req.body?.recoveryVersion===1&&req.body.requestId===req.body.draftRevision&&validChequeRequestId(req.body.requestId)){
+    owner.verifyCheckout=async(xid,digest)=>{
+      const proof=checkpoint.checkoutProof(owner,digest);
+      if(!proof)return false;
+      return await verify(async client=>{
+        const outcome=await inspectCheckoutDisposition(client,proof);
+        const status=await client.query('SELECT pg_xact_status($1::xid8) AS status',[xid]);
+        return outcome.state==='posted'&&outcome.xid===String(BigInt(xid)%4294967296n)&&status.rows[0]?.status==='committed';
+      })&&!!checkpoint.checkoutProof(owner,digest);
+    };
+    return next();
+  }
+  let remember;
+  try{remember=operationReplies.reserve(key,auth.authSessionId,shop);}
+  catch{return res.status(409).json({error:'Submission already received. Check the original result.'});}
+  try{
+    owner.command=beginDatabaseCommand({input:{route,shop,actor:auth.authUser.email,body:req.body,path:req.originalUrl},
+      checkpoint,owner,response:res,admission:mutationAdmission,remember,verify,healthy,
+      checking:(value:boolean)=>{verifyingTransaction=value;}});
+  }catch(error){desktopCheckpointFailure(error);return res.status(503).json({error:'Cannot bind transaction evidence.'});}
+  next();
+});
 
 // All current and future backup endpoints share this gate, including archive downloads.
 app.use('/api/backup',(req,res,next)=>{
@@ -11575,7 +11647,7 @@ async function startServer() {
       if(selected)managedLiveBinding=binding as Awaited<ReturnType<typeof captureManagedDesktopSessionBinding>>;
       await verifyDesktopSessionDatabase(singleWriterLease,binding);
       desktopCheckpoint=createDesktopSessionCheckpoint({file:path.join(loc.control,checkpointName(pipe)),identity:{...binding,pid:process.pid,pipe},mayIdle:()=>databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!!singleWriterLease&&!startupGateHeld});
-      desktopCommitEvidence=createDesktopCommitEvidence({control:loc.control,checkoutDigest:()=>desktopCheckpoint?.checkoutDigest(requestScope.getStore()),identity:{...binding,pid:process.pid,pipe}});
+      desktopCommitEvidence=createDesktopCommitEvidence({control:loc.control,verifyCheckout:(xid:string,digest:string)=>requestScope.getStore()?.verifyCheckout?.(xid,digest),currentCommand:()=>requestScope.getStore()?.command,checkoutDigest:()=>desktopCheckpoint?.checkoutDigest(requestScope.getStore()),identity:{...binding,pid:process.pid,pipe}});
     }
   }
   // Recovery initialization may already have committed a previous stage.

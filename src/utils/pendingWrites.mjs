@@ -1,3 +1,4 @@
+import {transactionRoute} from '../../scripts/desktop-transaction-routes.mjs';
 import {isCalculationRequest,isLockingPreview} from '../../scripts/preview-requests.mjs';
 // UI interlock only. Never infer transaction success, retry a request, or
 // replace the backend's independent writer, checkpoint and commit checks.
@@ -58,6 +59,42 @@ export function watchApiWrites(target) {
    // Check immediately before transport. Never cancel or replay a request
    // already sent: checkout must reconcile it using the original receipt.
    if(write&&lastPause.get(target)!==pauseAtStart)return Promise.resolve(pausedReply());
+   const signal=init?.signal??input?.signal;
+   if(write&&path!=='/api/transactions'&&target.crypto?.randomUUID&&
+      ['127.0.0.1','localhost'].includes(url.hostname)&&transactionRoute(method,route)){
+    const headers=new Headers(init?.headers??input?.headers);
+    if(headers.has('Authorization')){
+     const key=target.crypto.randomUUID();
+     headers.set('X-ARS-Delivery',key);
+     const lookup=new Headers({'X-ARS-Delivery':key,Authorization:headers.get('Authorization')});
+     if(headers.has('X-Shop-Id'))lookup.set('X-Shop-Id',headers.get('X-Shop-Id'));
+     // Keep the submit interlock through the last byte, including a
+     // connection that drops after HTTP headers have arrived.
+     return original.call(target,input,{...init,headers}).then(async response=>{
+      if(response.status===503)recheck();
+      if(response.ok&&response.headers.get('content-type')?.includes('application/json'))await response.clone().arrayBuffer();
+      return response;
+     }).catch(async error=>{
+      recheck();
+      for(const wait of [150,300,600,1200,2000,3000,4000]){
+       if(signal?.aborted)break;
+       await new Promise(done=>setTimeout(done,wait));
+       if(signal?.aborted)break;
+       try{
+        const result=await original.call(target,'/api/desktop-operation-result',{
+         method:'GET',headers:lookup,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(2500)
+        });
+        if([401,403].includes(result.status))break;
+        if((result.ok||result.status===409)&&result.headers.get('X-ARS-Delivery')===key&&result.headers.get('content-type')?.includes('application/json')){
+         const payload=await result.clone().json();
+         if(!signal?.aborted&&(result.ok||payload?.code==='TRANSACTION_ROLLED_BACK'))return result;
+        }
+       }catch{/* Only the original reply may complete this request. */}
+      }
+      throw error;
+     });
+    }
+   }
    return original.call(target,input,init).then(response=>{
     if(response.status===503)recheck();
     return response;

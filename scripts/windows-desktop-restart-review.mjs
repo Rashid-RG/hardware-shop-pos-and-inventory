@@ -22,9 +22,9 @@ async function main(){
   const config=readDesktopEvidence(path.join(loc.runtime,'.env.local'));
   if(config.digest!==blocked.binding.configurationDigest)throw Error('Desktop configuration changed.');
   const client=new Client(installedDatabaseConnection('win32',dotenv.parse(config.raw)));
-  if(!businessReview&&blocked.phase==='busy'&&blocked.checkout){
+  if(!businessReview&&blocked.phase==='busy'&&(blocked.checkout||blocked.operation)){
    const reviewed=await reviewStoppedCheckout(client,loc,project,version,config.digest);
-   console.log(JSON.stringify({schema:1,kind:'windows-desktop-restart-review',recordDigest:reviewed.recordDigest,checkpointDigest:reviewed.checkpointDigest,checkpointName:reviewed.checkpointName,pid:reviewed.pid,startedUtc:reviewed.startedUtc,phase:reviewed.phase,previousPhase:reviewed.previousPhase,checkoutDisposition:reviewed.checkoutDisposition,automaticReplayAllowed:false,databaseVerified:true,activationAllowed:false}));
+   console.log(JSON.stringify({schema:1,kind:'windows-desktop-restart-review',recordDigest:reviewed.recordDigest,checkpointDigest:reviewed.checkpointDigest,checkpointName:reviewed.checkpointName,pid:reviewed.pid,startedUtc:reviewed.startedUtc,phase:reviewed.phase,previousPhase:reviewed.previousPhase,operationDisposition:reviewed.operationDisposition,checkoutDisposition:reviewed.checkoutDisposition,automaticReplayAllowed:false,databaseVerified:true,activationAllowed:false}));
    return;
   }
   let observation;

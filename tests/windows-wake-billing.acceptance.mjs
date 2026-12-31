@@ -76,8 +76,8 @@ try{
   b.onLoad({filter:/windows-desktop-commit-evidence\.mjs$/},args=>{
    assert.equal(path.resolve(args.path).toLowerCase(),path.join(source,'scripts','windows-desktop-commit-evidence.mjs').toLowerCase());
    const original=fs.readFileSync(args.path,'utf8');
-   const contents=original.replace('let acknowledged=false;',`if(checkout&&fs.existsSync(${JSON.stringify(beforeCommit)}))process.exit(92);let acknowledged=false;`)
-    .replace('if(acknowledged)throw',`if(checkout&&fs.existsSync(${JSON.stringify(afterCommit)}))process.exit(93);if(acknowledged)throw`);
+   const contents=original.replace('let acknowledged=false;',`if((checkout||operation)&&fs.existsSync(${JSON.stringify(beforeCommit)}))process.exit(92);let acknowledged=false;`)
+    .replace('if(acknowledged)throw',`if((checkout||operation)&&fs.existsSync(${JSON.stringify(afterCommit)}))process.exit(93);if(acknowledged)throw`);
    assert.notEqual(contents,original);
    return {loader:'js',resolveDir:path.dirname(args.path),contents};
   });
@@ -298,6 +298,33 @@ try{
  await balances();
  // Kill before COMMIT and immediately after an acknowledged COMMIT,
  // then perform the actual protected restart review on the stopped session.
+ for(const [trigger,exitCode,expected] of [[beforeCommit,92,'aborted'],[afterCommit,93,'committed']]){
+  const name='Recovery '+expected+' '+randomUUID();
+  await idle();
+  fs.writeFileSync(trigger,'exit',{flag:'wx'});
+  const failed=request('/api/financial-accounts','POST',{name,kind:'Office Cash'},201,shop).then(()=>false,()=>true);
+  assert.equal(await Promise.race([exited,delay(30000,-1,{ref:false})]),exitCode,logs);
+  assert.equal(await failed,true);fs.unlinkSync(trigger);
+  const cp=readDesktopEvidence(path.join(control,checkpointName(pipe)));
+  const operation=JSON.parse(cp.raw).operation;
+  assert.equal(operation.route,'POST /financial-accounts');
+  assert.ok(operation.xid);
+  assert.equal(fs.readdirSync(control).filter(n=>n.startsWith('commit-intent-')).length,1);
+  assert.throws(()=>inspectDesktopRestartCheckpoint(loc,project,version),{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+  const verified=await reviewStoppedCheckout(createClient(),loc,project,version,fileDigest(path.join(runtime,'.env.local')));
+  assert.equal(verified.previousPhase,'busy');assert.equal(verified.operationDisposition,expected);
+  assert.equal(verified.checkpointDigest,cp.digest);assert.equal(verified.automaticReplayAllowed,false);
+  assert.equal(fs.readdirSync(control).filter(n=>n.startsWith('commit-intent-')).length,0);
+  fs.renameSync(record,path.join(control,'operation-verified-instance-'+pipe+'.json'));
+  token=undefined;pipe='ars-pos-'+randomUUID().replaceAll('-','');secret=randomUUID().replaceAll('-','')+randomUUID().replaceAll('-','');
+  launchOptions.env.ARS_DESKTOP_SHUTDOWN_PIPE='\\\\.\\pipe\\'+pipe;
+  launchOptions.env.ARS_DESKTOP_SHUTDOWN_SECRET=secret;
+  await open();
+  const accounts=await request('/api/financial-accounts','GET',undefined,200,shop);
+  assert.equal((accounts.accounts||accounts).filter(a=>a.name===name).length,expected==='committed'?1:0);
+  await balances();
+  console.log('Protected account crash verified:',expected);
+ }
  let revision=null;
  for(const [trigger,exitCode,expected] of [[beforeCommit,92,'draft'],[afterCommit,93,'posted']]){
   const active=await prepare(revision);

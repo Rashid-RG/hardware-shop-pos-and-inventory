@@ -2,6 +2,7 @@ import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
 import {inspectDesktopRestartCheckpoint,observeDesktopRestartEvidence,readDesktopEvidence,verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
+import {inspectOperation} from './desktop-transaction-receipt.mjs';
 import {observeDesktopCommitIntent} from './windows-desktop-commit-evidence.mjs';
 import {inspectProtectedStructuralCounts} from './writer-loss-business-reconciliation.mjs';
 import fs from 'node:fs';
@@ -102,29 +103,43 @@ export async function reviewStoppedCheckout(c,loc,project,version,configurationD
   const intent=inventory[0];
   const read=()=>managed?observeManagedCheckout(c,loc,project,version,intent?.name):observeDesktopRestartEvidence(loc,project,version);
   const first=await read();
-  if(first.phase!=='busy'||!first.checkout||first.binding.configurationDigest!==configurationDigest)throw Error('Isolated checkout required.');
+  if(first.phase!=='busy'||!!first.checkout===!!first.operation||first.binding.configurationDigest!==configurationDigest)throw Error('Isolated operation required.');
+  const operation=first.operation;
+  if(operation){
+   const pkg=JSON.parse(readDesktopEvidence(path.join(project,'package.json')).raw);
+   if(version!=='1.1.18'||pkg.version!==version||pkg.arsWindowsTestMailProtocol!=='staging-owner-v1'||
+      ['arsWindowsInvoiceProtocol','arsWindowsRecoveryProtocol','arsWindowsServiceReview','arsProductionWorkersSubdomain'].some(k=>Object.hasOwn(pkg,k)))
+    throw Error('TEST operation recovery unavailable.');
+  }
+  const disposition=()=>operation?inspectOperation(c,operation,first.checkpointDigest):inspectCheckoutDisposition(c,first.checkout);
   const recheck=async()=>{
    absent(first.pid);
+   if(operation&&readDesktopEvidence(path.join(loc.control,first.checkpointName+'.reserve')).digest!==first.checkpointDigest)
+    throw Error('The two operation checkpoints differ.');
    if(!isDeepStrictEqual(snapshotIntents(loc.control),inventory)||!isDeepStrictEqual(first,await read()))throw Error('Checkout review changed.');
    await strict.assertActive();
    return true;
   };
   await recheck();
   await verifyDesktopSessionDatabase(c,first.binding);
-  const outcome=await inspectCheckoutDisposition(c,first.checkout);
+  const outcome=await disposition();
   if((await inspectProtectedStructuralCounts(c,strict.assertActive)).state!=='structural-checks-matched')throw Error('Structural review required.');
   let source;
   if(intent){
    source=path.join(loc.control,intent.name);
    const observation=await observeDesktopCommitIntent({control:loc.control,file:source,identity:{...first.binding,pid:first.pid,pipe:first.pipe},client:c,assertProtected:recheck});
    const raw=readDesktopEvidence(source,8192),details=JSON.parse(raw.raw);
-   if(observation.intentDigest!==intent.digest||raw.digest!==intent.digest||details.checkout!==first.checkpointDigest||
+   if(observation.intentDigest!==intent.digest||raw.digest!==intent.digest)throw Error('Commit evidence changed.');
+   if(operation){
+    if(details.operation!==first.checkpointDigest||Object.hasOwn(details,'checkout')||details.xid!==operation.xid||
+       observation.status!==outcome.state||!['committed','aborted'].includes(outcome.state))throw Error('Operation and commit evidence differ.');
+   }else if(details.checkout!==first.checkpointDigest||Object.hasOwn(details,'operation')||
      (outcome.state==='posted'?(observation.status!=='committed'||String(BigInt(details.xid)%4294967296n)!==outcome.xid):observation.status!=='aborted'))throw Error('Commit and invoice disposition differ.');
   }
-  if(!isDeepStrictEqual(outcome,await inspectCheckoutDisposition(c,first.checkout)))throw Error('Checkout changed.');
+  if(!isDeepStrictEqual(outcome,await disposition()))throw Error('Checkout changed.');
   await recheck();
-  const receipt={schema:1,kind:'verified-stopped-checkout',recordDigest:first.recordDigest,checkpointDigest:first.checkpointDigest,previousPhase:'busy',disposition:outcome.state,intentDigest:intent?.digest??null,automaticReplayAllowed:false};
-  const archive=path.join(loc.control,'verified-checkout-'+randomUUID());
+  const receipt={schema:1,kind:operation?'verified-stopped-operation':'verified-stopped-checkout',recordDigest:first.recordDigest,checkpointDigest:first.checkpointDigest,previousPhase:'busy',disposition:outcome.state,intentDigest:intent?.digest??null,automaticReplayAllowed:false};
+  const archive=path.join(loc.control,(operation?'verified-operation-':'verified-checkout-')+randomUUID());
   fs.mkdirSync(archive,{mode:0o700});
   const record=path.join(archive,'review.json'),raw=Buffer.from(JSON.stringify(receipt)+'\n');
   const fd=fs.openSync(record,'wx',0o600);
@@ -141,6 +156,6 @@ export async function reviewStoppedCheckout(c,loc,project,version,configurationD
   if(snapshotIntents(loc.control).length||!isDeepStrictEqual(first,await read()))throw Error('Final checkout verification failed.');
   // The review reports the current drain of this one stopped request,
   // keeping the original busy checkpoint, its digest and the disposition.
-  return Object.freeze({...first,previousPhase:'busy',phase:'drained',checkoutDisposition:outcome.state,automaticReplayAllowed:false});
+  return Object.freeze({...first,previousPhase:'busy',phase:'drained',...(operation?{operationDisposition:outcome.state}:{checkoutDisposition:outcome.state}),automaticReplayAllowed:false});
  })));
 }

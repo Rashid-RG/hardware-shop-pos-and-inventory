@@ -27,13 +27,14 @@ const serviceChecks=new Set([
 export function createMutationAdmissionTracker(){
  const states=new WeakMap();
  const checkouts=new WeakMap();
+ const commands=new WeakMap();
  return Object.freeze({
   // Keep the write queue and busy checkpoint until the original handler
   // finishes. Only a server-marked, revision-bound sale can opt in.
   trackCheckout(response,requestId,shopId){
    if(states.get(response)!=='admitted'||response.destroyed||response.writableEnded||
       response.req?.method!=='POST'||response.req?.route?.path!=='/api/transactions'||
-      !shopId||!requestId||checkouts.has(response))throw Error('Checkout admission unavailable.');
+      !shopId||!requestId||commands.has(response)||checkouts.has(response))throw Error('Checkout admission unavailable.');
    let resolve;
    const completion=new Promise(done=>{resolve=done;});
    checkouts.set(response,completion);
@@ -42,7 +43,18 @@ export function createMutationAdmissionTracker(){
     invoice.shopId===shopId&&invoice.status==='Completed'&&
     typeof invoice.invoiceNumber==='string'&&!!invoice.invoiceNumber.trim());
   },
+  trackDatabaseCommand(response,verify){
+   if(states.get(response)!=='admitted'||response.destroyed||response.writableEnded||
+      commands.has(response)||checkouts.has(response)||typeof verify!=='function')throw Error('Operation admission unavailable.');
+   commands.set(response,verify);
+  },
   onInterruptedResponse(response,settle){
+   // The queue, request scope and checkpoint must join the SAME decision.
+   if(commands.has(response)&&response.writableFinished)return settle(false);
+   if(commands.has(response)&&!checkouts.has(response)){
+    const verify=commands.get(response);
+    checkouts.set(response,Promise.resolve().then(verify).catch(()=>false));
+   }
    const pending=checkouts.get(response);
    if(!pending)return settle(false);
    void pending.then(ok=>settle(ok===true&&states.get(response)==='admitted'));
@@ -142,6 +154,7 @@ export function bindAdmittedDesktopResponse(response,tracker,beginActivity){
 // Row-locking previews have separate rollback-only handlers and remain
 // fenced until release. Unknown routes retain full response tracking.
 export const desktopReadOnlyRoutes=Object.freeze([
+ "/desktop-operation-result",
  "/item-returns/:invoice",
  "/shop-register",
  "/ars/payroll/posting-options",

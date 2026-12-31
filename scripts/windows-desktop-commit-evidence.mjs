@@ -13,7 +13,7 @@ function plainControl(control){
  if(!path.isAbsolute(control)||!same(fs.realpathSync(control),control)||!fs.lstatSync(control).isDirectory())throw Error('Invalid commit evidence directory.');
 }
 function name(pipe,id){return 'commit-intent-'+pipe.slice(8)+'-'+id+'.json';}
-export function createDesktopCommitEvidence({control,identity,checkoutDigest=()=>undefined}){
+export function createDesktopCommitEvidence({control,identity,checkoutDigest=()=>undefined,currentCommand=()=>undefined,verifyCheckout=undefined}){
  plainControl(control);
  if(!validIdentity(identity))throw Error('Registered desktop commit evidence identity required.');
  const binding=Object.freeze({pipe:identity.pipe,pid:identity.pid,databaseBindingDigest:identity.databaseBindingDigest,database:Object.freeze({...identity.database})});
@@ -29,21 +29,39 @@ export function createDesktopCommitEvidence({control,identity,checkoutDigest=()=
    plainControl(control);
    const id=randomBytes(16).toString('hex'),file=path.join(control,name(binding.pipe,id));
    const checkout=checkoutDigest();
+   const command=currentCommand();
+   if(checkout&&command)throw Error('Two operation identities.');
+   const operation=await command?.prepare(query,value);
+   if(operation!==undefined&&!hex(operation))throw Error('Invalid operation checkpoint digest.');
    if(checkout!==undefined&&!hex(checkout))throw Error('Invalid checkout checkpoint digest.');
-   const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-commit-intent',id,...binding,...(checkout?{checkout}:{}),xid:value,startupAllowed:false})+'\n');
+   const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-commit-intent',id,...binding,...(checkout?{checkout}:{}),...(operation?{operation}:{}),xid:value,startupAllowed:false})+'\n');
    const fd=fs.openSync(file,'wx',0o600);
    try{if(fs.writeSync(fd,raw,0,raw.length,0)!==raw.length)throw Error('Incomplete commit intent.');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
    const retained=readDesktopEvidence(file,8192);
    if(!retained.raw.equals(raw))throw Error('Commit evidence changed.');
    let acknowledged=false;
-   return ()=>{
+   const acknowledge=()=>{
     if(acknowledged)throw Error('Commit intent already acknowledged.');
     plainControl(control);
     if(readDesktopEvidence(file,8192).digest!==retained.digest)throw Error('Commit intent changed.');
-    // Only the caller's verified COMMIT acknowledgement invokes this.
+    // Only a verified COMMIT or its independently verified receipt invokes this.
     // A failure or lost acknowledgement retains the original intent.
     fs.unlinkSync(file);acknowledged=true;
+    if(operation)command.acknowledged(value);
    };
+   if(operation||(checkout&&verifyCheckout))acknowledge.verifyLostCommit=async()=>{
+    if(acknowledged||readDesktopEvidence(file,8192).digest!==retained.digest)return false;
+    if(checkout)return (await verifyCheckout(value,checkout))===true;
+    const status=await command.verifyLostCommit(value,operation);
+    if(status==='aborted'){
+     plainControl(control);
+     if(acknowledged||readDesktopEvidence(file,8192).digest!==retained.digest)return false;
+     command.aborted(value);
+     fs.unlinkSync(file);acknowledged=true;
+    }
+    return status;
+   };
+   return acknowledge;
   }
  });
 }

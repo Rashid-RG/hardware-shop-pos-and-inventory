@@ -1,6 +1,8 @@
 // Register only on the main server pool. Independent test pools remain unaffected.
-export function installTransactionFence(pool: import('pg').Pool, beforeWrite: () => Promise<void>, acquireFence: (client: import('pg').PoolClient) => Promise<void>, verifyFence: (query: (sql: string, values: number[]) => Promise<import('pg').QueryResult>) => Promise<void>, beginActivity?: () => ((settled?: boolean) => void) | undefined, prepareCommitEvidence?: (query: (sql: string) => Promise<import('pg').QueryResult>) => Promise<(() => void) | undefined>, readOnlyScope?: () => boolean) {
+export function installTransactionFence(pool: import('pg').Pool, beforeWrite: () => Promise<void>, acquireFence: (client: import('pg').PoolClient) => Promise<void>, verifyFence: (query: (sql: string, values: number[]) => Promise<import('pg').QueryResult>) => Promise<void>, beginActivity?: () => ((settled?: boolean) => void) | undefined, prepareCommitEvidence?: (query: (sql: string, values?: string[]) => Promise<import('pg').QueryResult>) => Promise<((() => void) & {verifyLostCommit?: () => Promise<boolean | 'aborted'>}) | undefined>, readOnlyScope?: () => boolean) {
   if (typeof verifyFence !== 'function') throw new Error('Transaction-local fence verifier required.');
+  const retire = new WeakSet<import('pg').PoolClient>();
+  const verifiedAborts = new WeakSet<import('pg').PoolClient>();
   const states = new WeakMap<import('pg').PoolClient, { active: boolean; uncertain: boolean; boundary: boolean; pending: number; readOnly: boolean }>();
   pool.on('connect', (client) => {
     const state = { active: false, uncertain: false, boundary: false, pending: 0, readOnly: false };
@@ -72,6 +74,12 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
       state.boundary = true;
       return (async () => {
        try {
+        if (retire.has(client)) {
+          // Handlers conventionally request a rollback after any error.
+          // The independent session already proved termination.
+          if (sql === 'ROLLBACK' && verifiedAborts.has(client) && !state.active && !state.uncertain) return {command:'ROLLBACK', rowCount:null, oid:0, rows:[], fields:[]};
+          throw Error('Retired transaction session.');
+        }
         if (sql === 'ROLLBACK') {
           try {
             const result = await original('ROLLBACK');
@@ -90,17 +98,35 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
           await verifyFence((sql, values) => original(sql, values));
           // Persist the assigned transaction ID before sending COMMIT. A
           // failed evidence write must not reach the commit boundary.
-          const acknowledge = await prepareCommitEvidence?.(sql => original(sql));
+          const acknowledge = await prepareCommitEvidence?.((sql, values) => values ? original(sql, values) : original(sql));
           await beforeWrite();
+          let confirmedAbort = false;
           try {
-            const result = await original('COMMIT');
+            let result;
+            try { result = await original('COMMIT'); }
+            catch (lostReply) {
+              // Never send COMMIT twice. A distinct connection must prove this
+              // exact transaction committed under the same desktop writer.
+              const outcome = await acknowledge?.verifyLostCommit?.();
+              if (outcome === 'aborted') {
+                confirmedAbort = true;
+                verifiedAborts.add(client);
+                retire.add(client);
+                state.active = false;
+                plainWrite = false;
+                throw lostReply;
+              }
+              if (outcome !== true) throw lostReply;
+              retire.add(client);
+              result = {command:'COMMIT', rowCount:null, oid:0, rows:[], fields:[]};
+            }
             plainWrite = false;
             state.active = false;
             if (result.command !== 'COMMIT') throw new Error('PostgreSQL did not confirm COMMIT.');
             acknowledge?.();
             return result;
           } catch (error) {
-            state.uncertain = true;
+            if (!confirmedAbort) state.uncertain = true;
             throw error;
           }
         }
@@ -151,7 +177,7 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
     catch (error) { release(true); throw error; }
     client.release = (error?: Error | boolean) => {
       const uncertain = !!(error || state.active || state.uncertain || state.boundary || state.pending > 0);
-      try { release(error || uncertain || undefined); }
+      try { release(error || uncertain || retire.has(client) || undefined); }
       catch (e) { finish?.(false); throw e; }
       finish?.(!uncertain);
     };

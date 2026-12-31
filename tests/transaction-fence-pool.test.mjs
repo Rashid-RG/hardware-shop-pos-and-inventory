@@ -180,3 +180,34 @@ test('report and reminder repeatable reads retain isolation, writer protection a
   assert.equal(calls.includes('COMMIT'),false);assert.deepEqual(released,[undefined]);
  }
 });
+
+test('lost COMMIT reply requires affirmative independent evidence and never repeats COMMIT',async()=>{
+ for(const confirmed of [true,false,undefined]){
+  let acknowledgements=0;
+  const acknowledge=()=>{acknowledgements++;};
+  acknowledge.verifyLostCommit=async()=>confirmed;
+  const {client,pool,flags,released,calls}=fixture(undefined,async()=>acknowledge);
+  await pool.connect();await client.query('BEGIN');flags.commit=true;
+  if(confirmed)assert.equal((await client.query('COMMIT')).command,'COMMIT');
+  else await assert.rejects(client.query('COMMIT'),/connection failure/);
+  client.release();
+  assert.equal(acknowledgements,confirmed?1:0);
+  assert.equal(calls.filter(sql=>sql==='COMMIT').length,1);
+  assert.deepEqual(released,[true]);
+ }
+});
+
+test('confirmed database abort retires the connection and cannot report a successful write',async()=>{
+ const completed=[];
+ const ack=()=>assert.fail('abort cannot acknowledge a commit');
+ ack.verifyLostCommit=async()=>'aborted';
+ const {client,pool,flags,released,calls}=fixture(()=>ok=>completed.push(ok),async()=>ack);
+ await pool.connect();await client.query('BEGIN');flags.commit=true;
+ await assert.rejects(client.query('COMMIT'),/connection failure/);
+ await client.query('ROLLBACK');
+ await assert.rejects(client.query('BEGIN'),/Retired/);
+ client.release();
+ assert.deepEqual(completed,[true]);
+ assert.deepEqual(released,[true]);
+ assert.deepEqual(calls,['BEGIN','fence','check','COMMIT']);
+});
