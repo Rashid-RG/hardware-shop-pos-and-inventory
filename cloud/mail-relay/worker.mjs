@@ -1,4 +1,5 @@
 import {confirmationPage,confirmationPath,linkEnabled} from './invoice-confirmation.mjs';
+import {enableOwnerNotifications,ownerNotificationReady} from '../production/owner-notifications.mjs';
 import {ownerSignup} from './owner-signup.mjs';
 // The server derives the recipient, renders approved templates and reserves
 // the event before invoking the provider. Never log request bodies or tokens.
@@ -103,7 +104,7 @@ async function dispatch(request,env,fetchImpl,admit){
  const customerGrant=customerRoute?.operation==='inspect'?customerRoute.kind:null;
  const customerRevocation=url.pathname==='/v1/customer-consent/revoke';
  const statusOnly=url.pathname==='/v1/installation/status';
- const signup=env.MAIL_OWNER_SIGNUP_ENABLED==='true'&&/^\/v1\/owner-signup\/(request|confirm|status|renew|invoice-review)$/.exec(url.pathname)?.[1];
+ const signup=admit&&url.pathname==='/v1/owner-signup/notifications'?'notifications':env.MAIL_OWNER_SIGNUP_ENABLED==='true'&&/^\/v1\/owner-signup\/(request|confirm|status|renew|invoice-review)$/.exec(url.pathname)?.[1];
  const enrollment=url.pathname==='/v1/enrollment/redeem';
  const renewal=url.pathname==='/v1/installation/renew';
  const recoveryDelivery=url.pathname==='/v1/recovery/deliver';
@@ -133,6 +134,10 @@ async function dispatch(request,env,fetchImpl,admit){
      .bind(env.APPROVED_SETUP_ID,env.APPROVED_OWNER_EMAIL,await hashInstallationCredential(token)).first();
     if(installed?.ready!==1)return response(409,'not-confirmed');
    }
+   if(admit&&signup==='notifications'){
+    const issued=await enableOwnerNotifications(env,token,body);
+    return response(issued?200:409,issued?'enabled':'not-confirmed');
+   }
    const result=await ownerSignup({operation:signup,body,token,ip:request.headers.get('cf-connecting-ip'),env,sender,fetchImpl});
    return Response.json(result,{status:result.state==='not-confirmed'?409:200,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
   }catch{return response(409,'not-confirmed');}
@@ -153,7 +158,10 @@ async function dispatch(request,env,fetchImpl,admit){
  if(admit && (!invoiceDevice||authorization.ownerId!=='self_'+env.APPROVED_SETUP_ID||
     authorization.recipient!==env.APPROVED_OWNER_EMAIL))return response(403,'unavailable');
  let statusOwner=authorization.ownerId;
- if(invoiceDevice){
+ const ownerDevice=admit&&authorization.installationId===env.APPROVED_NOTIFICATION_ID;
+ if(ownerDevice){
+  if(!(statusOnly||renewal||match)||!await ownerNotificationReady(env,authorization))return response(403,'unavailable');
+ }else if(invoiceDevice){
   if(!(customerRevocation||statusOnly||customerVerification||customerGrant==='customer-invoice'||customerFinancial==='customer-invoice'||renewal))return response(403,'unavailable');
   if(!customerRevocation&&env.MAIL_INVOICE_REVIEW_ENABLED!=='true')return response(503,'unavailable');
   try{

@@ -58,7 +58,7 @@ import {createManagedRegistration} from './scripts/managed-registration.mjs';
 import {enrollManagedInstallation} from './scripts/managed-mail-enrollment.mjs';
 import {invoiceDeliveryStatus} from './backend/services/invoiceDeliveryStatus.mjs';
 import {readProductionInvoiceOwner} from './backend/services/productionInvoiceOwner.mjs';
-import {invoiceSetupStep,openProductionInvoices,retainProductionWithdrawal} from './backend/services/productionInvoiceEnrollment.mjs';
+import {notificationConsent,invoiceSetupStep,openProductionInvoices,retainProductionWithdrawal} from './backend/services/productionInvoiceEnrollment.mjs';
 import {desktopRecoveryProfile,installedTestReconnect} from './scripts/desktop-recovery-profile.mjs';
 import {desktopInvoiceProfile} from './backend/services/desktopInvoiceProfile.mjs';
 import {queueProductionInvoiceAtSale,productionInvoiceCycle} from './backend/services/productionInvoice.mjs';
@@ -136,6 +136,7 @@ import { renderArsDisbursementVoucherPdf } from './src/utils/arsDisbursementVouc
 import { renderArsHandoverVoucherPdf } from './src/utils/arsHandoverVoucherPdf';
 import { inReportPeriod, reportDay, reportTime, saleProfit } from './src/utils/reporting';
 import { renderBusinessReportPdf } from './src/utils/businessReportPdf';
+import {printCalibration} from './backend/printerTest.mjs';
 import {runEpson,validEpsonPaper,validEpsonQueue,epsonMessage} from './backend/epsonInvoice.mjs';
 import { renderArsInvoicePdf } from './src/utils/arsInvoicePdf';
 import {receiptNumber} from './src/utils/receiptReference';
@@ -2921,7 +2922,7 @@ const initPostgres = async (database:Pool|PoolClient=pool) => {
     CREATE UNIQUE INDEX IF NOT EXISTS products_shop_id_sku_key ON products (shop_id, sku);
   `);
   await initShopRegister(database);
-  if(testServiceBuild&&buildPackage.version==='1.1.18')await initTransactionReceipts(database);
+  if(receiptBuild&&buildPackage.version==='1.1.19')await initTransactionReceipts(database);
   await initOperationalDatabaseIndexes(database);
 };
 
@@ -3426,7 +3427,7 @@ app.use('/api', (req, res, next) => {
   // Only the installed TEST device renewal may wait on its broker outside
   // the business queue. Keep authentication, owner checks, the account lock,
   // and the database activity fence. SQL is forced READ ONLY at checkout.
-  if (desktopCheckpoint && process.platform==='win32' && testServiceBuild &&
+  if (desktopCheckpoint && process.platform==='win32' && (testServiceBuild||productionPhoneReady()) &&
       isDeviceMaintenanceRequest(req.method,req.path)) {
     return withDeviceMaintenanceScope(req.method,req.path,next);
   }
@@ -4174,13 +4175,13 @@ app.get('/api/desktop-operation-result',(req,res)=>{
   const key=req.get('X-ARS-Delivery');
   const session=(req as AppRequest).authSessionId;
   const {activeShopId}=getActiveShopContext(db,req);
-  const saved=desktopCheckpoint&&testServiceBuild&&operationId(key)&&operationReplies.get(key,session,activeShopId);
+  const saved=desktopCheckpoint&&receiptBuild&&operationId(key)&&operationReplies.get(key,session,activeShopId);
   if(!saved)return res.status(404).json({state:'unconfirmed'});
   return res.status(saved.status).set('X-ARS-Delivery',key!).type('application/json').send(saved.bytes);
 });
 app.use('/api',(req,res,next)=>{
   const owner=requestScope.getStore(),checkpoint=desktopCheckpoint,writer=singleWriterLease;
-  if(!owner?.open||!checkpoint||!writer||!testServiceBuild||buildPackage.version!=='1.1.18')return next();
+  if(!owner?.open||!checkpoint||!writer||!receiptBuild||buildPackage.version!=='1.1.19')return next();
   const route=transactionRoute(req.method,req.path);
   if(!route)return next();
   const auth=req as AppRequest;
@@ -4493,8 +4494,11 @@ function saleNotifications(queueOwner:(client:PoolClient,invoice:SalesTransactio
   }else if(invoiceTest()&&!customerEmailHeldStaging())await queueTestInvoiceAtSale(client,invoice);
  };
 }
-const testServiceBuild=buildPackage.arsWindowsTestMailProtocol==='staging-owner-v1'&&
+const testServiceBuild=Reflect.get(buildPackage,'arsWindowsTestMailProtocol')==='staging-owner-v1'&&
  !['arsWindowsInvoiceProtocol','arsWindowsRecoveryProtocol','arsWindowsServiceReview','arsProductionWorkersSubdomain'].some(key=>Object.hasOwn(buildPackage,key));
+const receiptBuild=testServiceBuild||(Reflect.get(buildPackage,'arsWindowsRecoveryProtocol')==='production-recovery-v1'&&
+ Reflect.get(buildPackage,'arsWindowsInvoiceProtocol')==='production-invoices-v1'&&Reflect.get(buildPackage,'arsWindowsPhoneProtocol')==='recovery-only-v1'&&
+ !Object.hasOwn(buildPackage,'arsWindowsTestMailProtocol')&&!Object.hasOwn(buildPackage,'arsWindowsServiceReview'));
 const managedMailStagingSelected=()=>testServiceBuild&&process.env.ARS_MANAGED_MAIL_STAGING==='true';
 const managedMailActivationAllowed=()=>managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ACTIVATION==='true';
 const managedMailDeliveryAllowed=()=>managedMailActivationAllowed()&&process.env.ARS_MANAGED_MAIL_STAGING_DELIVERY==='true';
@@ -4585,7 +4589,7 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
   const invoiceSetupId=invoiceProfile&&productionInvoicesReady()&&result.rows[0]?.enabled===true&&
    result.rows[0]?.verified_at&&result.rows[0].transport===invoiceProfile.scope.ownerTransport&&result.rows[0].revision===invoiceProfile.scope.originalOwnerRevision
    ?invoiceProfile.scope.setupId:undefined;
-  return res.json({invoiceSetupId,invoiceReview,ownerProof,managedSignup,managedPrepareAvailable:!managedSignup&&!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:!managedSignup&&managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
+  return res.json({notificationsAvailable:!!invoiceSetupId&&!!invoiceProfile?.notificationId,invoiceSetupId,invoiceReview,ownerProof,managedSignup,managedPrepareAvailable:!managedSignup&&!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:!managedSignup&&managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/invoice-setup',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
@@ -4614,7 +4618,8 @@ app.post('/api/admin/business-email/invoice-setup',requireRole(['Super Admin']),
    JSON.stringify(await activeBackupIdentity())===JSON.stringify(database)&&allowed();
   const store=createWindowsAccountCredentialStore(process.cwd());
   const client=createManagedMailClient({origin:profile.origin,store,renewalAllowed:allowed});
-  const result=await invoiceSetupStep({root:runtimePaths.root,profile,owner,database,store,client,stillCurrent},req.body);
+  const result=await invoiceSetupStep({root:runtimePaths.root,profile,owner,database,store,client,stillCurrent,
+   clock:async()=>Number((await pool.query('SELECT ceil(extract(epoch FROM clock_timestamp())*1000) AS ms')).rows[0].ms)},req.body);
   if(!await stillCurrent())throw Error();
   return res.json(result);
  }catch{return res.status(409).json({error:'Invoice setup could not be confirmed. Check the administrator password and current setup status before retrying.'});}
@@ -5627,7 +5632,9 @@ const recoveryProfile=desktopRecoveryProfile(buildPackage,process.env)??installe
 });
 const accountBrokerOrigin=recoveryProfile?.origin||'';
 const accountBrokerEnabled=()=>process.platform==='win32'&&recoveryProfile?.allowed()===true;
-const registeredRecoveryTest=()=>testServiceBuild&&accountBrokerEnabled()&&recoveryProfile?.registeredTestAllowed()===true;
+const productionPhoneReady=()=>accountBrokerEnabled()&&recoveryProfile?.registeredProductionAllowed?.()===true&&
+  IS_PRODUCTION&&runtimePaths.external&&PORT===3000&&manualBackupMode()==='windows-installed';
+const registeredRecoveryTest=()=>testServiceBuild&&accountBrokerEnabled()&&recoveryProfile?.registeredTestAllowed()===true||productionPhoneReady();
 const accountBrokerLimiter=rateLimit({windowMs:15*60*1000,max:60,standardHeaders:true,legacyHeaders:false});
 let accountOperation=false;
 const accountPending=new Map<string,{email:string;revision:string;authRevision:string;expiresAt:number;setupSession?:string}>();
@@ -5654,7 +5661,7 @@ app.get('/api/admin/cloud-account',requireRole(['Super Admin']),requireBusinessE
   const current=await verifiedCloudOwner(req);
   if(!accountBrokerEnabled()||!backupChangeObservationAllowed()||!current||current.email!==owner.email||current.revision!==owner.revision)
    return res.json({available:false,reason:'verify-owner'});
-  return res.json({available:true,registeredRecoveryTest:registeredRecoveryTest(),deviceSetup:registeredRecoveryTest()&&!readOnlyDrive&&!records.some(d=>d.origin===accountBrokerOrigin&&d.email===owner.email.toLowerCase()),readOnlyDrive,email:owner.email,devices:records.filter(d=>d.origin===accountBrokerOrigin&&d.email===owner.email.toLowerCase()&&d.expiresAt>now).map(d=>({deviceId:d.id,expiresAt:d.expiresAt})),pending:[...accountPending].filter(([,p])=>(!p.setupSession||p.setupSession===(req as AppRequest).authSessionId)&&p.email===owner.email&&p.revision===owner.revision&&p.authRevision===getAuthRevision(ownerEmailAccount(req)!)&&p.expiresAt>now).map(([requestId,p])=>({requestId,expiresAt:p.expiresAt,setup:!!p.setupSession}))});
+  return res.json({available:true,productionPhone:productionPhoneReady(),registeredRecoveryTest:registeredRecoveryTest(),deviceSetup:registeredRecoveryTest()&&!readOnlyDrive&&!records.some(d=>d.origin===accountBrokerOrigin&&d.email===owner.email.toLowerCase()),readOnlyDrive,email:owner.email,devices:records.filter(d=>d.origin===accountBrokerOrigin&&d.email===owner.email.toLowerCase()&&d.expiresAt>now).map(d=>({deviceId:d.id,expiresAt:d.expiresAt})),pending:[...accountPending].filter(([,p])=>(!p.setupSession||p.setupSession===(req as AppRequest).authSessionId)&&p.email===owner.email&&p.revision===owner.revision&&p.authRevision===getAuthRevision(ownerEmailAccount(req)!)&&p.expiresAt>now).map(([requestId,p])=>({requestId,expiresAt:p.expiresAt,setup:!!p.setupSession}))});
  }catch{return res.status(503).json({error:'Protected account storage unavailable.'});}
 });
 app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),requireBusinessEmailOwner,accountBrokerLimiter,async(req,res)=>{
@@ -7722,6 +7729,15 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
 const desktopInvoicePrinting=(req:express.Request)=>process.platform==='win32'&&
   manualBackupMode()==='windows-installed'&&req.is('application/json')&&
   ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'');
+app.post('/api/epson/test-page',requireRole(['Super Admin','Store Manager','Cashier']),requireLocalSetup,
+  rateLimit({windowMs:60000,max:3}),async(req,res)=>{
+    if(!desktopInvoicePrinting(req)||!req.headers['x-shop-id']||req.headers['x-shop-id']!==getActiveShopContext(db,req).activeShopId)
+      return res.status(403).json({error:'Use the installed Windows app and current shop.'});
+    try{
+      const result=await printCalibration(req.body);
+      return res.status(result.ok?200:409).json(result);
+    }catch{return res.status(503).json({error:'Check the printer queue before retrying.'});}
+  });
 app.post('/api/epson/check',requireRole(['Super Admin','Store Manager','Cashier']),requireLocalSetup,
   rateLimit({windowMs:60000,max:12}),async(req,res)=>{
     if(!desktopInvoicePrinting(req)||!validEpsonPaper(req.body?.paper))return res.status(400).json({error:'Use the installed Windows app to select Epson paper.'});
@@ -11841,13 +11857,14 @@ async function startServer() {
   // Use the existing serialized operational scheduler and writer admission.
   // A restored database must receive a separate notification replay policy
   // before automatic recovery activation is implemented.
+  let nextMailRefresh=0;
   const deliverInvoiceEmail=async()=>{
     if(!IS_PRODUCTION||listenHost!=='127.0.0.1'||!backgroundAllowed()||recoveryColdStart)return;
     const profile=installedTestOwnerProfile();
     const ownerDeliveryAllowed=()=>profile?!!installedTestOwnerProfile():managedMailDeliveryAllowed();
     if(managedMailStagingSelected()&&!ownerDeliveryAllowed())return;
     const config=recoveryConfig();
-    if(!ownerDeliveryAllowed()&&!config)return;
+    if(!ownerDeliveryAllowed()&&!config&&!(invoiceProfile&&productionAllowed()))return;
     const render=async(invoice:SalesTransaction,shopName:string)=>{
       const shop=(db.settings.shopProfiles||[]).find(item=>item.id===invoice.shopId);
       if(!shop)throw Error('Invoice branch unavailable.');
@@ -11857,7 +11874,37 @@ async function startServer() {
     if(!row||!backgroundAllowed())return;
     if(profile&&!profile.selected(row))return;
     if(row.transport==='managed'){
-      // Only isolated staging can submit; never fall back to SMTP.
+      if(invoiceProfile){
+        if(!productionAllowed()||invoiceProfile.scope.ownerTransport!=='managed')return;
+        const database=await activeBackupIdentity(),owner={revision:String(row.revision),userId:String(row.user_id),
+          userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true};
+        const readOwner=()=>readProductionInvoiceOwner(pool,invoiceProfile.scope);
+        const verified=await readOwner();
+        if(!verified||verified.email!==owner.email||String(verified.revision)!==owner.revision||String(verified.user_id)!==owner.userId)return;
+        const current=async()=>productionAllowed()&&JSON.stringify(await readOwner())===JSON.stringify(verified)&&
+          JSON.stringify(await activeBackupIdentity())===JSON.stringify(database)&&productionAllowed();
+        const store=createWindowsAccountCredentialStore(process.cwd());
+        const client=createManagedMailClient({origin:invoiceProfile.origin,store,renewalAllowed:productionAllowed});
+        const options={root:runtimePaths.root,profile:invoiceProfile,owner,database,store,client,stillCurrent:current};
+        const consent=await notificationConsent(options);
+        const due=consent&&(await pool.query(`SELECT 1 FROM ars_business_email_outbox WHERE owner_revision=$1 AND recipient=$2
+         AND created_at>to_timestamp($3::double precision/1000) AND snapshot->>'schema' IN ('1','2','3')
+         AND (state IN ('preparing','sending') OR (state='queued' AND next_attempt_at<=NOW())) LIMIT 1`,
+         [owner.revision,owner.email,consent.scope.since])).rowCount;
+        if(!due&&Date.now()<nextMailRefresh)return;
+        nextMailRefresh=Date.now()+3600000;
+        const live=await openProductionInvoices(options);
+        if(!live||!await current())return;
+        if(!consent){await client.renewOwnerProof(live.binding);return;}
+        const id=invoiceProfile.notificationId,channel=await client.ownerChannel(live.binding,id);
+        if(!channel||!due||!await current())return;
+        const binding={...live.binding,credentialId:id,installationId:id};
+        await runInvoiceEmailWorker({db:pool,allowed:productionAllowed,transport:null,from:undefined,
+          managed:createManagedOutboxAdapter({client:channel,binding}),scope:consent.scope,
+          reserveDelivery:async job=>await current()&&(await notificationConsent(options))?.scope.since===consent.scope.since&&await consent.guard.reserve(job),render});
+        return;
+      }
+      // A staging registration has no SMTP fallback.
       if(!ownerDeliveryAllowed()||process.platform!=='win32'||!installedBackupMode())return;
       const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||'');
       try{

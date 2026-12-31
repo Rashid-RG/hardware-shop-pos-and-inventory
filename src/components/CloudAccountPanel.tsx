@@ -4,7 +4,7 @@ import {RegisteredRecovery} from './RegisteredRecovery';
 import {RecoveryKitCheck} from './RecoveryKitCheck';
 import {verifiedRecoveryReview} from '../utils/replacementRecovery.mjs';
 type Device={deviceId:string;expiresAt:number};
-type Status={available:boolean;deviceSetup?:boolean;registeredRecoveryTest?:boolean;readOnlyDrive?:boolean;reason?:string;email?:string;devices?:Device[];pending?:{requestId:string;expiresAt:number;setup?:boolean}[]};
+type Status={available:boolean;productionPhone?:boolean;deviceSetup?:boolean;registeredRecoveryTest?:boolean;readOnlyDrive?:boolean;reason?:string;email?:string;devices?:Device[];pending?:{requestId:string;expiresAt:number;setup?:boolean}[]};
 type AccountProps={
  authToken:string;
  autoOpen?:boolean;
@@ -221,7 +221,7 @@ export function CloudAccountPanel({authToken,autoOpen,onBusy,onRecoveryConnected
   <button type="button" disabled={busy} aria-expanded={open} className="flex min-h-8 w-full items-center gap-2 text-left font-semibold text-slate-900" onClick={()=>{if(open){clearSelection();setPending('');setPhase('');setUrl('');setDevice('');setState(null);setMessage('');setOpen(false);}else{setOpen(true);void run('load');}}}><ShieldCheck size={20}/> Business account & device authorization <span className="ml-auto text-xs text-slate-500">{open?'Close':'Open'}</span></button>
   {open&&<div className="space-y-3">
    <p ref={feedback} aria-live="polite" role={failed?'alert':'status'} className={message?'break-words rounded-lg p-3 text-sm font-semibold '+(failed?'bg-amber-50 text-amber-950':'bg-blue-50 text-blue-950'):''}>{message}</p>
-   {!state?.available?(failed?null:<p role="status">{busy?'Checking account settings…':state?.reason==='verify-owner'?'Verify your registered business email in Business email & notifications first.':'Account service is not configured on this installation.'}</p>):<>
+   {!state?.available?(failed?null:<p role="status">{busy?'Checking account settings…':state?.reason==='verify-owner'?'Verify your registered business email in Business email & notifications first.':'Account service is not configured on this installation. Keep both Drive recovery keys offline. You can still check your saved keys and test a backup without connecting a phone.'}</p>):<>
     <p className="break-all">Registered owner: <strong>{state.email}</strong></p>
     {foundBackups&&<p className="text-xs font-semibold">Read-only access. Review the backup date and uploads below before testing. Your live data is unchanged.</p>}
     {simple&&!foundBackups&&<div className="space-y-2">
@@ -250,7 +250,7 @@ export function CloudAccountPanel({authToken,autoOpen,onBusy,onRecoveryConnected
      <p className="text-xs">{firstSetup?'Sign in with Google. A trusted operator must approve this PC once. This requests automatic renewal for up to 180 days.':'Already registered? Use your original Google account below. Keep your existing phone entry.'}</p>
     </div>}
     {!pairing&&(showTools||settingUp)&&<label className="block">Current administrator password<input type="password" autoComplete="current-password" maxLength={128} value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} className={input}/></label>}
-    {!foundBackups&&simple&&settingUp&&phone==='unconfirmed'&&!state.readOnlyDrive&&<RegisteredRecovery scope={device} setup busy={busy} hasPassword={!!password} cancel={cancelSetup} submit={(otp,seed)=>void run('register-phone',{otp,seed})}/>}
+    {!foundBackups&&simple&&settingUp&&phone==='unconfirmed'&&!state.readOnlyDrive&&<RegisteredRecovery production={state.productionPhone} scope={device} setup busy={busy} hasPassword={!!password} cancel={cancelSetup} submit={(otp,seed)=>void run('register-phone',{otp,seed})}/>}
     {firstSetup&&!pending&&<button type="button" className={button} disabled={busy||!password} onClick={()=>void run('setup')}>Request computer approval</button>}
     {showTools&&(!firstSetup||!!pending)&&<>
     {state.registeredRecoveryTest&&!state.deviceSetup&&!pending&&!state.devices?.length&&<p>Already set up a phone? Connect the original Google account, then return here with your authenticator.</p>}
@@ -263,7 +263,7 @@ export function CloudAccountPanel({authToken,autoOpen,onBusy,onRecoveryConnected
      {!pairing&&<details><summary className="cursor-pointer text-xs">Device request details</summary><p className="break-all text-xs">Device request ID: {pending}</p></details>}
      <button className={button} disabled={busy} onClick={()=>void run('status')}>Check sign-in status</button>
      {!pairing&&usePhone&&<button type="button" className="block text-sm font-semibold text-blue-800 underline" disabled={busy} onClick={()=>{setApproval('');setPassword('');setApproveInstead(!approveInstead);}}>{approveInstead?'Use my registered phone':'Authorize this computer instead'}</button>}
-     {!pairing&&usePhone&&!approveInstead&&<RegisteredRecovery scope={pending} setup={false} busy={busy} hasPassword={!!password} submit={otp=>void run('recover-registered',{otp})}/>}
+     {!pairing&&usePhone&&!approveInstead&&<RegisteredRecovery production={state.productionPhone} scope={pending} setup={false} busy={busy} hasPassword={!!password} submit={otp=>void run('recover-registered',{otp})}/>}
      {!pairing&&(!usePhone||approveInstead)&&(phase==='pending-approval'||phase==='approved')&&<>{phase==='pending-approval'&&<label className="block">Device approval code<input type="password" autoComplete="off" maxLength={43} value={approval} disabled={busy} onChange={e=>setApproval(e.target.value)} className={input}/></label>}<button className={button} disabled={busy||!password||(phase!=='approved'&&!approval)} onClick={()=>void run('approve')}>Authorize this computer</button></>}
      {!pairing&&(!usePhone||approveInstead)&&phase==='pending-approval'&&<p className="text-xs text-slate-700">Use another authorized computer for this business to approve the request. If the old PC is unavailable, you can use both original encryption keys with the original Google account instead. Email alone cannot unlock a backup.</p>}
      <button className="ml-2 underline text-xs" disabled={busy} onClick={()=>{setPairing(false);setPairUntil(0);setFirstSetup(false);setPending('');setPhase('');setUrl('');setApproval('');setMessage('');setPassword('');setInvited(false);setApproveInstead(false);}}>Start again</button>

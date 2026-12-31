@@ -16,7 +16,11 @@ export function desktopInvoiceProfile(build,env){
  let origin;
  try{origin=workersOrigin('customer-invoices',build.arsProductionWorkersSubdomain);}
  catch{return null;}
- const allowed=()=>env.ARS_PRODUCTION_INVOICES_ENABLED==='true'&&env.ARS_LISTEN_HOST==='127.0.0.1'&&
+ const notificationId=ownerTransport==='managed'&&env.ARS_PRODUCTION_OWNER_NOTIFICATIONS_ENABLED==='true'&&
+  uuid(env.ARS_OWNER_NOTIFICATION_ID)&&![setupId,originalOwnerRevision].includes(env.ARS_OWNER_NOTIFICATION_ID)
+  ?env.ARS_OWNER_NOTIFICATION_ID:null;
+ const allowed=()=> (!notificationId||(env.ARS_PRODUCTION_OWNER_NOTIFICATIONS_ENABLED==='true'&&
+  env.ARS_OWNER_NOTIFICATION_ID===notificationId))&&env.ARS_PRODUCTION_INVOICES_ENABLED==='true'&&env.ARS_LISTEN_HOST==='127.0.0.1'&&
   !env.ARS_MANAGED_MAIL_ORIGIN&&env.ARS_MANAGED_MAIL_STAGING!=='true'&&
   env.ARS_CUSTOMER_EMAIL_HELD_STAGING!=='true'&&env.ARS_ACCOUNT_BROKER_ORIGIN!==origin&&
   (env.ARS_INVOICE_OWNER_TRANSPORT??'managed')===ownerTransport&&
@@ -28,5 +32,5 @@ export function desktopInvoiceProfile(build,env){
   return allowed()&&binding?.ownerId==='self_'+setupId&&binding.installationId===setupId&&
    binding.credentialId===setupId&&binding.ownerRevision===originalOwnerRevision&&guard?.installationRevision===setupId;
  }
- return Object.freeze({scope,origin,allowed,matches});
+ return Object.freeze({scope,origin,allowed,matches,notificationId});
 }

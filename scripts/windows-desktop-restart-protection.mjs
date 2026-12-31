@@ -107,9 +107,12 @@ export async function reviewStoppedCheckout(c,loc,project,version,configurationD
   const operation=first.operation;
   if(operation){
    const pkg=JSON.parse(readDesktopEvidence(path.join(project,'package.json')).raw);
-   if(version!=='1.1.18'||pkg.version!==version||pkg.arsWindowsTestMailProtocol!=='staging-owner-v1'||
-      ['arsWindowsInvoiceProtocol','arsWindowsRecoveryProtocol','arsWindowsServiceReview','arsProductionWorkersSubdomain'].some(k=>Object.hasOwn(pkg,k)))
-    throw Error('TEST operation recovery unavailable.');
+   const test=pkg.arsWindowsTestMailProtocol==='staging-owner-v1'&&
+    !['arsWindowsInvoiceProtocol','arsWindowsRecoveryProtocol','arsWindowsServiceReview','arsProductionWorkersSubdomain'].some(k=>Object.hasOwn(pkg,k));
+   const service=pkg.arsWindowsRecoveryProtocol==='production-recovery-v1'&&pkg.arsWindowsInvoiceProtocol==='production-invoices-v1'&&
+    pkg.arsWindowsPhoneProtocol==='recovery-only-v1'&&!Object.hasOwn(pkg,'arsWindowsTestMailProtocol')&&!Object.hasOwn(pkg,'arsWindowsServiceReview');
+   if(version!=='1.1.19'||pkg.version!==version||(!test&&!service))
+    throw Error('Operation recovery unavailable.');
   }
   const disposition=()=>operation?inspectOperation(c,operation,first.checkpointDigest):inspectCheckoutDisposition(c,first.checkout);
   const recheck=async()=>{

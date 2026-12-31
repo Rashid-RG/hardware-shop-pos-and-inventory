@@ -23,7 +23,7 @@ const blocked=Object.freeze({startupAllowed:false,recoveryAllowed:false,automati
  operationalReady:false,accountingVerified:false,independenceVerified:false,approvalGranted:false});
 
 export function readTimeoutEvidence(loc,incident,project,version='1.1.10'){
- requireMatch(version==='1.1.10'||version==='1.1.18');
+ requireMatch(version==='1.1.10'||version==='1.1.19');
  const digests=[];
  const read=(dir,name)=>{
   const saved=readDesktopEvidence(join(dir,name));

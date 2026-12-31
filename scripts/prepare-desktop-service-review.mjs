@@ -18,15 +18,22 @@ export function reviewPackage(pkg,label){
   arsWindowsInvoiceProtocol:'production-invoices-v1',arsWindowsRecoveryProtocol:'production-recovery-v1'};
 }
 
-export function exportReview(root,destination,label){
+// Build metadata only. Desktop opt-ins, owner IDs and secrets are never exported.
+export function servicePackage(pkg,label){
+ if(pkg.version!=='1.1.19'||pkg.arsWindowsAutomaticUpdateProtocol!=='fresh-registered-v1'||
+    Object.hasOwn(pkg,'arsWindowsPhoneProtocol'))throw Error('Use the original 1.1.19 TEST source.');
+ const {arsWindowsServiceReview,...base}=reviewPackage(pkg,label);
+ return {...base,arsWindowsAutomaticUpdateProtocol:pkg.arsWindowsAutomaticUpdateProtocol,arsWindowsPhoneProtocol:'recovery-only-v1'};
+}
+export function exportReview(root,destination,label,service=false){
  const dir=resolve(destination);
  const localEnv=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GIT_/i.test(key)));
  const git=(args,env=localEnv)=>execFileSync('git',args,{cwd:root,encoding:'utf8',env}).trim();
- if(git(['branch','--show-current'])!=='codex/windows-erp-resume-test')throw Error('Expected TEST branch');
+ if(git(['branch','--show-current'])!==(service?'codex/ars-1119-services-test':'codex/windows-erp-resume-test'))throw Error('Expected TEST branch');
  const commit=git(['rev-parse','HEAD']);
  if(git(['show',commit+':scripts/prepare-desktop-service-review.mjs']).replaceAll('\r\n','\n')!==readFileSync(fileURLToPath(import.meta.url),'utf8').replaceAll('\r\n','\n').trim())
   throw Error('Use the committed review script');
- const pkg=reviewPackage(JSON.parse(git(['show',commit+':package.json'])),label);
+ const pkg=(service?servicePackage:reviewPackage)(JSON.parse(git(['show',commit+':package.json'])),label);
  const parent=realpathSync(resolve(dir,'..'));
  if((parent+sep).toLowerCase().startsWith((realpathSync(root)+sep).toLowerCase()))throw Error('Choose a new directory outside the checkout');
  const temp=mkdtempSync(join(tmpdir(),'ars-review-index-'));
@@ -40,10 +47,11 @@ export function exportReview(root,destination,label){
   const lock=JSON.parse(readFileSync(join(dir,'package-lock.json'),'utf8'));
   if(lock.version!==pkg.version||lock.packages?.['']?.version!==pkg.version)throw Error('Lockfile version mismatch');
   writeFileSync(join(dir,'package.json'),JSON.stringify(pkg,null,2)+'\n');
-  return {commit,version:pkg.version,dir,services:'disabled'};
+  return {commit,version:pkg.version,dir,services:service?'requires-private-configuration':'disabled'};
  }finally{rmSync(temp,{recursive:true,force:true});}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- if(process.argv.length!==4)throw Error('Expected a new output directory and a public workers.dev account label');
- console.log(exportReview(fileURLToPath(new URL('../',import.meta.url)),process.argv[2],process.argv[3]));
+ const service=process.argv.length===5&&process.argv[4]==='--service-1119';
+ if(!service&&process.argv.length!==4)throw Error('Expected a new output directory and a public workers.dev account label');
+ console.log(exportReview(fileURLToPath(new URL('../',import.meta.url)),process.argv[2],process.argv[3],service));
 }

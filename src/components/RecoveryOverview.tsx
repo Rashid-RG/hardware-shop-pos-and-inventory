@@ -151,7 +151,15 @@ export function RecoveryOverview(p:Props){
         </div>
         <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
           <h4 className="font-bold">Moving to a new PC?</h4>
-          <p className="text-sm text-slate-600">Find a backup and review it before restoring.</p>
+          <p className="text-sm text-slate-600">Find a backup and review it before restoring. Keep both offline keys handy.</p>
+          {p.windows&&<details className="text-sm"><summary className="cursor-pointer font-semibold">Using a phone authenticator?</summary>
+            <ol className="my-2 list-decimal space-y-1 pl-5">
+              <li>On the original PC, confirm phone registration and keep the authenticator entry.</li>
+              <li>On the replacement PC, sign in with the same Google account and enter a fresh phone code in ARS.</li>
+              <li>Test the separate backup and compare records before any replacement.</li>
+            </ol>
+            <button type="button" disabled={p.working} className={button} onClick={p.onAccount}>Open phone recovery</button>
+          </details>}
           <button type="button" disabled={p.working} onClick={p.onRecover} className={button+' hover:bg-slate-50'}><RotateCcw size={17}/>Recover my business</button>
         </div>
       </section>

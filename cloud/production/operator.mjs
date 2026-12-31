@@ -37,3 +37,16 @@ export const approveInvoiceDevice=`
  AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='mail_invoice_authorize' AND tbl_name='mail_invoice_review')
  AND ${active('customer-invoices')}
  RETURNING device_id,approved_at`;
+
+// Check the request on the intended PC and the verified Google subject separately.
+// A single insert consumes this one request and issues the first device and
+// bounded renewal permit atomically. A replacement requires separate approval.
+export const approveRecoverySetup=`
+ INSERT INTO reviewed_first_devices(request_id,owner_id,device_id,reviewed_at)
+ SELECT r.request_id,?,?,unixepoch() FROM device_signin_requests r
+ WHERE r.request_id=? AND r.setup_email=? COLLATE BINARY AND r.setup_subject=?
+ AND r.phase='pending-approval' AND r.expires_at>unixepoch()
+ AND r.owner_id IS NULL AND r.enrollment_hash IS NULL
+ AND NOT EXISTS (SELECT 1 FROM business_owners)
+ AND ${active('account-recovery')}
+ RETURNING request_id,device_id`;

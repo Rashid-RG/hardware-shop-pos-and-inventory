@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import InvoiceSetupPanel from './InvoiceSetupPanel';
-type Status={invoiceSetupId?:string;invoiceReview?:string;ownerProof?:{state:string;expiresAt?:number;checkedAt?:number};managedSignup?:boolean;managedPrepareAvailable?:boolean;managedSetupId?:string;email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;precisionRepairRequired?:boolean;precisionRepairBlocked?:boolean;managedStaging?:boolean;managedActivated?:boolean;managedEnrollmentAvailable?:boolean;ownerTestAvailable?:boolean;managedActivationAvailable?:boolean;managedDeliverySelected?:boolean;counts?:Record<string,number>};
+type Status={notificationsAvailable?:boolean;invoiceSetupId?:string;invoiceReview?:string;ownerProof?:{state:string;expiresAt?:number;checkedAt?:number};managedSignup?:boolean;managedPrepareAvailable?:boolean;managedSetupId?:string;email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;precisionRepairRequired?:boolean;precisionRepairBlocked?:boolean;managedStaging?:boolean;managedActivated?:boolean;managedEnrollmentAvailable?:boolean;ownerTestAvailable?:boolean;managedActivationAvailable?:boolean;managedDeliverySelected?:boolean;counts?:Record<string,number>};
 export type RegistrationVerificationResult={status?:Status;challengeId?:string;message?:string};
 // A single promise is created by the successful first login, not by a React
 // effect. No password is retained in component state or browser storage.
@@ -154,7 +154,7 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
  return <section className="border-t border-slate-300 pt-3 text-xs text-slate-800">
   <button aria-expanded={open} type="button" className="text-sm font-semibold text-amber-800" disabled={busy} onClick={()=>{if(open){setOpen(false);setPassword('');setCode('');setChallenge('');setStatus(null);setConsent(false);setStaged(false);setIncludeInvoices(false);setActivationConsent(false);setUseEnrollment(false);setResume(false);setMessage('');}else{setOpen(true);void operate('status');}}}>{open?'Connection and verification':'Show connection and verification'}</button>
   {open&&<div className="mt-2 space-y-3 rounded-xl bg-slate-50 p-3">
-   {status?.invoiceSetupId&&<InvoiceSetupPanel setupId={status.invoiceSetupId} authToken={authToken} email={status.email} onBusyChange={setBusy}/> }
+   {status?.invoiceSetupId&&<InvoiceSetupPanel notificationsAvailable={status.notificationsAvailable} setupId={status.invoiceSetupId} authToken={authToken} email={status.email} onBusyChange={setBusy}/> }
    {status&&(!status.invoiceSetupId||!status.managedActivated)?<><div className="flex flex-wrap items-center justify-between gap-2">
     <div className="min-w-0"><p className="text-slate-600">Registered email</p><strong className="break-all text-sm text-slate-900">{status.email}</strong></div>
     <span role="status" className={'rounded-full px-3 py-1 font-semibold '+(connected||staged?'bg-emerald-50 text-emerald-800':'bg-white text-amber-800')}>{label}</span>

@@ -17,7 +17,7 @@ const url='postgresql://postgres@127.0.0.1:55438/hardware_pos_ci';
 assert.equal(process.platform,'win32');
 assert.equal(process.env.GITHUB_ACTIONS,'true');
 assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
-assert.equal(process.env.GITHUB_REF,'refs/heads/codex/ars-1112-single-owner-recovery-test');
+assert.equal(process.env.GITHUB_REF,'refs/heads/codex/ars-1119-services-test');
 assert.equal(process.env.ARS_WAKE_ISOLATED_PG,'1');
 assert.equal(process.env.DATABASE_URL,url);
 assert.ok(process.send);

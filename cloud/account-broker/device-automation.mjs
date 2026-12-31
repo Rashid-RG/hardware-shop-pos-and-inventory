@@ -1,10 +1,12 @@
-import {registeredTestEnabled} from './registered-recovery.mjs';
+import {registeredTestEnabled,productionPhoneEnabled} from './registered-recovery.mjs';
 import {normalizedEmail,secretValid,sha256} from './google-identity.mjs';
 
 export const deviceTestEnabled=env=>registeredTestEnabled(env)&&env.DEVICE_AUTOMATION_TEST==='true';
+export const deviceAutomationEnabled=env=>deviceTestEnabled(env)||
+ (productionPhoneEnabled(env)&&env.DEVICE_AUTOMATION_ENABLED==='true');
 const day=86400;
 export async function renewTestDevice(b,{env,one,now,idOk}){
- if(!deviceTestEnabled(env)||Object.keys(b).sort().join(',')!=='deviceId,deviceVerifier,email,expiresAt,ownerId'||
+ if(!deviceAutomationEnabled(env)||Object.keys(b).sort().join(',')!=='deviceId,deviceVerifier,email,expiresAt,ownerId'||
    !idOk(b.deviceId)||!secretValid(b.deviceVerifier)||typeof b.ownerId!=='string'||!Number.isSafeInteger(b.expiresAt))
   throw Error('Invalid renewal');
  const hash=await sha256(b.deviceVerifier),email=normalizedEmail(b.email),at=now();

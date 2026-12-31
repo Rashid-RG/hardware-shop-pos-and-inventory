@@ -157,3 +157,61 @@ During checkout the owner lookup uses the sale connection and the invoice
 savepoint. A missing or mismatched owner skips the invoice job. No hosted
 service is contacted by this lookup. A failed database rollback must still
 stop the transaction for safety.
+
+## v1.1.19 rollout checklist
+
+The standard TEST build keeps staging credentials and behavior. A TEST update
+alone will leave an unconfigured account service off. The following steps are
+for a separate, reviewed release. Never put business IDs, credentials, backup
+keys or environment files in a public update.
+
+1. Prepare the two isolated services described above using the workersSubdomain
+   routing option. Add `"recoveryProfile": "registered-v1"` to the private input
+   for a new recovery database. Check migrations 0004 and 0005 before deployment.
+   The renewal tables have historical TEST names. Only schema is shared. Use an
+   empty database, new Google credentials and an independent random 32-byte
+   base64url secret named `REGISTERED_RECOVERY_KEY`. Protect that key separately.
+   Losing it can make the phone envelope unreadable. Keep both offline keys.
+2. Export a separate candidate from the committed v1.1.19 TEST branch using
+   `node scripts/prepare-desktop-service-review.mjs NEW_DIRECTORY PUBLIC_ACCOUNT_LABEL --service-1119`.
+   This exports unsigned source. Review the package metadata, build it, test the
+   Windows service configuration and sign a separate approved release before use.
+   The normal review command still exports a disabled profile. Never modify a
+   signed application directory. Remove staging overrides from the intended
+   service environment and retain the original registration files separately.
+3. After approval, enable only the required service and database switches.
+   Recovery requires `RECOVERY_PHONE_ENABLED` and `DEVICE_AUTOMATION_ENABLED`
+   on the broker, plus `ARS_ACCOUNT_BROKER_ENABLED` and
+   `ARS_RECOVERY_PHONE_ENABLED` on the loopback Windows host. Use the literal
+   value `true`. Omit all TEST switches. Use Backup & Recovery → This computer
+   to request setup. Independently check the Google subject, verified email and
+   displayed request on the intended PC. Bind `approveRecoverySetup` in order
+   with owner ID, fresh random device UUID, request ID, email, Google subject,
+   broker origin and database ID. A matching email alone grants nothing.
+   The desktop receives a 30-day grant with renewal bounded to 180 days.
+4. Verify an encrypted Drive backup. Under Phone recovery, scan the QR code on
+   the original PC and confirm a fresh authenticator code. On a replacement,
+   use the existing account flow with the same Google account and the local
+   administrator password. Phone discovery grants read-only backup inspection.
+   Run an isolated recovery test and check totals and uploads. Replacing live
+   data and granting a replacement device full access remain separate decisions.
+5. For customer invoices use a fresh approved setup UUID, the existing verified
+   owner revision and a reviewed cutover time in Unix milliseconds. Set
+   `ARS_INVOICE_SETUP_ID`, `ARS_INVOICE_OWNER_REVISION`,
+   `ARS_INVOICE_ACTIVATED_AT` and `ARS_PRODUCTION_INVOICES_ENABLED=true`
+   privately. Verify the production mailbox in My account → Business email,
+   review the new device using approveInvoiceDevice, then enable invoice PDFs.
+   The relay also requires `MAIL_CUSTOMER_FINANCIAL_ENABLED=true`. Check one
+   consenting test customer's mailbox and verify a withdrawal before live use.
+6. Optional owner notifications require a separate fresh UUID matching
+   `APPROVED_NOTIFICATION_ID` on the relay and `ARS_OWNER_NOTIFICATION_ID`
+   on the managed desktop. Enable `MAIL_OWNER_NOTIFICATIONS_ENABLED` and
+   `ARS_PRODUCTION_OWNER_NOTIFICATIONS_ENABLED` only after approval. Check current
+   enrollment and opt in separately. Earlier messages stay queued. Pause locally
+   with the administrator password even during a provider outage. Resuming
+   requires fresh consent and excludes messages from the pause period.
+7. Pilot with a disposable installation. Interrupt and resume setup, check
+   device renewal and revocation, disconnect the network and confirm billing
+   remains available. In Billing & Invoices → Printer settings, test the loaded
+   Epson form. Confirm a single page, 15 mm border, 100 mm ruler and paper feed.
+   Check real hardware and inbox delivery separately from CI.

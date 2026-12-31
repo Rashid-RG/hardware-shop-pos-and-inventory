@@ -78,9 +78,12 @@ export async function enqueueManagedWelcome(client,owner,name){
 }
 // Claim only work whose owner binding remains active. No resend of uncertain
 // provider submissions, including jobs stranded by a crash or backup restore.
-export async function claimInvoiceEmail(db){
+export async function claimInvoiceEmail(db,scope=null){
+ if(scope&&(!Number.isSafeInteger(scope.since)||scope.since<=0||!scope.revision||!scope.email))return null;
+ const filter=scope?" AND o.transport='managed' AND j.owner_revision=$2 AND j.recipient=$3 AND j.created_at>to_timestamp($4::double precision/1000) AND j.snapshot->>'schema' IN ('1','2','3')":"";
+ const args=scope?[scope.revision,scope.email,scope.since]:[];
  const attempt=randomUUID();
- const result=await db.query("WITH candidate AS (SELECT j.id FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.revision=j.owner_revision AND o.email=j.recipient JOIN users u ON "+ownerJoin+" WHERE j.state='queued' AND j.next_attempt_at<=NOW() ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED) UPDATE ars_business_email_outbox j SET state='preparing',attempt_id=$1,attempts=attempts+1,updated_at=NOW() FROM candidate WHERE j.id=candidate.id RETURNING j.id,j.invoice_id,j.shop_id,j.owner_revision,j.recipient,j.snapshot,j.attempt_id,j.attempts",[attempt]);
+ const result=await db.query("WITH candidate AS (SELECT j.id FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.revision=j.owner_revision AND o.email=j.recipient JOIN users u ON "+ownerJoin+" WHERE j.state='queued' AND j.next_attempt_at<=NOW()"+filter+" ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED) UPDATE ars_business_email_outbox j SET state='preparing',attempt_id=$1,attempts=attempts+1,updated_at=NOW() FROM candidate WHERE j.id=candidate.id RETURNING j.id,j.invoice_id,j.shop_id,j.owner_revision,j.recipient,j.snapshot,j.attempt_id,j.attempts",[attempt,...args]);
  return result.rows[0]||null;
 }
 export async function beginInvoiceEmailSend(db,job){
@@ -98,7 +101,15 @@ export async function settleInvoiceEmail(db,job,outcome){
 }
 // Recovery is explicit and only valid when no worker is still active.
 // Preparing means no send intent was committed. Sending means unknowable.
-export async function recoverInterruptedEmailJobs(db){
+export async function recoverInterruptedEmailJobs(db,scope=null){
+ if(scope){
+  if(!Number.isSafeInteger(scope.since)||scope.since<=0||!scope.revision||!scope.email)return;
+  await db.query(`UPDATE ars_business_email_outbox SET state=CASE WHEN state='sending' THEN 'uncertain' ELSE 'queued' END,
+   updated_at=NOW(),attempt_id=NULL WHERE state IN ('preparing','sending') AND owner_revision=$1 AND recipient=$2
+   AND created_at>to_timestamp($3::double precision/1000) AND snapshot->>'schema' IN ('1','2','3')`,
+   [scope.revision,scope.email,scope.since]);
+  return;
+ }
  await db.query("UPDATE ars_business_email_outbox SET state=CASE WHEN state='sending' THEN 'uncertain' ELSE 'queued' END,updated_at=NOW(),attempt_id=NULL WHERE state IN ('preparing','sending')");
 }
 

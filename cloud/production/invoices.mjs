@@ -1,3 +1,4 @@
+import {notificationsConfigured} from './owner-notifications.mjs';
 import {handleInvoiceService} from '../mail-relay/worker.mjs';
 import {bound,configured,unavailable} from './boundary.mjs';
 const role='customer-invoices';
@@ -13,7 +14,8 @@ export async function dispatchInvoice(request,env,fetchImpl){
  try{
   const url=new URL(request.url);
   if(!configured(env,role)||url.origin!==env.PUBLIC_ORIGIN||request.method!=='POST'||url.search||
-     !routes.has(url.pathname)||env.MAIL_RELAY_MODE!=='production-invoices'||
+     (!routes.has(url.pathname)&&!(notificationsConfigured(env)&&
+       (url.pathname==='/v1/owner-signup/notifications'||/^\/v1\/notifications\/(invoice|customer-payment|invoice-refund|partial-sales-return|supplier-payment|purchase-order-created|daily-summary)$/.test(url.pathname))))||env.MAIL_RELAY_MODE!=='production-invoices'||
      env.MAIL_TRUSTED_INVOICE_OWNER!==undefined||env.MAIL_REVIEWED_MOVE_ENABLED==='true'||
      !env.MAIL_SYSTEM_SENDER||!env.MAIL_BUSINESS_SENDER||
      !/^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]+$/.test(env.APPROVED_OWNER_EMAIL||'')||

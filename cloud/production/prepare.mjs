@@ -22,6 +22,8 @@ export function firstMigration(role,origin,id,workersSubdomain){
  `;
 }
 export async function prepare(input,destination){
+ const extended=input.recoveryProfile==='registered-v1';
+ if(extended){input={...input};delete input.recoveryProfile;}
  const shared=Object.hasOwn(input,'workersSubdomain');
  const {workersSubdomain}=input;
  if(shared){
@@ -46,7 +48,8 @@ export async function prepare(input,destination){
    ...(i?{MAIL_RELAY_MODE:'production-invoices',MAIL_OWNER_SIGNUP_ENABLED:'true',
     MAIL_OWNER_PROOF_RENEWAL_ENABLED:'true',MAIL_INVOICE_REVIEW_ENABLED:'true',MAIL_RENEWAL_ENABLED:'true',
     MAIL_CUSTOMER_VERIFICATION_ENABLED:'true',MAIL_INVOICE_MAILBOX_ENABLED:'true',
-    MAIL_CUSTOMER_FINANCIAL_ENABLED:'false',MAIL_GLOBAL_DAILY_LIMIT:'20'}:{GOOGLE_CLIENT_ID:googleWebClientId})};
+    MAIL_CUSTOMER_FINANCIAL_ENABLED:'false',MAIL_OWNER_NOTIFICATIONS_ENABLED:'false',MAIL_GLOBAL_DAILY_LIMIT:'20'}:
+    {GOOGLE_CLIENT_ID:googleWebClientId,...(extended?{RECOVERY_PHONE_ENABLED:'false',DEVICE_AUTOMATION_ENABLED:'false'}:{})})};
   const limit=(name,index,count)=>({name,namespace_id:namespaceIds[index],simple:{limit:count,period:60}});
   const main=relative(resolve(destination,role),fileURLToPath(new URL(i?'invoices.mjs':'recovery.mjs',import.meta.url))).replaceAll('\\','/');
   const config={name,main,compatibility_date:'2026-12-01',workers_dev:shared,preview_urls:false,observability:{enabled:false},
@@ -60,10 +63,10 @@ export async function prepare(input,destination){
   const dir=join(destination,role),sql=join(dir,'migrations');
   await mkdir(sql,{recursive:true,mode:0o700});
   await writeFile(join(sql,'0000_identity_guard.sql'),check,{flag:'wx'});
-  // Registered phone recovery is an opt-in staging experiment. Production
-  // recovery only packages the explicitly reviewed manual recovery schema.
+  // Existing manual deployments keep their schema. Extended recovery is opt-in.
   const migrations=role==='account-recovery'
-   ?['0001_identity.sql','0002_device_approval.sql','0003_recovery_envelope.sql']
+   ?['0001_identity.sql','0002_device_approval.sql','0003_recovery_envelope.sql',
+     ...(extended?['0004_registered_recovery.sql','0005_device_automation_test.sql']:[])]
    :(await readdir(source)).filter(x=>x.endsWith('.sql')).sort();
   for(const file of migrations)
    await copyFile(new URL(file,source),join(sql,file));

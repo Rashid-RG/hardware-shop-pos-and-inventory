@@ -16,7 +16,7 @@ import {fingerprintPublicTables} from '../scripts/uninstall-table-fingerprints.m
 test('read-only box sale review matches a retained backup across multiple unpaid invoices',async t=>{
  const url='postgresql://postgres@127.0.0.1:55438/hardware_pos_ci';
  assert.equal(process.env.GITHUB_ACTIONS,'true');
- assert.ok(['refs/heads/codex/ars-1111-packed-credit-review-test','refs/heads/codex/ars-1112-single-owner-recovery-test'].includes(process.env.GITHUB_REF));
+ assert.ok(['refs/heads/codex/ars-1111-packed-credit-review-test','refs/heads/codex/ars-1119-services-test'].includes(process.env.GITHUB_REF));
  assert.equal(process.env.ARS_WAKE_ISOLATED_PG,'1');
  assert.equal(process.env.DATABASE_URL,url);
  const db=new pg.Client({connectionString:url});
@@ -265,7 +265,7 @@ test('read-only box sale review matches a retained backup across multiple unpaid
   assert.equal(baseline.automaticReplayAllowed,false);
   // A killed Windows process cannot execute the normal finally blocks.
   // Restart the review in a different process after both clients disappear.
-  if(process.env.GITHUB_REF==='refs/heads/codex/ars-1112-single-owner-recovery-test'){
+  if(process.env.GITHUB_REF==='refs/heads/codex/ars-1119-services-test'){
    const {fork}=await import('node:child_process');
    const {once}=await import('node:events');
    const {setTimeout:delay}=await import('node:timers/promises');

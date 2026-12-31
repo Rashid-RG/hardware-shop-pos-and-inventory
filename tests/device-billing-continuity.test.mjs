@@ -20,7 +20,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function host(overrides={}){
  const layers=[],events=[],incidents=[];
  const ctx={...admission,...previews,app:{use(path,fn){assert.equal(path,'/api');layers.push(fn);}},
-  requestScope:new AsyncLocalStorage(),process:{platform:'win32'},testServiceBuild:true,
+  requestScope:new AsyncLocalStorage(),process:{platform:'win32'},testServiceBuild:true,productionPhoneReady:()=>false,
   mutationAdmission:admission.createMutationAdmissionTracker(),desktopCheckpoint:{},
   databaseWriteHealthy:true,writerHeartbeatRetrying:false,shutdownRequested:false,
   writerActivityEpoch:0,pendingMutationRequests:0,registeredDesktopNeedsWriterCheck:()=>false,
@@ -143,4 +143,14 @@ test('failed and disconnected lookups leave billing open, interrupted postings s
   assert.deepEqual(fixture.incidents,['interrupted-write'],path);
   assert.equal(fixture.request('/transactions').statusCode,503);
  }
+});
+
+test('configured production phone maintenance remains independent of a sale',async()=>{
+ const {request,incidents}=host({testServiceBuild:false,productionPhoneReady:()=>true});
+ const poll=request(maintain,'POST');
+ assert(poll.entered&&poll.readOnly&&!poll.writeScope);
+ const bill=request('/transactions');await tick();
+ assert(bill.entered&&bill.writeScope);
+ poll.drop();bill.finish();
+ assert.deepEqual(incidents,[]);
 });

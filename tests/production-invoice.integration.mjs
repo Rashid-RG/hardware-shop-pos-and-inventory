@@ -313,3 +313,67 @@ test('interrupted submissions are isolated by installation and never requeued',a
  assert.deepEqual(await pending(),[job(other)]);
  assert.equal((await db.query("SELECT * FROM ars_customer_email_attempts WHERE state='uncertain' AND finished_at IS NOT NULL")).rowCount,2);
 });
+
+test('independent owner consent sends only new events and obeys device revocation',async t=>{
+ const {notificationConsent}=await import('../backend/services/productionInvoiceEnrollment.mjs');
+ const {enqueueBusinessOwnerEvent}=await import('../backend/services/businessEmailOutbox.mjs');
+ const {createManagedOutboxAdapter}=await import('../backend/services/managedOutboxAdapter.mjs');
+ const {runInvoiceEmailWorker}=await import('../backend/services/businessEmailWorker.mjs');
+ const f=await service(t),db=await local(t),id=randomUUID(),revision=randomUUID();
+ f.sql.exec('UPDATE ars_production_binding SET enabled=1');
+ Object.assign(f.env,{APPROVED_NOTIFICATION_ID:id,MAIL_OWNER_NOTIFICATIONS_ENABLED:'true'});
+ const root=await mkdtemp(join(tmpdir(),'ars-notifications-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const config={ARS_PRODUCTION_INVOICES_ENABLED:'true',ARS_LISTEN_HOST:'127.0.0.1',ARS_INVOICE_SETUP_ID:f.bootstrapId,
+  ARS_INVOICE_OWNER_REVISION:revision,ARS_INVOICE_ACTIVATED_AT:String(Date.now()-20000),
+  ARS_PRODUCTION_OWNER_NOTIFICATIONS_ENABLED:'true',ARS_OWNER_NOTIFICATION_ID:id};
+ const profile=desktopInvoiceProfile({arsWindowsInvoiceProtocol:'production-invoices-v1',arsProductionWorkersSubdomain:'fixture'},config);
+ const owner={...f.args.owner,revision,enabled:true,verified:true};
+ const options={root,profile,owner,database:f.args.database,store:f.store,client:f.client,stillCurrent:async()=>true,
+  clock:async()=>Number((await db.query('SELECT ceil(extract(epoch FROM clock_timestamp())*1000) AS ms')).rows[0].ms)};
+ await db.query("INSERT INTO users VALUES($1,$2,$3,'Super Admin','fixture')",[owner.userId,owner.userCreatedAt,owner.email]);
+ await db.query("INSERT INTO ars_business_email_owner SELECT 'owner',id,created_at,email,$1,true,now(),'managed' FROM users",[revision]);
+ await db.query(`CREATE TEMP TABLE ars_business_email_outbox(id text primary key,invoice_id text,shop_id text,
+  owner_revision uuid,recipient text,snapshot jsonb,state text default 'queued',attempt_id uuid,
+  attempts int default 0,next_attempt_at timestamptz default now(),updated_at timestamptz default now(),created_at timestamptz default now(),accepted_at timestamptz)`);
+ const enqueue=key=>enqueueBusinessOwnerEvent(db,{kind:'customer-payment',id:key,reference:'PAY-'+key,customerName:'Example',
+  shopId:'shop',date:'2026-12-09',amount:1000,method:'Cash'},'ARS Distributors');
+ await enqueue('old');
+ const step=(action,extra={})=>invoiceSetupStep(options,{setupId:f.bootstrapId,action,consent:true,...extra});
+ const start=await step('request');
+ assert.equal((await step('confirm',{challengeId:start.challengeId,code:f.code()})).state,'verified');
+ assert.equal((await step('review')).state,'pending');
+ const review=f.sql.prepare('SELECT device_id,requested_at FROM mail_invoice_review').get();
+ f.sql.prepare(approveInvoiceDevice).get('approval-123',f.bootstrapId,review.device_id,review.requested_at,owner.email,f.origin,f.env.SERVICE_ID);
+ assert.equal((await step('enable',{confirmation:'ENROLL INVOICES '+f.bootstrapId})).state,'active');
+ assert.equal((await step('status')).notifications,false);
+ const confirmation='ENABLE NEW OWNER NOTIFICATIONS';
+ await assert.rejects(step('notifications',{confirmation,consent:false}));
+ assert.equal(await notificationConsent(options),null);
+ const {binding}=await openProductionInvoices(options);
+ assert.equal(await f.client.ownerChannel(binding,review.device_id,true),null);
+ assert.equal((await step('notifications',{confirmation})).notifications,true);
+ const consent=await notificationConsent(options);
+ const channel=await f.client.ownerChannel(binding,id);
+ const managed=createManagedOutboxAdapter({client:channel,binding:{...binding,credentialId:id,installationId:id}});
+ const tick=()=>runInvoiceEmailWorker({db,allowed:()=>true,managed,reserveDelivery:job=>consent.guard.reserve(job),scope:consent.scope});
+ assert.equal(await tick(),'idle');
+ await enqueue('new');
+ assert.equal(await tick(),'accepted');
+ assert.equal(await tick(),'idle');
+ assert.equal(f.sends.length,2);
+ assert.equal(f.sends[1].to[0].email,owner.email);
+ assert.equal((await db.query("SELECT state FROM ars_business_email_outbox WHERE invoice_id='customer-payment:old'")).rows[0].state,'queued');
+ f.state.offline=true;
+ assert.equal((await step('pause-notifications',{confirmation:'PAUSE OWNER NOTIFICATIONS'})).state,'paused');
+ assert.equal(await notificationConsent(options),null);
+ await enqueue('paused');
+ f.state.offline=false;
+ assert.equal((await step('notifications',{confirmation})).notifications,true);
+ const resumed=await notificationConsent(options);
+ assert.ok(resumed.scope.since>consent.scope.since);
+ assert.equal(await runInvoiceEmailWorker({db,allowed:()=>true,managed,reserveDelivery:job=>resumed.guard.reserve(job),scope:resumed.scope}),'idle');
+ f.sql.exec('UPDATE mail_invoice_review SET revoked=1');
+ assert.equal(await f.client.ownerChannel(binding,id),null);
+ assert.equal(f.sends.length,2);
+});

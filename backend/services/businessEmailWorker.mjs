@@ -3,7 +3,7 @@
 import {claimInvoiceEmail,beginInvoiceEmailSend,settleInvoiceEmail,recoverInterruptedEmailJobs,dailyDigestSource,managedWelcomeSource,managedWelcomeScope} from './businessEmailOutbox.mjs';
 import {systemEventSource,systemScope} from './systemNotificationEvents.mjs';
 import {validNotificationEmail,invoiceEmail,businessEventEmail,dailyBusinessDigestEmail,systemNotificationEmail} from './businessEmail.mjs';
-export async function runInvoiceEmailWorker({db,allowed,transport,from,systemFrom=from,render,reserveDelivery=null,managed=null}){
+export async function runInvoiceEmailWorker({db,allowed,transport,from,systemFrom=from,render,reserveDelivery=null,managed=null,scope=null}){
  if(!transport&&!managed)return 'paused';
  try{
   // A managed send must use retained local intent evidence. Never select a
@@ -12,9 +12,9 @@ export async function runInvoiceEmailWorker({db,allowed,transport,from,systemFro
   if(!allowed())return 'paused';
   // The caller serializes worker invocations and owns the database writer.
   // Previous send intent is ambiguous; never resend it automatically.
-  await recoverInterruptedEmailJobs(db);
+  await recoverInterruptedEmailJobs(db,scope);
   if(!allowed())return 'paused';
-  const job=await claimInvoiceEmail(db);
+  const job=await claimInvoiceEmail(db,scope);
   if(!job)return 'idle';
   if(!allowed())return 'paused';
   const {invoice,shopName,schema,event,digest,name}=job.snapshot||{};

@@ -1,7 +1,8 @@
 // Enrollment is an explicit offline-host operation. Checkout and startup only
 // open existing evidence. Losing it requires review, never automatic repair.
-import {lstat,mkdir,open,readFile,realpath} from 'node:fs/promises';
+import {lstat,mkdir,open,readFile,realpath,rename} from 'node:fs/promises';
 import {join} from 'node:path';
+import {createEmailDeliveryBinding,openEmailDeliveryGuard} from './businessEmailReplayGuard.mjs';
 import {createManagedRegistration} from '../../scripts/managed-registration.mjs';
 import {createCustomerDeliveryBinding,openCustomerDeliveryGuard,retainCustomerConsentRevocation} from './customerEmailReplayGuard.mjs';
 
@@ -78,7 +79,36 @@ export async function invoiceSetupStep(options,input){
  const current=async()=>await stillCurrent()===true&&identity(options)===record;
  if(input?.setupId!==id||!await current())throw Error('Setup changed.');
  const {action}=input;
- if(action==='status')return {state:await openProductionInvoices(options)?'active':'unconfirmed'};
+ // Pausing is local, even if either remote service is offline. The previous
+ // consent and every send intent are retained. Resume needs fresh consent.
+ if(action==='pause-notifications'){
+  if(!profile.notificationId||input.confirmation!=='PAUSE OWNER NOTIFICATIONS')throw Error('Confirm pause.');
+  const dir=await directory(options.root);
+  try{await rename(join(dir,'notification-consent.json'),join(dir,'notification-paused.json'));}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+  return {state:'paused'};
+ }
+ if(action==='status'||action==='notifications'){
+  if(action==='notifications'&&(input.consent!==true||input.confirmation!=='ENABLE NEW OWNER NOTIFICATIONS'||
+    !profile.notificationId))throw Error('Separate owner notification consent required.');
+  const live=await openProductionInvoices(options);
+  if(!live)return {state:'unconfirmed'};
+  if(!profile.notificationId)return {state:'active'};
+  const previous=await notificationConsent(options);
+  if(!previous&&action==='notifications'){
+   if(!await client.ownerChannel(live.binding,profile.notificationId,true)||!await current())throw Error('Notification approval required.');
+   const dir=await directory(options.root);
+   if(!await notificationConsent(options,true))await createEmailDeliveryBinding(dir,owner.revision,database,'managed');
+   if(!await current())throw Error('Owner changed.');
+   const since=await options.clock();
+   if(!Number.isSafeInteger(since)||since<profile.scope.activatedAt)throw Error('Check the database clock.');
+   const file=await open(join(dir,'notification-consent.json'),'wx',0o600);
+   try{await file.writeFile(JSON.stringify([1,record,profile.notificationId,owner.email,since]));await file.sync();}
+   finally{await file.close();}
+  }
+  const consent=previous||await notificationConsent(options);
+  return {state:'active',notifications:!!consent&&!!await client.ownerChannel(live.binding,profile.notificationId)&&await current()};
+ }
  if(input.consent!==true)throw Error('Explicit owner consent required.');
  if(action==='enable'){
   if(input.confirmation!=='ENROLL INVOICES '+id)throw Error('Confirm the selected setup.');
@@ -109,4 +139,18 @@ export async function invoiceSetupStep(options,input){
   return {state:result.state==='pending'?'pending':'unconfirmed'};
  }
  throw Error('Unknown setup action.');
+}
+
+export async function notificationConsent(options,paused=false){
+ try{
+  const {owner,profile,database,root}=options;
+  if(!profile.notificationId||profile.scope.ownerTransport!=='managed')return null;
+  const dir=await directory(root),path=join(dir,paused?'notification-paused.json':'notification-consent.json'),stat=await lstat(path);
+  if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4096)return null;
+  const contents=await readFile(path,'utf8'),since=JSON.parse(contents)[4];
+  if(!Number.isSafeInteger(since)||since<profile.scope.activatedAt||
+    contents!==JSON.stringify([1,identity(options),profile.notificationId,owner.email,since]))return null;
+  const guard=await openEmailDeliveryGuard(dir,owner.revision,database,'managed');
+  return guard?{guard,scope:{since,revision:owner.revision,email:owner.email}}:null;
+ }catch{return null;}
 }

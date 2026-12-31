@@ -14,12 +14,12 @@ async function sign(claims,header={alg:'RS256',kid:jwk.kid}){
 }
 const current=()=>Math.floor(Date.now()/1000);
 const claims=(nonce,extra={})=>({iss:'https://accounts.google.com',aud:clientId,nonce,sub:'registered-subject',email:'Owner@example.com',email_verified:true,iat:current(),exp:current()+300,...extra});
-async function fixture(t){
+async function fixture(t,fresh){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec(await readFile(new URL('../cloud/account-broker/migrations/0001_identity.sql',import.meta.url),'utf8'));
  db.exec(await readFile(new URL('../cloud/account-broker/migrations/0002_device_approval.sql',import.meta.url),'utf8'));
  db.exec(await readFile(new URL('../cloud/account-broker/migrations/0003_recovery_envelope.sql',import.meta.url),'utf8'));
- db.prepare('INSERT INTO business_owners(owner_id,google_subject,email) VALUES(?,?,?)').run('owner-1','registered-subject','owner@example.com');
+ if(!fresh)db.prepare('INSERT INTO business_owners(owner_id,google_subject,email) VALUES(?,?,?)').run('owner-1','registered-subject','owner@example.com');
  const env={PUBLIC_ORIGIN:origin,GOOGLE_CLIENT_ID:clientId,GOOGLE_CLIENT_SECRET:'fixture-only-secret',DB:{prepare(sql){return{bind(...args){return{async first(){return db.prepare(sql).get(...args)??null;},async all(){return {results:db.prepare(sql).all(...args)};},async run(){return db.prepare(sql).run(...args);}};}};}}};
  const send=(path,opts={},deps={})=>handleRequest(new Request(origin+path,opts),env,{fetchKeys,...deps});
  const post=(path,value)=>send(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
@@ -36,8 +36,8 @@ async function bootstrapApproval(f,a,owner='owner-1'){
 import {phoneCode} from '../cloud/account-broker/registered-recovery.mjs';
 import {createAccountBrokerClient} from '../scripts/account-broker-client.mjs';
 
-export async function registeredFixture(t){
- const f=await fixture(t);
+export async function registeredFixture(t,{fresh=false}={}){
+ const f=await fixture(t,fresh);
  f.db.exec(await readFile(new URL('../cloud/account-broker/migrations/0004_registered_recovery.sql',import.meta.url),'utf8'));
  Object.assign(f.env,{REGISTERED_RECOVERY_TEST:'true',REGISTERED_RECOVERY_KEY:randomSecret()});
  const expectedEmail='owner@example.com',seed='GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
@@ -61,6 +61,7 @@ export async function registeredFixture(t){
   }
   return {records,client,identify,complete};
  }
+ if(fresh)return {...f,desktop,otp,seed,expectedEmail};
  const first=desktop(),requestId=await first.identify();
  const approvalCode=await bootstrapApproval(f,{created:{requestId}});
  const {deviceId}=await first.client.approve({requestId,approvalCode,expectedEmail});

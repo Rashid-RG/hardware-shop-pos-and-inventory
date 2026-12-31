@@ -28,7 +28,10 @@ export function desktopRecoveryProfile(build,env){
  const registeredTestAllowed=()=>!production&&build.arsWindowsTestMailProtocol==='staging-owner-v1'&&
   origin==='https://ars-account-broker-staging.e2145286.workers.dev'&&
   env.ARS_REGISTERED_RECOVERY_TEST==='true'&&allowed();
- return allowed()?Object.freeze({origin,allowed,registeredTestAllowed}):null;
+ const registeredProductionAllowed=()=>production&&build.arsWindowsPhoneProtocol==='recovery-only-v1'&&
+  env.ARS_RECOVERY_PHONE_ENABLED==='true'&&!Object.hasOwn(env,'ARS_REGISTERED_RECOVERY_TEST')&&
+  !Object.hasOwn(build,'arsWindowsTestMailProtocol')&&allowed();
+ return allowed()?Object.freeze({origin,allowed,registeredTestAllowed,registeredProductionAllowed}):null;
 }
 
 // An existing protected device is the durable opt-in. No process-wide
@@ -48,5 +51,5 @@ export function installedTestReconnect(build,env,{installed,hasRegistration}){
   try{return valid()&&installed()===true&&hasRegistration()===true;}
   catch{return false;}
  };
- return Object.freeze({origin,allowed,registeredTestAllowed:allowed});
+ return Object.freeze({origin,allowed,registeredTestAllowed:allowed,registeredProductionAllowed:()=>false});
 }

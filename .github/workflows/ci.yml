@@ -1,6 +1,6 @@
-# Dell TEST 1.1.18 — validate interrupted previews, posted returns and Windows practice startup.
-# Dell TEST 1.1.18 — validate stock adjustments and payroll posting on disposable ledgers.
-# Dell TEST 1.1.18 — verify customer collections and cheque history.
+# Dell TEST 1.1.19 — validate interrupted previews, posted returns and Windows practice startup.
+# Dell TEST 1.1.19 — validate stock adjustments and payroll posting on disposable ledgers.
+# Dell TEST 1.1.19 — verify customer collections and cheque history.
 # Dell TEST 1.1.16 — validate payment, cheque and receivables changes.
 # Dell TEST 1.1.15: validate a2e6f1a8 customer shortcuts, blank billing and restored invoice selection.
 # Recheck both disposable business servers on distinct loopback ports before encrypted restore.
@@ -83,7 +83,7 @@ on:
       - codex/ars-1110-registered-recovery-test
       - codex/ars-1111-awake-timeout-test
       - codex/ars-1111-packed-credit-review-test
-      - codex/ars-1112-single-owner-recovery-test
+      - codex/ars-1119-services-test
       - codex/dell-110-consent-fix-test
       - codex/windows-v1.0.10-recovery-reliability
       - codex/windows-v1.0.11-reliability
@@ -116,7 +116,7 @@ permissions:
 
 jobs:
   stock-layout:
-    if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+    if: github.ref == 'refs/heads/codex/ars-1119-services-test'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -128,6 +128,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - run: node --import tsx --test tests/services-1119.test.mjs
       - run: npm run build
       - run: node --test tests/ars-compact-purchasing-inventory-reports.test.mjs tests/ars-stock-adjustment-editor.test.mjs
       - name: Verify customer cheque coverage, receipt visibility and shop isolation
@@ -178,7 +179,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - name: Check TEST invoice queuing and checkout rollback on Windows
-        if: (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'))
+        if: (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test'))
         run: node --test tests/checkout-test-invoice-fence.test.mjs
       - name: Check one-click recovery and normal startup guards
         run: node --test tests/windows-startup-safety.test.mjs tests/one-click-reconnect.test.mjs tests/ars-scoped-refresh.test.mjs tests/desktop-connection-presentation.test.mjs
@@ -398,13 +399,13 @@ jobs:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
         run: node --test tests/server-writer-lease-loss.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/desktop-connection-presentation.test.mjs tests/postgres-wake-heartbeat.integration.mjs
       - name: Check shutdown during wake retries and payment rollback across private PostgreSQL restart
-        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test')))
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test')))
         timeout-minutes: 3
         env:
           ARS_WAKE_RESTART_CI: '1'
         run: node --test tests/desktop-wake-restart.integration.mjs
       - name: Verify invoice, stock and cash across abrupt checkout and PostgreSQL crashes
-        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test')))
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test')))
         timeout-minutes: 4
         env:
           ARS_CHECKOUT_CRASH_CI: '1'
@@ -444,7 +445,7 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
       - name: Check live CNY and USD reference quotes for the TEST planner
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         # A provider outage must not prevent offline use. Validation and offline tests below are mandatory.
         continue-on-error: true
         run: |
@@ -458,7 +459,7 @@ jobs:
           JS
       # The workspace suite holds a checkout across suspend and resume until encrypted draft cleanup finishes.
       - name: Check unfinished drafts, currency changes, resume after restart and confirmed saves
-        if: (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'))
+        if: (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test'))
         run: |
           node --test tests/work-recovery.test.mjs tests/workspace-resume.test.mjs tests/ars-customer-workspace.test.mjs tests/ars-staff-unsaved-editor.test.mjs tests/ars-product-unsaved-editor.test.mjs tests/ars-accounting-editor-modernization.test.mjs
           node --import tsx --test tests/import-landed-cost.test.mjs
@@ -471,7 +472,7 @@ jobs:
       - name: Check cross-module desktop refusals, interrupted writes and restart evidence
         run: node --test tests/installed-cloud-quota.test.mjs tests/windows-desktop-restart-checkpoint.test.mjs tests/backup-health-ui.test.mjs tests/mutation-admission-evidence.test.mjs tests/workspace-resume.test.mjs tests/operational-background-guard.test.mjs tests/windows-desktop-commit-evidence.test.mjs
       - name: Check invoice links, customer consent and offline delivery
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         run: node --test tests/owner-signup.test.mjs tests/managed-customer-challenge-evidence.test.mjs tests/checkout-test-invoice-fence.test.mjs tests/customer-email-consent-recovery.test.mjs tests/customer-email-preferences.test.mjs tests/customer-email-preferences-ui.test.mjs tests/test-customer-invoice.test.mjs
       - name: Check owner signup, proof renewal, reviewed moves, invoice OTP consent and all 25 staging migrations
         if: (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test')
@@ -541,7 +542,7 @@ jobs:
       - name: Frontend and server production build
         run: npm run build
       - name: Verify pending checkout and automatic draft restoration after wake and restart in isolated Chrome
-        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'))))
+        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test'))))
         run: |
           node tests/ui/check-checkout-wake.cjs
           node tests/ui/check-shop-reconnect.cjs
@@ -592,7 +593,7 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
       - name: Prepare offline PDF inspection and encrypted replacement fixtures on TEST
-        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'))))
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test'))))
         run: |
           if ! command -v pdftotext || ! command -v pdfinfo || ! command -v rclone; then
             sources=/etc/apt/sources.list.d/ubuntu.sources
@@ -694,77 +695,84 @@ jobs:
           ARS_UPGRADE_CONTAINER: ${{ job.services.postgres.id }}
         run: node --import tsx --test tests/upgrade-052-053.integration.mjs
       - name: Check out the published Windows 1.0.52 source
-        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'))))
+        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test'))))
         uses: actions/checkout@v4
         with:
           ref: c68597f08df6c706b57a0e057528d84f983023a6
           path: .ars-previous-052
           persist-credentials: false
       - name: Check out Dell TEST 1.1.5 source
-        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'))))
+        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test'))))
         uses: actions/checkout@v4
         with:
           ref: 04c08c3af4c0e987167922ed0fda61bea5a12ba0
           path: .ars-previous-115
           persist-credentials: false
       - name: Check out Dell TEST 1.1.9 source
-        if: github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test')
+        if: github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test')
         uses: actions/checkout@v4
         with:
           ref: baab4fbce54625004a6f28709a4974288d448578
           path: .ars-previous-119
           persist-credentials: false
       - name: Check out Dell TEST 1.1.10 source
-        if: (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test')
+        if: (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test')
         uses: actions/checkout@v4
         with:
           ref: dd574afeb8d9cf42e74ea6b429cf418b596615de
           path: .ars-previous-1110
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.12 source for the 1.1.18 rehearsal
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+      - name: Check out the signed Dell TEST 1.1.12 source for the 1.1.19 rehearsal
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 6bb669c64b1c08c2398fe14524803c376e22bcd9
           path: .ars-previous-1112
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.13 source for the 1.1.18 rehearsal
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+      - name: Check out the signed Dell TEST 1.1.13 source for the 1.1.19 rehearsal
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 43dcbbf704ef13e48dc29ebe30b89a00d682962d
           path: .ars-previous-1113
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.14 source for the 1.1.18 rehearsal
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+      - name: Check out the signed Dell TEST 1.1.14 source for the 1.1.19 rehearsal
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 01eb0327fe899c90d023bbf01df7107e5d404250
           path: .ars-previous-1114
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.15 source for the 1.1.18 rehearsal
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+      - name: Check out the signed Dell TEST 1.1.15 source for the 1.1.19 rehearsal
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: ae0db7e74c18626618aa5839e36f4c514eeeccec
           path: .ars-previous-1115
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.16 source for the 1.1.18 rehearsal
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+      - name: Check out the signed Dell TEST 1.1.16 source for the 1.1.19 rehearsal
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 2b6d7999ea2244727b8561bed0c1469f7c05346f
           path: .ars-previous-1116
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.17 source for the 1.1.18 rehearsal
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+      - name: Check out the signed Dell TEST 1.1.17 source for the 1.1.19 rehearsal
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 45c96835f663e65cfb8248e9794702c0a56eb10c
           path: .ars-previous-1117
           persist-credentials: false
+      - name: Check out the signed Dell TEST 1.1.18 source for the 1.1.19 rehearsal
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
+        uses: actions/checkout@v4
+        with:
+          ref: 68f25afd06298268f959d350a4a680f5e800239b
+          path: .ars-previous-1118
+          persist-credentials: false
       - name: Rehearse database upgrades to the recovery build with rollback and encrypted restore
-        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'))))
+        if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test'))))
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
           JWT_SECRET: ci-secret-not-for-production-long-random-placeholder
@@ -773,8 +781,8 @@ jobs:
           set -euo pipefail
           bases=(1.0.52 1.1.5)
           if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1110-registered-recovery-test" ]]; then bases+=(1.1.9); fi
-          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1111-awake-timeout-test" || "$GITHUB_REF" == "refs/heads/codex/ars-1111-packed-credit-review-test" || "$GITHUB_REF" == "refs/heads/codex/ars-1112-single-owner-recovery-test" ]]; then bases+=(1.1.9 1.1.10); fi
-          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1112-single-owner-recovery-test" ]]; then bases+=(1.1.12 1.1.13 1.1.14 1.1.15 1.1.16 1.1.17); fi
+          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1111-awake-timeout-test" || "$GITHUB_REF" == "refs/heads/codex/ars-1111-packed-credit-review-test" || "$GITHUB_REF" == "refs/heads/codex/ars-1119-services-test" ]]; then bases+=(1.1.9 1.1.10); fi
+          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1119-services-test" ]]; then bases+=(1.1.12 1.1.13 1.1.14 1.1.15 1.1.16 1.1.17 1.1.18); fi
           for base in "${bases[@]}"; do
             ARS_UPGRADE_FROM="$base" node --import tsx --test tests/upgrade-052-053.integration.mjs
           done
@@ -983,7 +991,7 @@ jobs:
           retention-days: 14
 
   windows:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test')))))
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test')))))
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -994,7 +1002,7 @@ jobs:
         with:
           node-version: '24'
       - name: Validate the isolated Dell cloud incident review on Windows
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1005,10 +1013,10 @@ jobs:
         run: node --test tests/recovery-117.test.mjs tests/desktop-wake-116.test.mjs tests/desktop-connection-presentation.test.mjs tests/wake-background.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/writer-observation.test.mjs tests/wake-scheduler.test.mjs tests/desktop-idle-rearm.test.mjs tests/operational-background-guard.test.mjs tests/server-writer-lease-loss.test.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify daily backup timing, storage warnings and recovery source on Windows
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         run: node --test tests/installed-cloud-backup-policy.test.mjs tests/drive-status-ui.test.mjs tests/backup-health-ui.test.mjs
       - name: Check account device maintenance across interruption and remount
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         run: node --test tests/cloud-account-automation.test.mjs tests/device-billing-continuity.test.mjs
       - name: Verify transactional receipts and interrupted responses
         run: node --test tests/desktop-transaction-recovery.test.mjs
@@ -1017,7 +1025,7 @@ jobs:
       - name: Reject restart confirmation during incomplete wake checks
         run: node --test --test-name-pattern="restart confirmation" tests/recovery-guidance.test.mjs
       - name: Verify selected owner review and registered maintenance boundaries
-        if: github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         run: node --test tests/windows-maintenance-bridge.test.mjs tests/windows-managed-desktop-session-binding.test.mjs tests/windows-recovery-center.test.mjs
       - name: Check recovery routing in Windows PowerShell 5.1
         shell: powershell
@@ -1069,7 +1077,7 @@ jobs:
             if ($LASTEXITCODE -or $preview -notcontains 'identity-mismatch') { throw 'Preview failed to reject another cluster' }
             node --test tests/credit-review.integration.mjs
             if ($LASTEXITCODE) { throw "Recovery review regression failed" }
-            if ($env:GITHUB_REF -in @('refs/heads/codex/ars-1111-packed-credit-review-test','refs/heads/codex/ars-1112-single-owner-recovery-test')) {
+            if ($env:GITHUB_REF -in @('refs/heads/codex/ars-1111-packed-credit-review-test','refs/heads/codex/ars-1119-services-test')) {
               Write-Host 'Checking held recovery, session exclusion, writer transfer and read-only protection'
               node --test tests/database-handoff-gate.test.mjs tests/database-handoff-owner.test.mjs tests/maintenance-transaction-fence.test.mjs tests/windows-managed-desktop-session-binding.test.mjs
               if ($LASTEXITCODE) { throw 'Held review ownership or session binding checks failed' }
@@ -1106,7 +1114,7 @@ jobs:
             & "$bin\pg_ctl.exe" -D $data -m fast -w stop
           }
   native-recovery:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test')))))
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || github.ref == 'refs/heads/codex/ars-background-wake-ownership-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test')))))
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -1128,7 +1136,7 @@ jobs:
           ./scripts/test-windows-native-startup-ci.ps1 -Project (Get-Location).Path -PostgresBin (Join-Path $bin.FullName 'bin')
 
   offline-preparation:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test')))))
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/codex/dell-110-consent-fix-test' || (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test')))))
     needs: [windows, native-recovery, package-windows-exe, package-mint-deb]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -1159,7 +1167,7 @@ jobs:
             --private-key "$tmp/fixture.pem" --public-key "$tmp/fixture.pub" --output "$tmp/rehearsal"
           cd "$tmp/rehearsal/windows"
           if openssl dgst -sha256 -verify "$GITHUB_WORKSPACE/release-trust/release-signing-public.pem" -signature manifest.sig manifest.json; then exit 1; fi
-          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1112-single-owner-recovery-test" ]]; then
+          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1119-services-test" ]]; then
             for file in open-windows-registered-maintenance.ps1 show-windows-recovery-center.ps1 windows-owner-review.ps1 windows-owner-entry.mjs windows-held-review-request.mjs dell-owner-decision.mjs; do
               unzip -p release.zip "scripts/$file" | cmp - "$GITHUB_WORKSPACE/scripts/$file"
             done
@@ -1178,7 +1186,7 @@ jobs:
           retention-days: 14
 
   practice:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/ars-1119-services-test'
     permissions:
       contents: read
     runs-on: windows-2025
@@ -1191,7 +1199,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Compile TEST 1.1.18 source
+      - name: Compile TEST 1.1.19 source
         working-directory: source
         shell: powershell
         run: |
@@ -1205,8 +1213,179 @@ jobs:
       - name: Save only the unused practice kit
         uses: actions/upload-artifact@v4
         with:
-          name: ARS-Practice-1.1.18-Windows-Sandbox
+          name: ARS-Practice-1.1.19-Windows-Sandbox
           path: output/
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+
+  registered-worker-local:
+    if: github.ref == 'refs/heads/codex/ars-1119-services-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check private staging configuration and production separation
+        run: node --test tests/registered-staging.test.mjs tests/production-services.test.mjs
+      - name: Install Wrangler only in the temporary runner directory
+        run: npm install --prefix "$RUNNER_TEMP/ars-worker-tools" --no-audit --no-fund --ignore-scripts wrangler@4.177.0
+      - name: Dry-run packaging and exercise the Worker in local D1
+        run: node tests/registered-worker.local.mjs
+  account-and-browser:
+    if: github.ref == 'refs/heads/codex/ars-1119-services-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Install the local encrypted storage fixture dependency
+        run: |
+          if ! command -v rclone; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends rclone
+          fi
+      - name: Exercise the broker, encrypted replacement and retained evidence
+        env:
+          ARS_ENCRYPTED_REPLACEMENT_CI: '1'
+        run: |
+          node --test tests/registered-recovery.test.mjs tests/disaster-recovery.test.mjs tests/account-recovery-discovery.test.mjs tests/cloud-account-*.test.mjs tests/ars-replacement-cloud-recovery.test.mjs tests/drive-owner-setup.test.mjs
+          node --test tests/cloud-recovery-{guided,preflight,maintenance-request,source-verification,isolated-test,business-integrity,rollback-preparation,stage-uploads,upload-switch,readiness-resume,protected-rollback,latest-selection}.test.mjs tests/cloud-cutover-terminal-acknowledgement.test.mjs tests/windows-cloud-{recovery-hold,candidate-stage,cutover-admission}.test.mjs
+      - name: Check original and replacement PC screens in an isolated Chrome profile
+        run: node tests/ui/check-disaster-recovery.cjs
+      - name: Recheck the sleep and recovery interlock
+        run: node --test tests/workspace-resume.test.mjs tests/desktop-connection-presentation.test.mjs tests/desktop-wake-116.test.mjs tests/recovery-117.test.mjs
+  disposable-postgres:
+    if: github.ref == 'refs/heads/codex/ars-1119-services-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-cloud-cutover-only
+          POSTGRES_DB: hardware_pos_ci
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hardware_pos_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Install local backup tools
+        run: |
+          if ! command -v rclone; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends rclone
+          fi
+      - name: Restore encrypted synthetic records on an empty networkless server
+        env:
+          ARS_REPLACEMENT_DRILL: disposable-only
+        run: node tests/disaster-recovery.postgres.mjs
+      - name: Verify protected switching, interrupted recovery and rollback on disposable PostgreSQL
+        env:
+          ARS_CLOUD_CUTOVER_CI: disposable-postgres
+          ARS_CLOUD_CUTOVER_CONTAINER: ${{ job.services.postgres.id }}
+        run: node --test tests/cloud-recovery-database-switch.test.mjs tests/windows-cloud-registration-switch.test.mjs
+  windows-recovery:
+    if: github.ref == 'refs/heads/codex/ars-1119-services-test'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Verify Windows credential protection and native maintenance exclusion
+        run: |
+          node --test tests/windows-account-credential-native.test.mjs
+          if ($LASTEXITCODE) { throw 'Credential isolation failed' }
+          node tests/windows-cloud-native-gate.acceptance.mjs
+      - run: npm run lint
+      - run: npm run build
+
+  windows-owner:
+    if: github.ref == 'refs/heads/codex/ars-1119-services-test'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Test owner identity, registered recovery and desktop safeguards
+        run: node --test tests/dell-owner-resume.mjs tests/held-owner.test.mjs tests/registered-recovery.test.mjs tests/cloud-account-broker.test.mjs tests/one-click-reconnect.test.mjs tests/desktop-connection-presentation.test.mjs tests/desktop-wake-116.test.mjs tests/wake-background.test.mjs tests/windows-desktop-resume.test.mjs tests/writer-loss-support-approval.test.mjs
+      - name: One global administrator with independent offline review on a fresh Windows cluster
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $bin = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName bin } | Where-Object { Test-Path "$_\initdb.exe" } | Select-Object -First 1
+          if (!$bin) {throw 'Missing PostgreSQL'}
+          $env:ARS_TEMP_PG=Join-Path $env:RUNNER_TEMP ('review-'+[guid]::NewGuid().ToString('N'))
+          $data=$env:ARS_TEMP_PG
+          & "$bin\initdb.exe" -D $data -U postgres -A trust -E UTF8 --no-locale
+          if ($LASTEXITCODE) {throw 'Fresh init failed'}
+          & "$bin\pg_ctl.exe" -D $data -l "$data.log" -o '-p 5434 -h 127.0.0.1' -w start
+          if ($LASTEXITCODE) {throw 'Fresh start failed'}
+          try {
+            & "$bin\createdb.exe" -h 127.0.0.1 -p 5434 -U postgres hardware_pos_ars
+            if ($LASTEXITCODE) {throw 'Create database failed'}
+            node --test tests/single-admin-review.integration.mjs
+            if ($LASTEXITCODE) {throw 'Single admin workflow failed'}
+          } finally {
+            & "$bin\pg_ctl.exe" -D $data -m fast -w stop
+          }
+      - name: Rehearse held multi-line credit review, isolated backup restore and writer protection
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName bin } | Where-Object { Test-Path "$_\initdb.exe" } | Select-Object -First 1
+          if (!$bin) { throw 'PostgreSQL tools missing' }
+          $data = Join-Path $env:RUNNER_TEMP ('wake-' + [guid]::NewGuid())
+          & "$bin\initdb.exe" -D $data -U postgres -A trust -E UTF8 --no-locale
+          if ($LASTEXITCODE) { throw 'Disposable cluster initialization failed' }
+          & "$bin\pg_ctl.exe" -D $data -l "$data.log" -o '-p 55438 -h 127.0.0.1' -w start
+          if ($LASTEXITCODE) { throw 'Disposable cluster startup failed' }
+          try {
+            & "$bin\createdb.exe" -h 127.0.0.1 -p 55438 -U postgres hardware_pos_ci
+            if ($LASTEXITCODE) { throw 'Fixture database unavailable' }
+            $env:DATABASE_URL='postgresql://postgres@127.0.0.1:55438/hardware_pos_ci'
+            $env:ARS_WAKE_ISOLATED_PG='1'
+            $env:ARS_CI_PG_BIN=$bin
+            $env:ARS_CI_PG_DATA=$data
+            node --test tests/packed-credit-review.test.mjs
+            if ($LASTEXITCODE) { throw 'Packed credit tests failed' }
+            # The cluster must outlive the runner until the finally block stops it.
+            # Run this one file directly to keep child service handles out of test IPC.
+            node tests/packed-credit-review.integration.mjs
+            if ($LASTEXITCODE) { throw 'Held review failed' }
+          } finally {
+            & "$bin\pg_ctl.exe" -D $data -m fast -w stop
+          }

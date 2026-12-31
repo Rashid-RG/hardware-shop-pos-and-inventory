@@ -1,5 +1,5 @@
-import {registeredRecovery,phoneActivity,registeredTestEnabled} from './registered-recovery.mjs';
-import {deviceTestEnabled,renewTestDevice} from './device-automation.mjs';
+import {registeredRecovery,phoneActivity,phoneEnabled} from './registered-recovery.mjs';
+import {deviceAutomationEnabled,renewTestDevice} from './device-automation.mjs';
 import {normalizedEmail,randomSecret,secretValid,sha256,verifyGoogleIdentity,googlePublicKeys} from './google-identity.mjs';
 import {validateRecoveryEnvelope} from './recovery-envelope.mjs';
 const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
@@ -43,7 +43,7 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
   }
   if(req.method==='POST'&&url.pathname==='/v1/device/setup'){
    const b=await body(req);
-   if(!deviceTestEnabled(env)||Object.keys(b).sort().join(',')!=='deviceChallenge,email'||!secretValid(b.deviceChallenge))
+   if(!deviceAutomationEnabled(env)||Object.keys(b).sort().join(',')!=='deviceChallenge,email'||!secretValid(b.deviceChallenge))
     return json({error:'Setup unavailable'},403);
    const requestId=crypto.randomUUID(),state=randomSecret(),created=now();
    const r=await one(env,`INSERT INTO device_signin_requests(request_id,device_challenge,state_hash,nonce,pkce_verifier,phase,created_at,expires_at,setup_email)
@@ -94,7 +94,7 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
     diagnostic='IDENTITY-VERIFICATION';
     const identity=await verifyGoogleIdentity(token,{clientId:c.clientId,nonce:r.nonce,fetchKeys});
     if(r.setup_email!=null){
-      if(!deviceTestEnabled(env)||r.setup_email!==identity.email||r.enrollment_hash!==null)throw Error('Owner differs');
+      if(!deviceAutomationEnabled(env)||r.setup_email!==identity.email||r.enrollment_hash!==null)throw Error('Owner differs');
       const queued=await one(env,`UPDATE device_signin_requests SET phase='pending-approval',setup_subject=?,
         nonce='',pkce_verifier='',browser_hash=NULL WHERE request_id=? AND phase='exchanging'
         AND setup_email=? AND expires_at>? AND owner_id IS NULL RETURNING request_id`,
@@ -119,7 +119,7 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
     pending=approved?.request_id===r.request_id;
    }catch{/* Never log tokens, OAuth codes, or identity data. */}
    if(!pending)await query(env,"UPDATE device_signin_requests SET phase='denied',nonce='',pkce_verifier='',browser_hash=NULL WHERE request_id=? AND phase='exchanging'",r.request_id).run();
-   const next=registeredTestEnabled(env)&&!r.enrollment_hash?
+   const next=phoneEnabled(env)&&!r.enrollment_hash?
     'Google identity verified. Return to ARS Distributors and check sign-in status. Use your registered phone for recovery or a device approval code for full device authorization.':
     'Google identity verified. Return to ARS Distributors. Device approval is still required.';
    return plain(pending?next:'Sign-in unavailable. Contact the registered business owner. Reference: ARS-'+diagnostic+'.',pending?200:403);
@@ -208,7 +208,7 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
    if(!r)return json({error:'Request unavailable'},404);
    const authorized=await one(env,"SELECT d.device_id,d.expires_at FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision WHERE d.request_id=? AND d.credential_hash=? AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1",b.requestId,await sha256(b.deviceVerifier),now());
    if(authorized)return json({status:'approved',deviceId:authorized.device_id,expiresAt:authorized.expires_at,deviceAuthorized:true,recoveryAuthorized:false});
-   if(deviceTestEnabled(env)&&r.phase==='pending-approval'&&r.current_owner!==1&&r.expires_at>now()){
+   if(deviceAutomationEnabled(env)&&r.phase==='pending-approval'&&r.current_owner!==1&&r.expires_at>now()){
     const setup=await one(env,'SELECT request_id FROM device_signin_requests WHERE request_id=? AND setup_subject IS NOT NULL AND owner_id IS NULL AND expires_at>?',b.requestId,now());
     if(setup)return json({status:'under-review',deviceAuthorized:false,recoveryAuthorized:false});
    }

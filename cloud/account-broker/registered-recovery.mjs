@@ -1,3 +1,4 @@
+import {configured} from '../production/boundary.mjs';
 import {heldChallenge,resumeChallenge,owner112Challenge,owner112Device} from './held-challenge.mjs';
 import {b64url,secretValid,sha256,normalizedEmail} from './google-identity.mjs';
 import {openRecoveryKeys} from './recovery-envelope.mjs';
@@ -24,9 +25,9 @@ async function match(seed,otp,at){
  requireValid(otp===previous);
  return step-1;
 }
-async function protect(secret,row,record){
+async function protect(secret,row,record,domain='ars-registered-test-v1'){
  const key=await crypto.subtle.importKey('raw',decode(secret),'AES-GCM',false,['encrypt','decrypt']);
- const additionalData=enc.encode(JSON.stringify(['ars-registered-test-v1',row.owner_id,row.owner_revision,row.subject,row.email]));
+ const additionalData=enc.encode(JSON.stringify([domain,row.owner_id,row.owner_revision,row.subject,row.email]));
  if(record){
   const iv=crypto.getRandomValues(new Uint8Array(12));
   const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},key,enc.encode(JSON.stringify(record)));
@@ -50,10 +51,18 @@ export const registeredTestEnabled=env=>env.REGISTERED_RECOVERY_TEST==='true'&&
  !['SERVICE_ROLE','SERVICE_ID','PRODUCTION_ENABLED','WORKERS_SUBDOMAIN'].some(k=>Object.hasOwn(env,k))&&
  !/production/i.test(env.PUBLIC_ORIGIN);
 
+// Invoked only behind the production edge's rate limit and D1 binding check.
+// The TEST and production key envelopes are not interchangeable.
+export const productionPhoneEnabled=env=>configured(env,'account-recovery')&&
+ env.RECOVERY_PHONE_ENABLED==='true'&&secretValid(env.REGISTERED_RECOVERY_KEY)&&
+ env.REGISTERED_RECOVERY_KEY!==env.GOOGLE_CLIENT_SECRET&&
+ !['REGISTERED_RECOVERY_TEST','DEVICE_AUTOMATION_TEST','HELD_OWNER_TEST','DELL_RESUME_TEST','OWNER_112_TEST_DEVICE'].some(k=>Object.hasOwn(env,k));
+export const phoneEnabled=env=>registeredTestEnabled(env)||productionPhoneEnabled(env);
+
 // Only an approved PC may read the registered owner's two activity timestamps.
 // Failure of this optional TEST query must leave manual recovery available.
 export async function phoneActivity(env,one,deviceId,credential,at){
- if(!registeredTestEnabled(env))return {};
+ if(!phoneEnabled(env))return {};
  const result=await one(env,`SELECT d.authorized_at,a.last_attempt,
   (SELECT MAX(claimed_at) FROM registered_recovery_claims c WHERE c.owner_id=a.owner_id AND c.owner_revision=a.owner_revision) AS last_claim
   FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision
@@ -67,7 +76,10 @@ export async function phoneActivity(env,one,deviceId,credential,at){
 
 export async function registeredRecovery(action,b,{env,one,now,idOk}){
  const secret=env.REGISTERED_RECOVERY_KEY;
- requireValid(registeredTestEnabled(env)&&secretValid(secret)&&secret!==env.GOOGLE_CLIENT_SECRET);
+ const live=productionPhoneEnabled(env);
+ const domain=live?'ars-registered-production-v1:'+env.SERVICE_ID+':'+env.PUBLIC_ORIGIN:'ars-registered-test-v1';
+ requireValid(!live||['enroll','recover','check'].includes(action));
+ requireValid((live||registeredTestEnabled(env))&&secretValid(secret)&&secret!==env.GOOGLE_CLIENT_SECRET);
  const builtIn=action==='owner-112';
  const resume=builtIn||action==='dell-resume',held=resume||action==='held-owner';
  if(held)requireValid(env.HELD_OWNER_TEST==='true'&&
@@ -84,13 +96,13 @@ export async function registeredRecovery(action,b,{env,one,now,idOk}){
   requireValid(row);
   const step=await match(b.seed,b.otp,now());
   await openRecoveryKeys(b.envelope,{ownerId:row.owner_id,recoveryCode:b.recoveryCode});
-  const wrapped=await protect(secret,row,{seed:b.seed,envelope:b.envelope,recoveryCode:b.recoveryCode});
+  const wrapped=await protect(secret,row,{seed:b.seed,envelope:b.envelope,recoveryCode:b.recoveryCode},domain);
   const saved=await one(env,`INSERT INTO registered_recovery(owner_id,owner_revision,subject,email,wrapped,last_step)
    SELECT o.owner_id,o.revision,o.google_subject,o.email,?,? ${approved}
    AND o.owner_id=? AND o.revision=? AND o.google_subject=? ON CONFLICT DO NOTHING RETURNING *`,
    wrapped,step,b.deviceId,hash,now(),email,row.owner_id,row.owner_revision,row.subject);
   requireValid(saved&&saved.wrapped===wrapped);
-  const copy=await protect(secret,saved);
+  const copy=await protect(secret,saved,null,domain);
   await openRecoveryKeys(copy.envelope,{ownerId:saved.owner_id,recoveryCode:copy.recoveryCode});
   return {...result,ownerId:saved.owner_id,enrolled:true};
  }
@@ -148,7 +160,7 @@ export async function registeredRecovery(action,b,{env,one,now,idOk}){
   window_start=CASE WHEN window_start<=? THEN ? ELSE window_start END
   WHERE (window_start<=? OR attempts<5) AND EXISTS(${binding}) RETURNING *`,at,cutoff,cutoff,at,cutoff,...args('pending-approval'));
  requireValid(row);
- const record=await protect(secret,row);
+ const record=await protect(secret,row,null,domain);
  const step=await match(record.seed,b.otp,now());
  requireValid(step>row.last_step&&(!resume||(step*30>b.caseAt&&now()<(builtIn?b.incidentAt:b.caseAt)+604800)));
  // Recheck all bindings and atomically burn both the sign-in and phone step.

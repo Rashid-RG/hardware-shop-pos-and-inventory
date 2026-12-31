@@ -149,6 +149,46 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
     return {state:r.status===409&&r.data?.state==='not-confirmed'?'not-confirmed':'held-for-review'};
    });
   },
+  // Owner messages use a separate protected record. The customer invoice
+  // credential cannot be substituted, even if both addresses match.
+  async ownerChannel(binding,id,enroll=false){
+   if(!accountIdValid(id)||id===binding.credentialId||!renewalAllowed())return null;
+   const root=await read('mailnext',binding.credentialId);
+   if(!selfService(root)||root.ownerId!==binding.ownerId||root.email!==binding.email||
+      root.installationId!==binding.installationId)return null;
+   const proof=await ownerProof(root,true);
+   const device=await invoiceRecord(root);
+   if(!proof||!device||device.id===id||!renewalAllowed())return null;
+   const approved=await resolve(device,true);
+   if(!approved||!renewalAllowed())return null;
+   const name='mailbootstrap-'+id;
+   const expected={schema:1,kind:'mailbootstrap',id,origin,ownerId:root.ownerId,installationId:id,email:root.email};
+   let record;
+   try{record=await read('mailbootstrap',id);}catch{
+    if(!enroll||!renewalAllowed())return null;
+    await store.write(name,validateAccountCredential(name,{...expected,token:randomBytes(32).toString('base64url')}));
+    record=await read('mailbootstrap',id);
+   }
+   if(!bound(expected,record)||record.token===proof.token||record.token===approved.token)return null;
+   let current=await resolve(record,true);
+   if(!current&&enroll&&renewalAllowed()){
+    await post('/v1/owner-signup/notifications',proof,{deviceId:id,invoiceToken:approved.token,nextToken:record.token});
+    current=await resolve(record,false);
+   }
+   if(!current||!renewalAllowed())return null;
+   return Object.freeze({
+    async inspectCredential(key,email){
+     if(key!==id||email!==root.email||!renewalAllowed()||!await resolve(record,false))return {state:'unavailable'};
+     return {state:'authorized',ownerId:record.ownerId,installationId:id};
+    },
+    async submitNotification({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,kind,snapshot}){
+     if(!renewalAllowed()||credentialId!==id||expectedInstallationId!==id||expectedOwnerId!==root.ownerId||
+        expectedEmail!==root.email||kind==='registration-welcome'||!kinds.has(kind))return {state:'not-submitted'};
+     const response=await post('/v1/notifications/'+kind,current,snapshot);
+     return {state:response.status===200&&response.data?.state==='accepted'?'accepted':'held-for-review'};
+    }
+   });
+  },
   async invoiceReview(binding,request=false){
    return exclusively(binding.credentialId,async()=>{
     const root=await read('mailnext',binding.credentialId);

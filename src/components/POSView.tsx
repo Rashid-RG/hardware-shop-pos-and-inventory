@@ -1201,7 +1201,7 @@ export default function POSView({
     return 'Unit';
   };
 
-  const epson=useEpsonPaper(effectivePrintFormat==='a4'&&taxConfig.activeShopId?
+  const epson=useEpsonPaper(taxConfig.activeShopId?
     encodeURIComponent(taxConfig.activeShopId)+':'+encodeURIComponent(draftOwner||'desktop'):'',authFetch,isSubmitting||isLoggingPrint);
   const logInvoicePrint = async (tx: SalesTransaction, copyType?: InvoiceCopyType, direct=false) => {
     const response = await authFetch(`/api/transactions/${tx.id}/print`, {
@@ -2197,6 +2197,7 @@ export default function POSView({
                   setPaymentMethod('Cash');
                   setWholesaleMetaDraft(old=>({...old,cashTendered:''}));
                 }}>Use walk-in</button>}
+              {epson.setup}
               <button type="button" id="pos-new-invoice" disabled={isSubmitting||checkoutUncertain||savedBusy} onClick={()=>window.dispatchEvent(new Event('ars:new-invoice'))} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-50 disabled:opacity-40"><Plus className="h-4 w-4" aria-hidden="true"/>New invoice</button>
             <div className="bill-layout p-1 px-2.5 bg-slate-50 rounded-md border border-slate-150 text-slate-600 text-[11px] font-mono">
               <div role="group" aria-label="Billing layout" className="hidden lg:flex gap-1">{(['wholesale','grid','quick'] as const).map(mode=><button key={mode} type="button" aria-pressed={billingLayout===mode} onClick={()=>{setBillingLayout(mode);setActiveMobileView('cart');setShowInvoiceProducts(false);}} className={'rounded px-2 py-1 font-semibold '+(billingLayout===mode?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-200')}>{({wholesale:'Invoice list',grid:'Product grid',quick:'Quick billing'})[mode]}</button>)}</div>
@@ -2918,7 +2919,7 @@ export default function POSView({
               <span className="tabular-nums text-amber-300">{formatMoney(total)}</span>
             </div>
 
-            {epson.control}
+            {effectivePrintFormat==='a4'&&epson.control}
             <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
               {mixedCheckout?<><strong>Actual funds received: {formatMoney(immediatePreview)}</strong><p>Pending cheques: {formatMoney(directCheque?chequePendingCents/100:0)}</p><p>Other credit: {formatMoney(directCheque?chequeCreditRemainder:newOutstanding)}</p><p>Outstanding at issue: <strong>{formatMoney(newOutstanding)}</strong></p></>:directCheque?<><strong>Pending cheques: {formatMoney(chequePendingCents/100)}</strong><p>Other credit: {formatMoney(chequeCreditRemainder)}</p><p className="mt-1">The invoice remains fully outstanding until payments clear. Manage deposit and clearance in Outstandings → Cheques.</p></>:paymentMethod==='Credit Account' ? <><strong>Payment due: {formatMoney(total)}</strong><p className="mt-1">Issue the invoice now and record payments later in the customer account. No cash is collected at this step.</p></> : <><strong>Paid in full: {formatMoney(total)}</strong><p className="mt-1">Select this arrangement only if the full amount has already been received.</p></>}
             </div>
@@ -3331,7 +3332,7 @@ export default function POSView({
               </div>
               <div className="ars-receipt-actions border-t border-slate-200 bg-white pb-3">
               {receiptModel.shopId===taxConfig.activeShopId&&receiptModel.status==='Completed'&&<button type="button" className="mt-2 w-full rounded-lg border border-slate-300 py-2 text-xs font-bold" onClick={()=>{try{printDeliveryNote(receiptModel,taxConfig);}catch(e){notify.warning(e instanceof Error?e.message:'Unable to print delivery note');}}}>Print delivery note (no prices)</button>}
-              {epson.control}
+              {effectivePrintFormat==='a4'&&epson.control}
               {/* Action options */}
               <div className="mt-2 space-y-2">
                 <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-center">

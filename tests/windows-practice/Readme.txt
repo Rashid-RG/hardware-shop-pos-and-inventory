@@ -1,4 +1,4 @@
-ARS 1.1.18  |  OFFLINE WINDOWS SANDBOX  |  PRACTICE ONLY
+ARS 1.1.19  |  OFFLINE WINDOWS SANDBOX  |  PRACTICE ONLY
 
 Use after shop hours on Windows 10/11 Pro with Windows Sandbox already enabled.
 Use Extract All into a fresh local folder. Run Open-ARS-Test.cmd from that folder.
