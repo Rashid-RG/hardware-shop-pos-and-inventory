@@ -15,13 +15,18 @@ import {openRecoveryKeys,sealRecoveryKeys} from '../cloud/account-broker/recover
 assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
 assert.equal(process.env.RUNNER_OS,'Linux');
 const bin=resolve(process.env.RUNNER_TEMP,'ars-worker-tools/node_modules/.bin/wrangler');
-const root=await mkdtemp(join(tmpdir(),'ars-worker-check-'));
+const sandbox=await mkdtemp(join(tmpdir(),'ars-worker-check-'));
+const root=join(sandbox,'account-broker');
 const source=new URL('../cloud/account-broker/',import.meta.url);
-const env={PATH:process.env.PATH,HOME:root,CI:'true',WRANGLER_SEND_METRICS:'false'};
+const env={PATH:process.env.PATH,HOME:sandbox,CI:'true',WRANGLER_SEND_METRICS:'false'};
 const run=(...args)=>execFileSync(bin,args,{cwd:root,env,timeout:60000,stdio:['ignore','inherit','inherit']});
 const write=(name,contents)=>writeFile(join(root,name),contents,{flag:'wx',mode:0o600});
 let dev;
 try{
+ // Preserve the relative import in registered-recovery without staging service configs.
+ await mkdir(root);
+ await mkdir(join(sandbox,'production'));
+ await copyFile(new URL('../production/boundary.mjs',source),join(sandbox,'production','boundary.mjs'));
  for(const name of ['worker.mjs','held-challenge.mjs','device-automation.mjs','registered-recovery.mjs','recovery-envelope.mjs','google-identity.mjs'])
   await copyFile(new URL(name,source),join(root,name));
  await mkdir(join(root,'migrations'));
@@ -111,5 +116,5 @@ try{
  console.log('Local Worker and D1 passed device renewal, enrollment, readback, replay rejection, phone recovery and restricted claim checks.');
 }finally{
  if(dev?.pid&&dev.exitCode===null){try{process.kill(-dev.pid,'SIGTERM');}catch{}}
- await rm(root,{recursive:true,force:true,maxRetries:3});
+ await rm(sandbox,{recursive:true,force:true,maxRetries:3});
 }

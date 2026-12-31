@@ -1234,7 +1234,7 @@ jobs:
         run: node --test tests/registered-staging.test.mjs tests/production-services.test.mjs
       - name: Install Wrangler only in the temporary runner directory
         run: npm install --prefix "$RUNNER_TEMP/ars-worker-tools" --no-audit --no-fund --ignore-scripts wrangler@4.177.0
-      - name: Dry-run packaging and exercise the Worker in local D1
+      - name: Bundle the isolated Worker and verify recovery and device renewal with local D1
         run: node tests/registered-worker.local.mjs
   account-and-browser:
     if: github.ref == 'refs/heads/codex/ars-1119-services-test'
