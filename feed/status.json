@@ -1,1 +1,1 @@
-{"product":"ARS Distributors","channel":"production","platforms":["windows"],"status":"published","version":"1.0.52","commit":"c68597f08df6c706b57a0e057528d84f983023a6"}
+{"channel": "production", "commit": "68f25afd06298268f959d350a4a680f5e800239b", "platforms": ["windows"], "product": "ARS Distributors", "status": "published", "version": "1.1.18"}
