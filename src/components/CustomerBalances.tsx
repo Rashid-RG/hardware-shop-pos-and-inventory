@@ -4,7 +4,7 @@ import type {Customer,CustomerCreditPayment,Role,SalesTransaction,StoreSettings}
 import {reportDay} from '../utils/reporting';
 import {sumMoney} from '../utils/invoiceTotals';
 import {useCustomerReturnHistory} from '../utils/customerReturnHistory';
-import {classifyCollection,summarizeCollections,type ClearedCollectionEvidence} from '../utils/collectionHistory';
+import {itemRefund,classifyCollection,summarizeCollections,type ClearedCollectionEvidence} from '../utils/collectionHistory';
 import {CustomerLedgerPanel} from './CustomerLedgerPanel';
 import WhatsAppReminderPanel from './WhatsAppReminderPanel';
 import OutstandingsView from './OutstandingsView';
@@ -87,7 +87,7 @@ export default function CustomerBalances(props:Props){
  </section>;
  const reload=<button type="button" className={button} disabled={busy} onClick={()=>void refresh()}><RefreshCw className="mr-1 inline h-4 w-4"/>{busy?'Refreshing…':'Refresh'}</button>;
  if(!data)return error?<div role="alert" className="rounded-xl bg-rose-50 p-4">{error} {reload}</div>:<p role="status">Loading customer balances…</p>;
- const today=summarizeCollections(payments.filter(p=>p.shopId===shopId&&reportDay(p.date)===data.asOf).map(p=>({...p,classification:classifyCollection(p,transactions,returns.history,cheques)})));
+ const today=summarizeCollections(payments.filter(p=>p.shopId===shopId&&reportDay(p.date)===data.asOf).map(p=>({...p,itemRefund:itemRefund(p,returns.history),classification:classifyCollection(p,transactions,returns.history,cheques)})));
  const rows=customerRows(data,customers,shopId,query,bucket);
  const open=(id:string,s:Section)=>{setSelected(id);setSection(s);};
  const overdue=sumMoney(data.invoices.filter(b=>b.bucket!=='Review'&&(b.overdue_days??0)>0).map(b=>b.outstanding));

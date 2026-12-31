@@ -629,6 +629,8 @@ export async function initGeneralLedger(db:Pool|PoolClient){
  );
  -- Nullable for historical return lines; new weighted returns supply immutable cost evidence.
  ALTER TABLE ars_gl_sales_return_lines ADD COLUMN IF NOT EXISTS costing_snapshot JSONB;
+ ALTER TABLE ars_gl_sales_return_lines ADD COLUMN IF NOT EXISTS damaged_quantity BIGINT NOT NULL DEFAULT 0 CHECK(damaged_quantity BETWEEN 0 AND returned_base_quantity);
+ ALTER TABLE ars_gl_sales_return_lines ADD COLUMN IF NOT EXISTS damaged_cost NUMERIC(16,2) NOT NULL DEFAULT 0 CHECK(damaged_cost BETWEEN 0 AND inventory_cost);
  DROP TRIGGER IF EXISTS ars_gl_sales_return_immutable ON ars_gl_sales_returns;
  CREATE TRIGGER ars_gl_sales_return_immutable BEFORE UPDATE OR DELETE ON ars_gl_sales_returns
  FOR EACH ROW EXECUTE FUNCTION ars_gl_reject_mutation();
@@ -646,6 +648,8 @@ export async function initGeneralLedger(db:Pool|PoolClient){
  FOREIGN KEY(shop_id,return_id) REFERENCES ars_gl_sales_returns(shop_id,id),
  FOREIGN KEY(shop_id,journal_id) REFERENCES ars_gl_journals(shop_id,id)
  );
+ ALTER TABLE ars_gl_sales_return_refunds ADD COLUMN IF NOT EXISTS receipt_parts JSONB NOT NULL DEFAULT '[]'::jsonb
+ CHECK (jsonb_typeof(receipt_parts)='array');
  DROP TRIGGER IF EXISTS ars_gl_sales_return_refund_immutable ON ars_gl_sales_return_refunds;
  CREATE TRIGGER ars_gl_sales_return_refund_immutable BEFORE UPDATE OR DELETE ON ars_gl_sales_return_refunds
  FOR EACH ROW EXECUTE FUNCTION ars_gl_reject_mutation();

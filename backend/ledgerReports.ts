@@ -1,4 +1,29 @@
-import type {Pool} from 'pg';
+import type {Pool,PoolClient} from 'pg';
+import {inventoryValuation} from './inventoryValuation';
+
+// Compare today's operational snapshot with journal balances from the same
+// repeatable read. Current stock quantities cannot verify past dates.
+async function compareControls(client:PoolClient,shop:string,asOf:string,accounts:{code:string;balance:string}[]){
+ const inventory=await inventoryValuation(client,shop);
+ const {rows}=await client.query(`WITH controls(kind,source,label,amount) AS (
+   SELECT 'inventory','control','Sellable inventory',$3::numeric
+   UNION ALL SELECT 'receivables','control','Customer balances',COALESCE(sum(credit_balance),0)
+     FROM customers WHERE shop_id=$1
+   UNION ALL SELECT 'financialAccount',a.id,a.name,COALESCE(sum(m.amount),0)
+     FROM ars_financial_accounts a LEFT JOIN ars_financial_movements m
+     ON m.shop_id=a.shop_id AND m.account_id=a.id AND m.effective_date<=$2::date
+     WHERE a.shop_id=$1 GROUP BY a.id,a.name
+ ) SELECT c.label,c.amount::numeric(24,2)::text AS amount,a.code
+ FROM controls c LEFT JOIN ars_gl_account_mappings m ON m.shop_id=$1 AND m.mapping_kind=c.kind AND m.source_id=c.source
+ LEFT JOIN ars_gl_accounts a ON a.shop_id=$1 AND a.code=m.account_code AND a.kind='Asset' AND a.active
+ ORDER BY c.kind,c.label,c.source`,[shop,asOf,inventory.totalValue]);
+ const balances=new Map(accounts.map(a=>[a.code,a.balance]));
+ return rows.map(({code,label,amount})=>{
+   const ledger=balances.get(code)??null;
+   return {label,code,ledger,amount,difference:ledger===null||amount===null?null:decimal(cents(ledger)-cents(amount))};
+ });
+}
+
 const day=(s:string)=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
 function decimal(n:bigint){const sign=n<0n?'-':'';const a=n<0n?-n:n;return sign+(a/100n).toString()+'.'+(a%100n).toString().padStart(2,'0');}
 const cents=(s:string)=>BigInt(s.replace('.',''));
@@ -13,7 +38,7 @@ export async function ledgerStatements(db:Pool,shopId:string,asOf:string){
  const client=await db.connect();
  try{
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  const config=(await client.query('SELECT cutover_date::text AS day,posting_enabled FROM ars_gl_cutover WHERE shop_id=$1',[shopId])).rows[0];
+  const config=(await client.query('SELECT cutover_date::text AS day,posting_enabled,(CURRENT_TIMESTAMP AT TIME ZONE \'Asia/Colombo\')::date::text AS today FROM ars_gl_cutover WHERE shop_id=$1',[shopId])).rows[0];
   const rows=(await client.query(`SELECT a.code,a.name,a.kind,a.active,
    COALESCE(SUM(l.debit) FILTER(WHERE j.id IS NOT NULL),0)::numeric(24,2)::text AS debit,
    COALESCE(SUM(l.credit) FILTER(WHERE j.id IS NOT NULL),0)::numeric(24,2)::text AS credit
@@ -31,8 +56,9 @@ export async function ledgerStatements(db:Pool,shopId:string,asOf:string){
   const profit=revenue-expenses;
   const integrity=ledgerStatementIntegrity({debit,credit,trialDebit,trialCredit,assets,liabilities,equity,profit});
   const available=!!config?.posting_enabled&&asOf>=config.day&&counts.openings==='1'&&integrity.balanced;
+  const controls=available&&config.today===asOf?await compareControls(client,shopId,asOf,accounts):null;
   await client.query('COMMIT');
-  return {asOf,cutoverDate:config?.day??null,postingEnabled:!!config?.posting_enabled,journalCount:counts.count,openingCount:counts.openings,accounts,
+  return {asOf,controls,cutoverDate:config?.day??null,postingEnabled:!!config?.posting_enabled,journalCount:counts.count,openingCount:counts.openings,accounts,
    trialBalance:{movementDebit:decimal(debit),movementCredit:decimal(credit),debit:decimal(trialDebit),credit:decimal(trialCredit),difference:decimal(integrity.movementDifference)},
    integrity:{balanced:integrity.balanced,trialDifference:decimal(integrity.trialDifference),balanceSheetDifference:decimal(integrity.balanceSheetDifference)},
    profitAndLoss:available?{revenue:decimal(revenue),expenses:decimal(expenses),netProfit:decimal(profit)}:null,

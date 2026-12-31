@@ -50,3 +50,14 @@ test('clearance evidence guards replay, account identity and the event chronolog
  assert.match(sql,/v.id='refund-collection:'\|\|p.id/);
  assert.match(ui,/Clearance evidence requires reconciliation/);
 });
+test('item payouts reduce retained receipts without rewriting original receipt amounts',async()=>{
+ const {itemRefund}=await tsImport('../src/utils/collectionHistory.ts',import.meta.url);
+ const line={shopId:'s',customerId:'c',invoiceId:'i',allocations:[{paymentId:'p',amount:'3.15'}]};
+ const partial={...history,returns:[line,{...line,shopId:'foreign'}]};
+ assert.equal(itemRefund(payment,partial),3.15);
+ assert.equal(classifyCollection(payment,[invoice],partial),'Partially refunded');
+ assert.deepEqual(summarizeCollections([{...payment,itemRefund:3.15,classification:'Partially refunded'}]),{received:7.1,refunded:3.15,allocated:0,reviewCount:0});
+ const more=amount=>({...history,returns:[line,{...line,allocations:[{paymentId:'p',amount}]}]});
+ assert.equal(classifyCollection(payment,[invoice],more('7.10')),'Refunded');
+ assert.equal(classifyCollection(payment,[invoice],more('7.11')),'Review');
+});

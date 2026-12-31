@@ -1589,7 +1589,7 @@ export default function POSView({
 
               <div class="meta-grid">
                 <div><strong>Invoice:</strong> ${escapeHtml(tx.invoiceNumber)}</div>
-                <div><strong>Date:</strong> ${escapeHtml(new Date(tx.date).toLocaleString())}</div>
+                <div><strong>Date:</strong> ${escapeHtml(reportTime(tx.date))}</div>
                 ${tx.salesRepName?`<div><strong>Sales Representative:</strong> ${escapeHtml(tx.salesRepName)}</div>`:''}
               </div>
               <div class="customer-line">
@@ -3002,7 +3002,7 @@ export default function POSView({
                           <span>INVOICE #</span>
                           <span className="text-right font-bold text-slate-900">{receiptModel.invoiceNumber}</span>
                           <span>DATE</span>
-                          <span className="text-right">{new Date(receiptModel.date).toLocaleDateString()} {new Date(receiptModel.date).toLocaleTimeString()}</span>
+                          <span className="text-right">{reportTime(receiptModel.date)}</span>
                           <span>SALES REPRESENTATIVE</span>
                           <span className="text-right truncate">{receiptModel.salesRepName || 'Not recorded'}</span>
                           <span>PAYMENT</span>

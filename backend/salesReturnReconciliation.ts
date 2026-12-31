@@ -12,7 +12,8 @@ export async function assertUnreversedSaleJournals(c:PoolClient,shopId:string,jo
  * and historical discount distribution must be reconciled separately. */
 export async function reconcileOriginalSale(c:PoolClient,shopId:string,invoiceId:string,date:string){
  const invoice=(await c.query(`SELECT *,total::text AS total_text,tax::text AS tax_text,(date AT TIME ZONE 'Asia/Colombo')::date::text AS day FROM sales_transactions WHERE shop_id=$1 AND id=$2 FOR UPDATE`,[shopId,invoiceId])).rows[0];
- if(!invoice||invoice.status!=='Completed'||invoice.day>date||!invoice.customer_id||invoice.customer_id==='cust-walkin')throw Error('Completed named-customer invoice required.');
+ if(!invoice||invoice.status!=='Completed'||invoice.day>date||(!invoice.customer_id||invoice.customer_id==='cust-walkin')&&
+   !(invoice.wholesale_meta?.billingMode==='retail'&&['Cash','Bank Transfer'].includes(invoice.payment_method)&&invoice.payment_status==='PAID'))throw Error('Completed invoice required.');
  const journal=(await c.query("SELECT id,posting_date::text AS day FROM ars_gl_journals WHERE shop_id=$1 AND source_kind='Sale' AND source_id=$2",[shopId,invoiceId])).rows[0];
  if(!journal||journal.day!==invoice.day)throw Error('Original invoice journal requires reconciliation.');
  // Reversed source journals no longer substantiate an operational sale.
@@ -40,7 +41,10 @@ export async function reconcileOriginalSale(c:PoolClient,shopId:string,invoiceId
  * matching collection lock ordering. Unallocated payments require review. */
 export async function reconcileReturnReceivable(c:PoolClient,shopId:string,invoiceId:string,date:string){
  const original=await reconcileOriginalSale(c,shopId,invoiceId,date);
- const customerId=original.invoice.customer_id;
+ const customerId=original.invoice.customer_id||'cust-walkin';
+ if(customerId==='cust-walkin'){
+   return {...original,customerId,receivablesAccount:'',initialReceivable:0n,verifiedPayments:0n,previousReceivableReductions:0n,outstandingReceivable:0n,customerBalance:0n};
+ }
  const customer=(await c.query('SELECT credit_balance::text AS balance FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,customerId])).rows[0];
  if(!customer)throw Error('Customer account requires reconciliation.');
  const mapping=(await c.query("SELECT a.code FROM ars_gl_account_mappings m JOIN ars_gl_accounts a ON a.shop_id=m.shop_id AND a.code=m.account_code WHERE m.shop_id=$1 AND m.mapping_kind='receivables' AND m.source_id='control' AND a.active AND a.kind='Asset' FOR SHARE OF a",[shopId])).rows[0];
@@ -50,7 +54,7 @@ export async function reconcileReturnReceivable(c:PoolClient,shopId:string,invoi
  return rows.reduce((n,r)=>n+moneyCents(r.debit)-moneyCents(r.credit),0n);
  });
  const initial=await net(original.journalId);
- if(initial<0n||initial>original.total||(original.invoice.payment_method!=='Credit Account'&&initial!==0n))throw Error('Original invoice receivable requires reconciliation.');
+ if(initial<0n||initial>original.total||(original.invoice.payment_method==='Credit Account'&&initial!==original.total)||(original.invoice.payment_method!=='Credit Account'&&initial!==0n))throw Error('Original invoice receivable requires reconciliation.');
  const unallocated=(await c.query('SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND invoice_id IS NULL LIMIT 1',[shopId,customerId])).rowCount;
  if(unallocated)throw Error('Historical unallocated payments require reconciliation.');
  const payments=(await c.query(`SELECT p.customer_id,p.amount::text AS amount,p.date::text AS day,j.id AS journal_id,j.posting_date::text AS posted_day FROM customer_credit_payments p LEFT JOIN ars_gl_journals j ON j.shop_id=p.shop_id AND j.source_kind='CustomerCollection' AND j.source_id=p.id WHERE p.shop_id=$1 AND p.invoice_id=$2`,[shopId,invoiceId])).rows;

@@ -41,7 +41,7 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
       creditSales: credit.reduce((sum, tx) => sum + cents(Number(tx.total)), 0) / 100,
       repayments: ownPayment.reduce((sum, payment) => sum + cents(Number(payment.amount)), 0) / 100,
       returned: (returnHistory?.returns||[]).filter(r=>r.shopId===customer.shopId&&r.customerId===customer.id&&inReportPeriod(r.date,from,to)).reduce((sum,r)=>sum+cents(r.total),0)/100,
-      refunded: (returnHistory?.refunds||[]).filter(r=>r.shopId===customer.shopId&&r.customerId===customer.id&&inReportPeriod(r.date,from,to)).reduce((sum,r)=>sum+cents(r.amount),0)/100,
+      refunded: [...(returnHistory?.refunds||[]),...(returnHistory?.returns||[]).map(r=>({...r,amount:r.refunded??0}))].filter(r=>r.shopId===customer.shopId&&r.customerId===customer.id&&inReportPeriod(r.date,from,to)).reduce((sum,r)=>sum+cents(r.amount),0)/100,
       outstanding: Number(customer.creditBalance || 0),
     };
   }).filter(row => {

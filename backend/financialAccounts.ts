@@ -1,3 +1,4 @@
+import {postAccountOpening} from './automaticAccounts';
 import {clearedCustomerChequeEvidence} from './customerChequeEvidence';
 import {customerEmailHeldStaging,holdCustomerChequeEmail} from './services/customerEmailDelivery.mjs';
 import {readInvoiceReturnReduction,invoiceReceivableCents} from './returnAwareReceivables';
@@ -42,7 +43,7 @@ export async function initFinancialAccounts(db:Pool|PoolClient){
     -- Replace the original automatically named CHECK without altering existing movements.
     ALTER TABLE ars_financial_movements DROP CONSTRAINT IF EXISTS ars_financial_movements_movement_kind_check;
     ALTER TABLE ars_financial_movements ADD CONSTRAINT ars_financial_movements_movement_kind_check
-      CHECK(movement_kind IN ('Opening Balance','Customer Collection','Transfer In','Transfer Out','Supplier Payment','Expense','Adjustment','Invoice Payment','Invoice Refund','Import Creditor Payment','Supplier Return Refund','Import Charge Recovery','Partner Capital','Employee Advance','Salary Payment','Statutory Settlement','Customer Advance'));
+      CHECK(movement_kind IN ('Opening Balance','Customer Collection','Transfer In','Transfer Out','Supplier Payment','Expense','Adjustment','Invoice Payment','Invoice Refund','Import Creditor Payment','Supplier Return Refund','Import Charge Recovery','Partner Capital','Employee Advance','Salary Payment','Statutory Settlement','Customer Advance','Sales Return Refund'));
     CREATE UNIQUE INDEX IF NOT EXISTS ars_financial_invoice_movement_once ON ars_financial_movements(shop_id,movement_kind,source_id)
       WHERE movement_kind IN ('Invoice Payment','Invoice Refund');
     CREATE TABLE IF NOT EXISTS ars_representative_accounts (
@@ -249,6 +250,7 @@ export async function registerFinancialOpeningBalance(db:Pool,input:{
     if(existing.rowCount)throw Error('Opening balance requires an account with no recorded movements.');
     await client.query(`INSERT INTO ars_financial_movements(id,shop_id,account_id,amount,movement_kind,source_id,recorded_by,effective_date,note)
       VALUES($1,$2,$3,$4,'Opening Balance',$3,$5,$6,$7)`,[id,shopId,accountId,amount,recordedBy,effectiveDate,input.note?.trim()||null]);
+    await postAccountOpening(client,input);
     await client.query('COMMIT');
   }catch(error){
     await client.query('ROLLBACK');
@@ -731,7 +733,7 @@ export async function financialCashFlow(db:Pool|PoolClient,shopId:string,fromDat
  const row=result.rows[0];
  const groups=row.groups.map((g:any)=>({kind:g.kind,inflow:Number(g.inflow),outflow:Number(g.outflow),count:Number(g.count)}));
  const net=(kinds:string[])=>groups.filter((g:any)=>kinds.includes(g.kind)).reduce((s:number,g:any)=>s+g.inflow-g.outflow,0);
- return {fromDate,toDate,opening:Number(row.opening),closing:Number(row.closing),groups,operating:net(['Invoice Payment','Invoice Refund','Customer Collection','Customer Advance','Supplier Payment','Expense']),openingRegistrations:net(['Opening Balance']),netTransfers:net(['Transfer In','Transfer Out']),adjustments:net(['Adjustment'])};
+ return {fromDate,toDate,opening:Number(row.opening),closing:Number(row.closing),groups,operating:net(['Invoice Payment','Invoice Refund','Sales Return Refund','Customer Collection','Customer Advance','Supplier Payment','Expense']),openingRegistrations:net(['Opening Balance']),netTransfers:net(['Transfer In','Transfer Out']),adjustments:net(['Adjustment'])};
 }
 
 export function summarizeReturnAwareProfit(input:{fromDate:string;toDate:string;sales:number;refunds:number;invoiceCost:number;expenses:number;capitalizedImportExpenses:number;missing:number;affected:number;undatedRefunds:number;partialReturns:number;partialReturnCost:number;returnReviewCount:number}){
@@ -763,10 +765,10 @@ export async function financialProfitReport(db:Pool|PoolClient,shopId:string,fro
  LEFT JOIN LATERAL (SELECT corrected_cost FROM ars_invoice_cost_corrections WHERE shop_id=$1 AND transaction_id=e.id AND item_id=i.id AND original_cost=i.cost_price ORDER BY revision DESC LIMIT 1) c ON TRUE
  GROUP BY e.id,e.sign,e.revenue
  ), return_history AS (
- SELECT r.*,t.status AS invoice_status,t.customer_id AS invoice_customer,
+ SELECT r.*,t.status AS invoice_status,COALESCE(t.customer_id,'cust-walkin') AS invoice_customer,
  (t.date AT TIME ZONE 'Asia/Colombo')::date AS invoice_day,t.total AS invoice_total,t.tax AS invoice_tax,
  j.id AS verified_journal,o.id AS verified_original,
- COALESCE(l.n,0) AS line_count,l.revenue AS line_revenue,l.tax AS line_tax,l.cost AS line_cost,
+ COALESCE(l.n,0) AS line_count,l.revenue AS line_revenue,l.tax AS line_tax,l.cost AS line_cost,l.damaged AS damaged_cost,
  EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=r.shop_id AND v.source_kind='Reversal' AND v.source_id IN (r.journal_id,r.original_journal_id) AND v.posting_date<=$3::date) AS reversed,
  SUM(r.net_revenue) OVER(PARTITION BY r.invoice_id) AS cumulative_revenue,
  SUM(r.tax) OVER(PARTITION BY r.invoice_id) AS cumulative_tax,
@@ -776,7 +778,7 @@ export async function financialProfitReport(db:Pool|PoolClient,shopId:string,fro
  LEFT JOIN sales_transactions t ON t.shop_id=r.shop_id AND t.id=r.invoice_id
  LEFT JOIN ars_gl_journals j ON j.shop_id=r.shop_id AND j.id=r.journal_id AND j.source_kind='SalesReturn' AND j.source_id=r.id AND j.posting_date=r.return_date
  LEFT JOIN ars_gl_journals o ON o.shop_id=r.shop_id AND o.id=r.original_journal_id AND o.source_kind='Sale' AND o.source_id=r.invoice_id AND o.posting_date=(t.date AT TIME ZONE 'Asia/Colombo')::date
- LEFT JOIN LATERAL(SELECT count(*) AS n,SUM(net_revenue) AS revenue,SUM(tax) AS tax,SUM(inventory_cost) AS cost FROM ars_gl_sales_return_lines l WHERE l.shop_id=r.shop_id AND l.return_id=r.id)l ON TRUE
+ LEFT JOIN LATERAL(SELECT count(*) AS n,SUM(net_revenue) AS revenue,SUM(tax) AS tax,SUM(inventory_cost) AS cost,SUM(damaged_cost) AS damaged FROM ars_gl_sales_return_lines l WHERE l.shop_id=r.shop_id AND l.return_id=r.id)l ON TRUE
  WHERE r.shop_id=$1 AND r.return_date<=$3::date
  ), checked_returns AS (
  SELECT h.*,COALESCE(invoice_status='Completed' AND invoice_customer=customer_id AND invoice_day<=return_date
@@ -788,6 +790,7 @@ export async function financialProfitReport(db:Pool|PoolClient,shopId:string,fro
  ), partial AS (
  SELECT COALESCE(SUM(net_revenue) FILTER(WHERE valid AND return_date >= $2::date),0) AS revenue,
  COALESCE(SUM(inventory_cost) FILTER(WHERE valid AND return_date >= $2::date),0) AS cost,
+ COALESCE(SUM(damaged_cost) FILTER(WHERE valid AND return_date >= $2::date),0) AS damage,
  COUNT(*) FILTER(WHERE NOT valid) AS review_count
  FROM checked_returns
  ), expense AS (
@@ -816,7 +819,7 @@ export async function financialProfitReport(db:Pool|PoolClient,shopId:string,fro
  (SELECT revenue FROM partial) AS partial_returns,
  (SELECT cost FROM partial) AS partial_return_cost,
  (SELECT review_count FROM partial) AS return_review_count,
- (SELECT amount FROM expense) AS expenses,
+ (SELECT amount FROM expense)+(SELECT damage FROM partial) AS expenses,
  (SELECT capitalized FROM expense) AS capitalized_import_expenses,
  (SELECT COUNT(*) FROM sales_transactions WHERE shop_id=$1 AND status='Refunded' AND refunded_at IS NULL AND (date AT TIME ZONE 'Asia/Colombo')::date <= $3::date) AS undated_refunds
  FROM costs`,[shopId,fromDate,toDate]);

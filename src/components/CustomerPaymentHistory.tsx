@@ -3,7 +3,7 @@ import {chequeLabel,receiptCheque,collectionNote} from '../utils/customerChequeC
 import React,{useEffect,useState} from 'react';
 import type {Customer,CustomerCreditPayment,SalesTransaction,StoreSettings} from '../types';
 import type {CustomerReturnHistory} from '../utils/customerReturnHistory';
-import {classifyCollection,summarizeCollections,type ClearedCollectionEvidence} from '../utils/collectionHistory';
+import {itemRefund,classifyCollection,summarizeCollections,type ClearedCollectionEvidence} from '../utils/collectionHistory';
 import {reportDay} from '../utils/reporting';
 import type {BusinessReport} from '../utils/businessReport';
 import {ReportExportMenu} from './ReportExportMenu';
@@ -33,7 +33,7 @@ export function paymentRows(props:Pick<Props,'shopId'|'customer'|'payments'|'inv
     const invoice=p.receiptSnapshot?.invoiceNumber||scoped.find(i=>i.id===p.invoiceId)?.invoiceNumber||(p.invoiceId?'Check invoice':'Customer account');
     const classification=classifyCollection(p,scoped,returns,evidence?.cheques);
     const account=p.paymentMethod==='Advance Allocation'?'—':evidence?.accounts.get(p.id)??(evidence?'No linked account':'Unavailable');
-    return {...p,invoice,classification,account,day,number:receiptNumber(p.id),cheque:receiptCheque(p,evidence?.cheques)};
+    return {...p,invoice,itemRefund:itemRefund(p,returns),classification,account,day,number:receiptNumber(p.id),cheque:receiptCheque(p,evidence?.cheques)};
   }).filter(r=>(!filters.from||r.day>=filters.from)&&(!filters.to||r.day<=filters.to)
     &&(!filters.method||r.paymentMethod===filters.method)
     &&[r.id,r.number,r.cheque?.number,r.cheque?.bank,r.invoice,r.note,r.account,r.createdBy,r.paymentMethod,r.classification].join(' ').toLowerCase().includes(search))
@@ -141,6 +141,7 @@ export function CustomerPaymentHistory(props:Props){
             <div className="flex flex-wrap items-center gap-2">
               <span className="ars-activity-status" data-state={status}>{status}</span>
               <strong className="whitespace-nowrap tabular-nums">{money(r.amount)}</strong>
+              {r.itemRefund>0&&<span className="text-xs text-rose-800">Refunded {money(r.itemRefund)} · Retained {money(Math.round((r.amount-r.itemRefund)*100)/100)}</span>}
             </div>
             <div className="flex flex-wrap gap-1">
               <button type="button" className={button} aria-label={'Reprint receipt '+r.number} onClick={()=>void receipt(r.id,'print')}>Reprint</button>

@@ -137,6 +137,8 @@ jobs:
         run: node tests/ui/check-billing-switch.cjs
       - name: Verify customer payment to pending cheque handoff in Chrome
         run: node tests/ui/check-customer-cheque.cjs
+      - name: Verify item inspection, refund confirmation and duplicate protection in Chrome
+        run: node tests/ui/check-item-returns.cjs
       - name: Check stock details, pack sizes and actions at four Chrome widths
         id: stock_layout
         run: node tests/ui/check-layout.cjs --stock-only
@@ -1171,3 +1173,37 @@ jobs:
           name: ARS-Windows-TEST-${{ github.sha }}-unsigned
           path: unsigned/
           retention-days: 14
+
+  practice:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/ars-1112-single-owner-recovery-test'
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile TEST 1.1.18 source
+        working-directory: source
+        shell: powershell
+        run: |
+          npm.cmd ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) {throw 'Dependency installation failed'}
+          npm.cmd run build
+          if ($LASTEXITCODE -ne 0) {throw 'Build failed'}
+      - name: Package and test the extracted offline Windows app with disposable sales and inventory
+        shell: powershell
+        run: ./source/tests/windows-practice/build.ps1
+      - name: Save only the unused practice kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARS-Practice-1.1.18-Windows-Sandbox
+          path: output/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0

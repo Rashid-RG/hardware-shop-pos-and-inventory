@@ -139,6 +139,8 @@ import { purchaseVariant } from './backend/purchaseVariant';
 import { parsePackagingDraft, initPackagingDrafts, activatePackaging, checkPackagingActivation, getPackagingDraft, savePackagingDraft, updatePackagingPrices, convertLegacyPackaging, listLegacyInvoiceLines, sharedStockActivationEnabled } from './backend/packagingDrafts';
 import { initSharedStockSchema } from './backend/sharedStock';
 import {parseRules,lineDiscount,paperEntry,measures,measuredLabel} from './src/utils/hardwareSales';
+import {recordPartialSalesReturn,ReturnRejected} from './backend/salesReturns';
+import {mapNewAccount} from './backend/automaticAccounts';
 import {catalogRate,checkBillRate,checkSaleMode,cashTender,isBillingMode} from './src/utils/billingMode';
 import { baseQuantity, sellingTierRate } from './src/utils/unitConversion';
 import { initPartialReceivingTables, receivePartialOrder } from './backend/partialReceiving';
@@ -9830,9 +9832,15 @@ app.get('/api/customer-return-history',requireRole(['Super Admin','Store Manager
  if(!scope)return res.status(403).json({error:'Customer return history access denied.'});
  res.setHeader('Cache-Control','no-store');
  try{
-  const result=await pool.query(`SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('id',r.id,'shopId',r.shop_id,'customerId',r.customer_id,'invoiceId',r.invoice_id,'date',r.return_date::text,'reason',r.reason,'receivableReduction',r.receivable_reduction,'total',r.net_revenue+r.tax,'customerCredit',r.customer_credit) ORDER BY r.return_date,r.id) FROM ars_gl_sales_returns r JOIN ars_gl_journals j ON j.shop_id=r.shop_id AND j.id=r.journal_id AND j.source_kind='SalesReturn' AND j.source_id=r.id AND j.posting_date=r.return_date JOIN sales_transactions t ON t.shop_id=r.shop_id AND t.id=r.invoice_id AND t.customer_id=r.customer_id AND t.status='Completed' AND t.payment_method='Credit Account' WHERE r.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=r.shop_id AND v.source_kind='Reversal' AND v.source_id IN (r.journal_id,r.original_journal_id))),'[]'::jsonb) AS returns,
+  const result=await pool.query(`SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('id',r.id,'shopId',r.shop_id,'customerId',r.customer_id,'invoiceId',r.invoice_id,'date',r.return_date::text,'reason',r.reason,'receivableReduction',r.receivable_reduction,'total',r.net_revenue+r.tax,'customerCredit',r.customer_credit,
+     'allocations',COALESCE((SELECT jsonb_agg(part) FROM ars_gl_sales_return_refunds f
+       CROSS JOIN LATERAL jsonb_array_elements(f.receipt_parts) part WHERE f.shop_id=r.shop_id AND f.return_id=r.id),'[]'::jsonb),
+     'refunded',COALESCE((SELECT SUM(f.amount) FROM ars_gl_sales_return_refunds f
+     JOIN ars_gl_journals pay ON pay.shop_id=f.shop_id AND pay.id=f.journal_id AND pay.source_kind='SalesReturnRefund'
+     JOIN ars_financial_movements mov ON mov.id=f.id AND mov.shop_id=f.shop_id AND mov.amount=-f.amount AND mov.account_id=f.account_id
+     WHERE f.shop_id=r.shop_id AND f.return_id=r.id AND NOT EXISTS(SELECT 1 FROM ars_gl_journals rev WHERE rev.shop_id=f.shop_id AND rev.source_kind='Reversal' AND rev.source_id=f.journal_id)),0)) ORDER BY r.return_date,r.id) FROM ars_gl_sales_returns r JOIN ars_gl_journals j ON j.shop_id=r.shop_id AND j.id=r.journal_id AND j.source_kind='SalesReturn' AND j.source_id=r.id AND j.posting_date=r.return_date JOIN sales_transactions t ON t.shop_id=r.shop_id AND t.id=r.invoice_id AND t.customer_id=r.customer_id AND t.status='Completed' AND t.payment_method='Credit Account' WHERE r.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=r.shop_id AND v.source_kind='Reversal' AND v.source_id IN (r.journal_id,r.original_journal_id))),'[]'::jsonb) AS returns,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('id',m.id,'shopId',p.shop_id,'customerId',p.customer_id,'invoiceId',p.invoice_id,'paymentId',p.id,'date',m.effective_date::text,'amount',-m.amount) ORDER BY m.effective_date,m.id) FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE m.shop_id=$1 AND m.movement_kind='Invoice Refund'),'[]'::jsonb) AS refunds,
-  (SELECT count(*)::int FROM ars_gl_sales_returns WHERE shop_id=$1) AS return_count`,[scope.shopId]);
+  (SELECT count(*)::int FROM ars_gl_sales_returns r WHERE r.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM sales_transactions t WHERE t.shop_id=r.shop_id AND t.id=r.invoice_id AND t.payment_method IN ('Cash','Bank Transfer'))) AS return_count`,[scope.shopId]);
   const row=result.rows[0];
   if(!row||row.returns.length!==row.return_count)throw Error('Return journal history incomplete.');
   return res.json({shopId:scope.shopId,returns:row.returns,refunds:row.refunds});
@@ -9968,6 +9976,7 @@ app.post('/api/financial-accounts',requireRole(['Super Admin','Store Manager']),
     await client.query('BEGIN');
     await acquireTransactionFence(client);
     await createFinancialAccount(client,{id,shopId:activeShopId,name,kind:kind as FinancialAccountKind,recordedBy:authUser?.name||'Manager'});
+    await mapNewAccount(client,activeShopId,id,name,authUser!.email);
     await client.query("INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details) VALUES($1,$2,NOW(),$3,$4,'Financial Account Created',$5)",['act-'+randomUUID(),activeShopId,authUser?.name||'Manager',authUser?.role||'Store Manager',name.trim()+' ('+kind+')']);
     await assertWriterBeforeCommit();
     await client.query('COMMIT');
@@ -10060,6 +10069,60 @@ const chequeShopAccess=(req:express.Request)=>{
   return {shopId:activeShopId,recordedBy:auth.email};
 };
 const validChequeRequestId=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+app.get('/api/item-returns/:invoice',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Return access denied.'});
+ res.setHeader('Cache-Control','no-store');
+ try{
+   const data=await pool.query(`SELECT t.invoice_number AS invoice, t.status,
+      (t.date AT TIME ZONE 'Asia/Colombo')::date::text AS day,
+      EXISTS(SELECT 1 FROM ars_gl_cutover g JOIN ars_gl_journals j USING(shop_id)
+        WHERE g.shop_id=t.shop_id AND g.posting_enabled AND j.source_kind='Sale' AND j.source_id=t.id) AS posted,
+      (SELECT jsonb_agg(jsonb_build_object('lineIndex',s.idx,'name',s.product_name,'variant',s.variant_name,
+       'unit',s.selling_unit_label,'factor',coalesce(s.base_units_per_sale_unit,1),'sold',s.quantity,
+       'returned',coalesce(h.qty,0)) ORDER BY s.idx) FROM
+       (SELECT i.*,row_number() OVER(ORDER BY i.id)-1 AS idx FROM sales_transaction_items i WHERE i.transaction_id=t.id) s
+        LEFT JOIN LATERAL(SELECT sum(l.returned_base_quantity) AS qty FROM ars_gl_sales_return_lines l
+         JOIN ars_gl_sales_returns r ON r.shop_id=l.shop_id AND r.id=l.return_id
+         WHERE r.shop_id=t.shop_id AND r.invoice_id=t.id AND l.invoice_line_index=s.idx) h ON true) AS lines,
+      (SELECT jsonb_agg(jsonb_build_object('id',r.id,'day',r.return_date,'reason',r.reason,'total',r.net_revenue+r.tax,
+       'reduction',r.receivable_reduction,'refund',r.customer_credit,'damaged',(SELECT sum(l.damaged_quantity)
+        FROM ars_gl_sales_return_lines l WHERE l.shop_id=r.shop_id AND l.return_id=r.id)) ORDER BY r.recorded_at DESC)
+        FROM ars_gl_sales_returns r WHERE r.shop_id=t.shop_id AND r.invoice_id=t.id) AS history
+      FROM sales_transactions t WHERE t.shop_id=$1 AND t.id=$2`,[scope.shopId,req.params.invoice]);
+   if(data.rowCount!==1)return res.status(404).json({error:'Invoice unavailable in this shop.'});
+   return res.json(data.rows[0]);
+ }catch{ return res.status(500).json({error:'Unable to verify return history.'}); }
+});
+app.post('/api/item-returns/:invoice/:action',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Return access denied.'});
+ if(!databaseWriteHealthy||interruptedWriteRequiresReview)return res.status(503).json({error:'Database protection is active.'});
+ const b=req.body||{},preview=req.params.action==='review';
+ if(!validChequeRequestId(b.id)||(!preview&&req.params.action!=='record')||typeof b.reason!=='string'||!b.reason.trim()||
+    b.reason.length>300||!Array.isArray(b.items)||b.items.some((r:any)=>!r||typeof r!=='object'))
+    return res.status(400).json({error:'Select returned items and enter a reason.'});
+ try{
+   const result=await recordPartialSalesReturn(pool,{shopId:scope.shopId,actor:scope.recordedBy,invoiceId:req.params.invoice,
+     date:reportDay(new Date()),id:b.id,items:b.items,reason:b.reason.trim(),evidence:'Goods inspection '+b.id,preview,
+     review:b.review,confirmed:b.confirmed===true});
+   if(!preview){
+     try{
+       const refreshed=await loadStateFromNormalized();
+       if(!refreshed)throw Error('Reload failed');
+       db=refreshed;
+     }catch{
+       databaseWriteHealthy=false;
+       return res.json({...result,warning:'Return saved. Refresh failed. Check return history before continuing.'});
+     }
+   }
+   return res.json(result);
+ }catch(error){
+   const rejected=error instanceof ReturnRejected;
+   const message=rejected?error.message:'Unable to verify this return. Check return history before retrying.';
+   return res.status(409).json({error:message,rejected});
+ }
+});
 app.get('/api/shop-register',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
   const scope=chequeShopAccess(req);
   if(!scope)return res.status(403).json({error:'Register access denied.'});
@@ -10942,6 +11005,7 @@ app.post('/api/ars/partners',requireRole(['Super Admin']),async(req,res)=>{
     const id='partner-'+randomUUID();
     await client.query('INSERT INTO ars_business_partners (id,shop_id,name,ownership_percent,created_by) VALUES ($1,$2,$3,$4,$5)',
       [id,activeShopId,name,pct,(req as AppRequest).authUser!.email]);
+    await mapNewAccount(client,activeShopId,id,name,(req as AppRequest).authUser!.email,true);
     await client.query(`INSERT INTO ars_partner_ownership_audit
       (id,shop_id,partner_id,old_percent,new_percent,change_type,reference,changed_by)
       VALUES($1,$2,$3,NULL,$4,'Registered',$5,$6)`,

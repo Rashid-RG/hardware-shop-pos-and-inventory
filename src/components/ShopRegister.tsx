@@ -1,3 +1,4 @@
+import {ItemReturns} from './ItemReturns';
 import React,{useEffect,useRef,useState} from 'react';
 import type {Product,SalesTransaction,StoreSettings} from '../types';
 import {workflows,nextStates,countedBalance,type RegisterItem,type Kind} from '../utils/shopRegister';
@@ -98,6 +99,7 @@ export default function ShopRegister({authToken,shopId,products,transactions,set
    <h2 className="text-lg font-semibold">Manual Entry Center</h2>
    <p className="mb-3 text-slate-300">Enter each transaction once. For a handwritten sale, add the paper number and original date at bill review. Sales post today.</p>
    <div className="flex flex-wrap gap-2">{links.map(([tab,label])=><button key={tab} type="button" onClick={()=>navigate(tab)} className="rounded-md bg-white/10 px-3 py-2 hover:bg-white/20">{label} →</button>)}
+    <ItemReturns token={authToken} shopId={shopId} invoices={transactions} onRefresh={onRefresh}/>
     <button type="button" className="rounded-md bg-amber-300 px-3 py-2 text-slate-900" onClick={()=>setProfit(!profit)}>{profit?'Hide profit report':'Profit by billing price'}</button>
    </div>
   </section>

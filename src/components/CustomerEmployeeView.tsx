@@ -1,3 +1,5 @@
+import {itemRefund} from '../utils/collectionHistory';
+import {ItemReturns} from './ItemReturns';
 import type {Receivable} from "../utils/receivableRegister";
 import {ChequeSummary,useChequeRegister} from './CustomerCheques';
 import ChequeManagementPanel,{type QuickCheque} from './ChequeManagementPanel';
@@ -575,7 +577,7 @@ export default function CustomerEmployeeView({
     ...(selectedPayments.map((payment) => ({
       id: payment.id, type: 'Payment' as const, date: payment.date,
       reference: payment.invoiceId ? payment.receiptSnapshot?.invoiceNumber || selectedInvoices.find(tx=>tx.id===payment.invoiceId)?.invoiceNumber || "Check invoice" : "Customer account", description: [receiptNumber(payment.id),payment.paymentMethod,chequeLabel(payment,chequeData?.rows),collectionNote(payment.note,receiptCheque(payment,chequeData?.rows))].filter(Boolean).join(' · ') || 'Credit repayment',
-      amount: Number(payment.amount || 0), status: returnHistoryState.history?.refunds.some(r=>r.paymentId===payment.id&&r.shopId===payment.shopId&&r.customerId===payment.customerId)?'Refunded collection':payment.paymentMethod==='Cheque'?(chequeLabel(payment,chequeData?.rows)?'Cheque cleared':'Review cheque'):'Received',
+      amount: Number(payment.amount || 0), status: itemRefund(payment,returnHistoryState.history)>0?(itemRefund(payment,returnHistoryState.history)===payment.amount?'Refunded collection':'Partially refunded'):returnHistoryState.history?.refunds.some(r=>r.paymentId===payment.id&&r.shopId===payment.shopId&&r.customerId===payment.customerId)?'Refunded collection':payment.paymentMethod==='Cheque'?(chequeLabel(payment,chequeData?.rows)?'Cheque cleared':'Review cheque'):'Received',
     }))),
   ].sort((left,right)=>reportDay(right.date).localeCompare(reportDay(left.date))||
     (right.date.length>10&&left.date.length>10?Date.parse(right.date)-Date.parse(left.date):Number(right.date.length>10)-Number(left.date.length>10))||
@@ -1159,6 +1161,7 @@ export default function CustomerEmployeeView({
                         <h4 className="text-base font-bold">{selectedInvoice.invoiceNumber}</h4>
                         <p className="text-xs text-slate-600">{reportDay(selectedInvoice.date)} · {selectedInvoice.paymentMethod} · {selectedInvoice.status || 'Completed'}</p>
                       </div>
+                      {destinationEnabled&&collectionAuthToken&&collectionShopId&&selectedInvoice.shopId===collectionShopId&&onRefreshAfterRefund&&selectedInvoice.status==="Completed"&&<ItemReturns key={selectedInvoice.id} single token={collectionAuthToken} shopId={collectionShopId} invoices={[selectedInvoice]} onRefresh={onRefreshAfterRefund}/>}
                       <button type="button" onClick={() => setSelectedInvoiceId(null)}
                         className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold">Close invoice details</button>
                     </div>
