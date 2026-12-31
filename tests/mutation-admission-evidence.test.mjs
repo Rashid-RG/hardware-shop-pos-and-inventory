@@ -231,10 +231,28 @@ test('failed Brevo setup test settles only the completed explicit pre-persistenc
  assert.equal(s.split('mutationAdmission.confirmEmailSetupTestFailure(res)').length-1,1);
 });
 
+function registeredGets(){
+ const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const routes=[];
+ for(const match of source.matchAll(/\bapp\.get\s*\(\s*/g)){
+   const args=source.slice(match.index+match[0].length);
+   if(args.startsWith("'*',"))continue;
+   const paths=args.match(/^(?:\[[^\]]+\]|['"`][^'"`]+['"`])(?=\s*,)/)?.[0];
+   assert.ok(paths,'Review dynamic GET registration: '+args.slice(0,80));
+   const list=paths.startsWith('[')?paths.slice(1,-1).split(','):[paths];
+   for(const literal of list){
+     const path=literal.trim().match(/^['"`]\/api(\/[a-zA-Z0-9_.:/-]+)['"`]$/)?.[1];
+     assert.ok(path,literal);
+     routes.push(path);
+   }
+ }
+ return routes;
+}
+
 test('all audited business lookup templates are registered routes; unknown or ambiguous requests stay protected',()=>{
- const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const registered=new Set(registeredGets());
  for(const template of desktopReadOnlyRoutes){
-  assert.ok(s.includes("app.get('/api"+template+"'"),template);
+  assert.ok(registered.has(template),template);
   const path=template.replace(/:[A-Za-z0-9_]+/g,'fixture-id');
   assert.equal(isAuditedDesktopReadRequest('GET',path),true,path);
   for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isAuditedDesktopReadRequest(method,path),false,path);
@@ -345,4 +363,69 @@ test('close guard covers lock-owning requests without erasing drafts, polling in
   const p=target.fetch(route);assert.equal(guard.busy(),false);jobs.shift().resolve({});await p;
  }
  assert.equal(retired,0);assert.equal(jobs.length,0);guard.dispose();
+});
+
+import {isLockingPreview,isCalculationRequest} from '../scripts/preview-requests.mjs';
+import {setDesktopWritesPaused} from '../src/utils/pendingWrites.mjs';
+test('every API GET has an explicit desktop decision, including grouped export routes',()=>{
+ const exceptions=[
+  '/health','/ready','/invoice-draft',
+  '/backup/cloud-reconnect','/backup/cloud-setup','/backup/cloud-recovery-sets',
+  '/backup/cloud-retention-review','/backup/cloud-quota','/backup/local-package',
+  '/transactions/:id/mixed-refund-preview',
+  '/ledger/import-charge-recoveries/:returnId/availability','/ledger/supplier-refunds/:returnId/availability'
+ ];
+ assert.deepEqual(registeredGets().sort(),[...desktopReadOnlyRoutes,...exceptions].sort());
+});
+
+test('only the exact calculation and rollback paths skip mutation admission',()=>{
+ const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const gate=source.indexOf('if(isLockingPreview(req.method,req.path)||isCalculationRequest(req.method,req.path)){');
+ assert.ok(gate>source.indexOf('if (shutdownRequested) return res.status(503).json')&&gate<source.indexOf('mutationAdmission.queued(res)'));
+ assert.equal(isLockingPreview('POST','/item-returns/tx-1/review'),true);
+ for(const invalid of ['tx-1/record','tx-1/review/','tx-1/review/record','../review','%2F/review','/review','tx-1/REVIEW']){
+  assert.equal(isLockingPreview('POST','/item-returns/'+invalid),false,invalid);
+ }
+ for(const path of ['/ars/payroll/calculate','/ars/payroll/calculate-statutory','/reports/render-pdf']){
+  assert.equal(withAuditedDesktopReadScope('POST',path,desktopReadScopeActive),true);
+  assert.equal(isCalculationRequest('PUT',path),false);
+ }
+ for(const path of ['/transactions/tx-1/mixed-refund-preview','/ledger/import-charge-recoveries/id/availability','/ledger/supplier-refunds/id/availability']){
+  assert.equal(isLockingPreview('GET',path),true);
+  assert.equal(isLockingPreview('POST',path),false);
+ }
+ for(const path of ['/item-returns/tx-1/record','/transactions/tx-1/refund','/ars/payroll/proposals/1/review','/shop-register','/ars/payroll/salary-payments']){
+  assert.equal(isLockingPreview('POST',path),false);
+  assert.throws(()=>withAuditedDesktopReadScope('POST',path,()=>{}),/Unaudited/);
+ }
+});
+
+test('a lost preview preserves the draft and real submissions retain the close and recovery guards',async()=>{
+ const pending=[],events=[];
+ const target={location:{href:'http://localhost:3000/',origin:'http://localhost:3000'},
+  dispatchEvent:e=>events.push(e.type),fetch:()=>new Promise((resolve,reject)=>pending.push({resolve,reject}))};
+ const guard=watchApiWrites(target);
+ const post=route=>target.fetch('/api/'+route,{method:'POST'});
+ for(const path of ['item-returns/tx-1/review?shopId=shop-main','ars/payroll/calculate','ars/payroll/calculate-statutory','reports/render-pdf']){
+  const request=post(path);
+  assert.equal(guard.busy(),true);
+  pending.shift().reject(Error('cancelled'));
+  await assert.rejects(request,/cancelled/);
+  assert.equal(guard.busy(),false);
+  assert.deepEqual(events,[]);
+ }
+ for(const path of ['item-returns/tx-1/record','transactions/tx-1/refund','shop-register','ars/payroll/salary-payments','ars/payroll/proposals/id/review']){
+  const request=post(path);
+  assert.equal(guard.busy(),true);
+  assert.deepEqual(events.splice(0),['ars:before-write']);
+  pending.shift().reject(Error('disconnected'));
+  await assert.rejects(request);
+  assert.deepEqual(events.splice(0),['ars-write-interrupted']);
+  assert.equal(guard.busy(),false);
+ }
+ setDesktopWritesPaused(target,true);
+ for(const path of ['item-returns/tx-1/review','item-returns/tx-1/record'])
+  assert.equal((await post(path)).status,503);
+ assert.equal(pending.length,0);
+ guard.dispose();
 });

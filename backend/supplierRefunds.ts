@@ -84,7 +84,7 @@ export async function supplierRefundAvailability(db:Pool,shopId:string,returnId:
  const remaining=remainingSupplierReturnCredit(credit,used,possibleReceiptUse);
  const available=remaining<b.advance?remaining:b.advance;
  const accounts=(await c.query("SELECT f.id,f.name,f.kind FROM ars_financial_accounts f JOIN ars_gl_account_mappings m ON m.shop_id=f.shop_id AND m.mapping_kind='financialAccount' AND m.source_id=f.id JOIN ars_gl_accounts a ON a.shop_id=m.shop_id AND a.code=m.account_code WHERE f.shop_id=$1 AND f.active AND f.kind IN ('Office Cash','Bank') AND a.active AND a.kind='Asset' AND a.code<>ALL($2::text[]) ORDER BY f.name,f.id",[shopId,[b.advanceAccount,b.payableAccount]])).rows;
- await c.query('COMMIT');
+ await c.query('ROLLBACK');
  return {returnId,returnDate:h.day,returnCredit:decimal(credit),refunded:decimal(used),orderAdvance:decimal(b.advance),possibleReceiptUse:decimal(possibleReceiptUse),available:decimal(available),accounts};
  }catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
 }

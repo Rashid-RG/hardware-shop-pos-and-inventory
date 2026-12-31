@@ -501,7 +501,15 @@ try{
   let blockedPid;
   await until(async()=>{
    await historyLocker.query('SELECT pg_stat_clear_snapshot()');
-   const q=await historyLocker.query("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%FROM ars_gl_sales_returns r JOIN ars_gl_journals j%'");
+   // PostgreSQL truncates long query text. Identify the reader waiting
+   // for this fixture's exclusive table lock, never an unrelated session.
+   const q=await historyLocker.query(`SELECT a.pid FROM pg_stat_activity a
+     JOIN pg_locks l ON l.pid=a.pid AND l.database=a.datid
+     WHERE a.datname=current_database() AND a.usename=current_user
+       AND a.state='active' AND a.wait_event_type='Lock'
+       AND l.locktype='relation' AND l.relation='public.ars_gl_sales_returns'::regclass
+       AND l.mode='AccessShareLock' AND NOT l.granted
+       AND pg_backend_pid()=ANY(pg_blocking_pids(a.pid))`);
    if(q.rows.length!==1)return false;
    blockedPid=q.rows[0].pid;return true;
   },'Customer return-history read did not reach PostgreSQL.');

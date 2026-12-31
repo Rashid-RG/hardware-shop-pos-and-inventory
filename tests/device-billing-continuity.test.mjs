@@ -8,6 +8,7 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {runInNewContext} from 'node:vm';
 import * as admission from '../scripts/mutation-admission-evidence.mjs';
+import * as previews from '../scripts/preview-requests.mjs';
 const read=n=>readFileSync(new URL('../'+n,import.meta.url),'utf8');
 const source=read('server.ts');
 const start=source.indexOf('let writeQueue: Promise<void>');
@@ -18,7 +19,7 @@ const maintain='/admin/cloud-account/maintain',status=maintain.slice(0,-8)+'main
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function host(overrides={}){
  const layers=[],events=[],incidents=[];
- const ctx={...admission,app:{use(path,fn){assert.equal(path,'/api');layers.push(fn);}},
+ const ctx={...admission,...previews,app:{use(path,fn){assert.equal(path,'/api');layers.push(fn);}},
   requestScope:new AsyncLocalStorage(),process:{platform:'win32'},testServiceBuild:true,
   mutationAdmission:admission.createMutationAdmissionTracker(),desktopCheckpoint:{},
   databaseWriteHealthy:true,writerHeartbeatRetrying:false,shutdownRequested:false,
@@ -106,4 +107,40 @@ test('real transaction fence forces renewal queries read-only, then releases tha
  const r=host().request(maintain,'POST',()=>pool.query('SELECT 1'));
  await r.work;await pool.query('SELECT 2');
  assert.deepEqual(sql,['BEGIN READ ONLY','SELECT 1','COMMIT','BEGIN','SELECT 2','COMMIT']);
+});
+
+test('failed and disconnected lookups leave billing open, interrupted postings still pause billing',async()=>{
+ const {request,events,incidents,ctx}=host();
+ const reads=[
+  '/transactions/tx-1/invoice-delivery','/customer-invoice-badges','/customers/c1/payment-destinations',
+  '/customer-cheques/q1/history','/receivable-activity','/item-returns/tx-1','/shop-register',
+  '/ars/payroll/posting-options','/ars/import-rate/USD','/invoice-print-audit/export.csv','/invoice-print-audit/export-report'
+ ];
+ const locks=['/transactions/tx-1/mixed-refund-preview','/ledger/supplier-refunds/id/availability',
+  '/ledger/import-charge-recoveries/id/availability','/item-returns/tx-1/review'];
+ for(const path of [...reads,...locks,'/ars/payroll/calculate','/ars/payroll/calculate-statutory','/reports/render-pdf']){
+  const method=reads.includes(path)||path.endsWith('/availability')||path.endsWith('/mixed-refund-preview')?'GET':'POST';
+  const r=request(path,method);
+  assert(r.entered&&!r.writeScope,path);
+  assert.equal(r.readOnly,!locks.includes(path),path);
+  r.drop();
+  request(path,method).status(503).finish();
+  assert.equal(ctx.pendingMutationRequests,0);
+  for(const blocked of [{databaseWriteHealthy:false},{writerHeartbeatRetrying:true},{shutdownRequested:true}]){
+   if(blocked.databaseWriteHealthy===false&&reads.includes(path))continue;
+   assert.equal(host(blocked).request(path,method).statusCode,503,path);
+  }
+ }
+ assert.deepEqual(events,[]);assert.deepEqual(incidents,[]);
+ const bill=request('/transactions');await tick();assert(bill.entered);bill.finish();
+ for(const path of ['/item-returns/tx-1/record','/transactions/tx-1/refund','/shop-register',
+    '/ars/payroll/proposals/id/review','/ars/payroll/salary-payments','/ars/payroll/statutory-settlements',
+    '/ars/payroll/proposals/id/post','/ars/payroll/advances/id/repay',
+    '/ledger/supplier-refunds','/ledger/import-charge-recoveries']){
+  const fixture=host(),post=fixture.request(path);
+  await tick();assert(post.entered&&post.writeScope&&!post.readOnly,path);
+  post.drop();
+  assert.deepEqual(fixture.incidents,['interrupted-write'],path);
+  assert.equal(fixture.request('/transactions').statusCode,503);
+ }
 });

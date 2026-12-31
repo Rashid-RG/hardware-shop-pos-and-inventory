@@ -96,6 +96,7 @@ import {transferLiveFullOutageWriter,observeFullOutageIdleDatabase,retryIdleOuta
 import {captureIdleTableEvidence,captureIdleCatalogEvidence} from './scripts/idle-table-content-evidence.mjs';
 import {captureIdleProjection,readIdleProjectionBaseline} from './scripts/desktop-idle-projection-baseline.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
+import {isCalculationRequest,isLockingPreview} from './scripts/preview-requests.mjs';
 import {createMutationAdmissionTracker, bindAdmittedDesktopResponse, isAuditedDesktopReadRequest, withAuditedDesktopReadScope, desktopReadScopeActive, isDeviceMaintenanceRequest, withDeviceMaintenanceScope} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
@@ -3385,6 +3386,14 @@ app.use('/api', (req, res, next) => {
     if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
     return next();
   }
+  // A cancelled preview has no business commit to reconcile. Authentication,
+  // shop/role checks and the transaction fence still apply. Only simulations
+  // that need row locks run outside the SQL READ ONLY scope.
+  if(isLockingPreview(req.method,req.path)||isCalculationRequest(req.method,req.path)){
+    if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+    if(isCalculationRequest(req.method,req.path))return withAuditedDesktopReadScope(req.method,req.path,next);
+    return next();
+  }
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
     // Only explicitly audited routes have no business side effects beyond
     // their independently fenced database reads. A disconnected HTTP client
@@ -3486,6 +3495,7 @@ app.use('/api', (req, res, next) => {
 // Only a still-open admitted desktop mutation may recheck its own lock.
 app.use('/api',(req,res,next)=>{
   if(!desktopCheckpoint||!['POST','PUT','PATCH','DELETE'].includes(req.method)||driveWizardRequest(req.method,req.path))return next();
+  if(isLockingPreview(req.method,req.path)||isCalculationRequest(req.method,req.path))return next();
   if(desktopReadScopeActive()&&isDeviceMaintenanceRequest(req.method,req.path))return next();
   const request={open:true,wakeRead:false};
   const close=()=>{request.open=false;};

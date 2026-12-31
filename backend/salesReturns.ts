@@ -25,6 +25,7 @@ export async function recordPartialSalesReturn(db:Pool,i:Input,queueReturnEmail?
  await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify(['sales-return',i.shopId,i.id])]);
  const prior=(await c.query('SELECT *,return_date::text AS day FROM ars_gl_sales_returns WHERE shop_id=$1 AND id=$2',[i.shopId,i.id])).rows[0];
  if(prior){
+ if(i.preview)throw Error('Return already recorded. Check the return history before issuing funds.');
  const lines=(await c.query('SELECT invoice_line_index,damaged_quantity,returned_base_quantity FROM ars_gl_sales_return_lines WHERE shop_id=$1 AND return_id=$2 ORDER BY invoice_line_index',[i.shopId,i.id])).rows;
  if(prior.invoice_id!==i.invoiceId||prior.day!==i.date||prior.recorded_by!==i.actor||prior.reason!==i.reason.trim()||prior.evidence!==i.evidence.trim()||lines.length!==requested.length||requested.some((x,n)=>(x.damaged??0)!==Number(lines[n].damaged_quantity)||x.lineIndex!==Number(lines[n].invoice_line_index)||x.baseQuantity!==Number(lines[n].returned_base_quantity)))throw Error('Return identifier already used.');
  committing=true;

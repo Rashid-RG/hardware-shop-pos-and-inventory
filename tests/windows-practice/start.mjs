@@ -1,5 +1,5 @@
 import {execFileSync,spawn} from 'node:child_process';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomInt} from 'node:crypto';
 import {join,resolve} from 'node:path';
 import {networkInterfaces,userInfo} from 'node:os';
 import {existsSync,mkdirSync,readFileSync,realpathSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -22,18 +22,29 @@ assert.equal(JSON.parse(readFileSync('package.json')).version,'1.1.18');
 for(const path of ['.env','.env.local','uploads','backups','practice-data'])assert(!existsSync(path),'Fresh practice folder required.');
 const local=join(root,'practice-data'),data=join(local,'database'),pw=join(local,'initial.txt');
 mkdirSync(local);
-const dbKey=randomBytes(32).toString('hex'), port=30183, dbPort=55463;
+const dbKey=randomBytes(32).toString('hex'), port=30183;
 const env={};
 for(const key of ['SystemRoot','SystemDrive','WINDIR','ComSpec','PATHEXT','OS'])if(process.env[key])env[key]=process.env[key];
 for(const key of ['USERPROFILE','HOME','TEMP','TMP','APPDATA','LOCALAPPDATA'])env[key]=local;
 env.PATH=join(process.env.SystemRoot,'System32');
 const bin=join(root,'postgres','bin');
 const run=(name,args)=>execFileSync(join(bin,name+'.exe'),args,{env,timeout:100000,stdio:'inherit'});
-for(const p of [port,dbPort]){
+// Avoid the Windows dynamic port range on hosted runners. Never attach to
+// an existing service or reuse another cluster after a failed start.
+async function checkPort(port){
  const probe=createServer();
- probe.listen(p,'127.0.0.1');
+ probe.listen({port,host:'127.0.0.1',exclusive:true});
  await once(probe,'listening');
  await new Promise(done=>probe.close(done));
+}
+await checkPort(port);
+async function databasePort(){
+ for(let attempt=0;attempt<12;attempt++){
+  const candidate=randomInt(32000,48000);
+  try{await checkPort(candidate);return candidate;}
+  catch(e){if(!['EADDRINUSE','EACCES'].includes(e.code))throw e;}
+ }
+ throw Error('No free local practice database port.');
 }
 let app,started=false;
 try{
@@ -41,7 +52,18 @@ try{
  writeFileSync(pw,dbKey+'\n',{flag:'wx'});
  run('initdb',['-D',data,'-U','practice','-A','scram-sha-256','--pwfile='+pw,'-E','UTF8','--locale=C']);
  unlinkSync(pw);
- run('pg_ctl',['-w','-D',data,'-l',join(local,'startup.log'),'-o','-h 127.0.0.1 -p '+dbPort+' -c shared_buffers=32MB','start']);
+ const dbPort=await databasePort();
+ const log=join(data,'startup.log');
+ try{
+   run('pg_ctl',['-w','-t','75','-D',data,'-l',log,'-o','-h 127.0.0.1 -p '+dbPort+' -c shared_buffers=32MB -c max_connections=30 -c jit=off','start']);
+ }catch(error){
+   // Only this new cluster's startup diagnostics, before any login or SQL.
+   if(ci&&existsSync(log)){
+     const details=readFileSync(log,'utf8').split(/\r?\n/).filter(line=>/FATAL:|PANIC:|WARNING:|could not|denied/i.test(line));
+     console.error('Practice database startup:',details.slice(-5).join(' ').replaceAll(dbKey,'[hidden]').slice(0,1200));
+   }
+   throw error;
+ }
  started=true;
  const connectionString='postgresql://practice:'+dbKey+'@127.0.0.1:'+dbPort+'/postgres';
  const db=new pg.Client({connectionString,connectionTimeoutMillis:8000});

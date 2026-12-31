@@ -87,7 +87,7 @@ export async function importRecoveryAvailability(db:Pool,shopId:string,returnId:
  summary={returnDate:x.returnDate,minimumDate:[x.returnDate,cut.day,x.latest||''].sort().reverse()[0],historicalCharges:decimal(x.charges),postedLoss:decimal(x.loss),recovered:decimal(x.used)};
  }
  const accounts=(await c.query("SELECT f.id,f.name,f.kind FROM ars_financial_accounts f JOIN ars_gl_account_mappings m ON m.shop_id=f.shop_id AND m.mapping_kind='financialAccount' AND m.source_id=f.id JOIN ars_gl_accounts a ON a.shop_id=m.shop_id AND a.code=m.account_code WHERE f.shop_id=$1 AND f.active AND f.kind IN ('Office Cash','Bank') AND a.active AND a.kind='Asset' ORDER BY f.name,f.id",[shopId])).rows;
- await c.query('COMMIT');
+ await c.query('ROLLBACK');
  return {returnId,...summary,categories,accounts};
  }catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
 }

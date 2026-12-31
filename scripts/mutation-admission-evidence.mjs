@@ -1,3 +1,6 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
+import {isCalculationRequest} from './preview-requests.mjs';
+
 // Only registered Express route templates are recorded; never use the URL,
 // headers, query, route parameters, request body or error text.
 export function normalizeDesktopRequestFailure(value){
@@ -136,11 +139,20 @@ export function bindAdmittedDesktopResponse(response,tracker,beginActivity){
 // reports whose handlers do not write business records or start deferred
 // mutations. Dynamic segments match one conservative, unencoded path segment;
 // no catch-all, prefix, client header or HTTP status grants read classification.
-// All other routes (including recovery/backup operations and mutation
-// previews that acquire row locks) retain normal conservative tracking.
-import {AsyncLocalStorage} from 'node:async_hooks';
-
+// Row-locking previews have separate rollback-only handlers and remain
+// fenced until release. Unknown routes retain full response tracking.
 export const desktopReadOnlyRoutes=Object.freeze([
+ "/item-returns/:invoice",
+ "/shop-register",
+ "/ars/payroll/posting-options",
+ "/customers/:id/payment-destinations",
+ "/customer-cheques/:id/history",
+ "/receivable-activity",
+ "/customer-invoice-badges",
+ "/transactions/:id/invoice-delivery",
+ "/ars/import-rate/:currency",
+ "/invoice-print-audit/export.csv",
+ "/invoice-print-audit/export-report",
  "/work-recovery/key",
  "/auth/setup-status",
  "/desktop-update/status",
@@ -308,7 +320,7 @@ export function withDeviceMaintenanceScope(method,route,dispatch){
  return readScope.run(true,dispatch);
 }
 export function withAuditedDesktopReadScope(method,route,dispatch){
- if(method!=='GET'||!routeMatches(route))throw Error('Unaudited desktop read scope.');
+ if(!(method==='GET'&&routeMatches(route))&&!isCalculationRequest(method,route))throw Error('Unaudited desktop read scope.');
  return readScope.run(true,dispatch);
 }
 export function desktopReadScopeActive(){return readScope.getStore()===true;}

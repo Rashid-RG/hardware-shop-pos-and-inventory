@@ -1,3 +1,4 @@
+import {isCalculationRequest,isLockingPreview} from '../../scripts/preview-requests.mjs';
 // UI interlock only. Never infer transaction success, retry a request, or
 // replace the backend's independent writer, checkpoint and commit checks.
 // Some GETs own a Drive lock, a temporary package or row locks. Let
@@ -6,11 +7,6 @@ const guardedReads=new Set([
  '/api/backup/cloud-quota','/api/backup/cloud-recovery-sets',
  '/api/backup/cloud-retention-review','/api/backup/local-package'
 ]);
-function closeSensitiveRead(path){
- return guardedReads.has(path)||
-  /^\/api\/transactions\/[^/]+\/mixed-refund-preview$/.test(path)||
-  /^\/api\/ledger\/(?:import-charge-recoveries|supplier-refunds)\/[^/]+\/availability$/.test(path);
-}
 // Synchronous per-window gate, including portals, delayed callbacks and
 // writes initiated before React has painted the reconnecting banner.
 const pausedWindows=new WeakSet();
@@ -29,15 +25,21 @@ export function watchApiWrites(target) {
  let pending=0;
  function watched(input,init){
   const method=String(init?.method??input?.method??'GET').toUpperCase();
-  const write=['POST','PUT','PATCH','DELETE'].includes(method);
-  if(!write&&method!=='GET')return original.call(target,input,init);
+  const mutatingMethod=['POST','PUT','PATCH','DELETE'].includes(method);
+  if(!mutatingMethod&&method!=='GET')return original.call(target,input,init);
   let url;
   try{url=new URL(input?.url??input,target.location.href);}
   catch{return original.call(target,input,init);}
   const path=url.pathname;
-  if(url.origin!==target.location.origin||!path.startsWith('/api/')||(!write&&!closeSensitiveRead(path)))return original.call(target,input,init);
+  if(url.origin!==target.location.origin||!path.startsWith('/api/'))return original.call(target,input,init);
+  const route=path.slice(4);
+  const preview=isLockingPreview(method,route)||isCalculationRequest(method,route);
+  if(!mutatingMethod&&!preview&&!guardedReads.has(path))return original.call(target,input,init);
+  // Wait for previews on normal close, but never invalidate a saved form or
+  // report a lost business write when only a calculation failed.
+  const write=mutatingMethod&&!preview;
   const pausedReply=()=>Response.json({code:'DATABASE_CONNECTION_CHECKING',error:'Reconnecting. This request was not submitted. Please check your work when the system is ready.'},{status:503,headers:{'Cache-Control':'no-store'}});
-  if(write&&pausedWindows.has(target))return Promise.resolve(pausedReply());
+  if(mutatingMethod&&pausedWindows.has(target))return Promise.resolve(pausedReply());
   const pauseAtStart=lastPause.get(target);
   // A lost response must never turn a submitted form back into fresh input.
   // Recovery can register its durable bookmark invalidation synchronously.
