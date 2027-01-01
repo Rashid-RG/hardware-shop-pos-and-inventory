@@ -11,9 +11,12 @@ export type PackDraft = {
   dealer:string;
 };
 
+export const unitPlurals:Record<StockUnit,string>={
+  Piece:'pieces',Pair:'pairs',Box:'boxes',Dozen:'dozen',Carton:'cartons'
+};
+
 export function unitCount(count:number,unit:string) {
-  const plural = {Piece:'pieces',Pair:'pairs',Box:'boxes',Carton:'cartons'};
-  const label = count!==1 && Object.hasOwn(plural,unit) ? plural[unit as keyof typeof plural] : unit;
+  const label = count!==1 && Object.hasOwn(unitPlurals,unit) ? unitPlurals[unit as StockUnit] : unit;
   return count+' '+label;
 }
 

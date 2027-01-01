@@ -143,6 +143,10 @@
 }
 .ars-saved-line > :first-child {text-align:left}
 .ars-saved-line small {display:none}
+.ars-saved-line[data-grouped=true] {border-left:3px solid #4f46e5;background:#f5f7ff;align-items:end}
+.ars-saved-line[data-continuation=true] {padding-block:6px}
+.ars-saved-line[data-grouped=true]:not([data-continuation=true]) {margin-top:6px;border-radius:6px 6px 0 0}
+.ars-saved-line .ars-item-name {display:block}
 @container (max-width: 520px) {
   .ars-saved-head {display:none}
   ol .ars-saved-line {grid-template-columns:1fr 2fr 2fr; background:#f8fafc}
@@ -626,17 +630,22 @@
 
 @media screen {
   .ars-price-table { container-type:inline-size; }
-  .ars-price-row { display:grid; grid-template-columns: minmax(0,1fr) repeat(3,minmax(0,1.25fr)); gap:.65rem; padding:.7rem; }
+  .ars-price-row { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items:start; gap:.65rem; padding:.55rem .75rem; }
+  .ars-price-table:is([data-stock=true],[data-expanded=true]) .ars-price-row {grid-template-columns:1fr 1.5fr 1fr 1.25fr}
+  .ars-price-table[data-stock=true][data-expanded=true] .ars-price-row {grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) repeat(4,minmax(0,1.1fr))}
+  .ars-price-row > * {min-width:0}
+  .ars-price-row input {font-size:14px;min-width:0}
+  .ars-price-row input:focus-visible, .ars-stock-setup :focus-visible {outline:2px solid #4338ca;outline-offset:2px}
   .ars-price-head { padding-block:.45rem; }
   .ars-price-caption { display:none; }
   .ars-price-row :is(label,span,strong,p) { overflow-wrap:anywhere; }
-  @container (max-width: 31rem) {
-    .ars-price-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  @container (max-width: 42rem) {
+    .ars-price-table .ars-price-row { grid-template-columns: repeat(2,minmax(0,1fr)) !important; }
     .ars-price-head { display:none; }
     .ars-price-caption { display:block; margin-bottom:.25rem; }
   }
   @container (max-width: 18rem) {
-    .ars-price-row { grid-template-columns: minmax(0,1fr); }
+    .ars-price-table .ars-price-row { grid-template-columns: minmax(0,1fr) !important; }
   }
   .bill-toolbar { flex-wrap:wrap; gap:.5rem; }
   .bill-toolbar > div:first-child { flex:1 0 9rem; overflow-wrap:anywhere; }

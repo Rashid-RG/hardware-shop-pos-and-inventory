@@ -7,6 +7,16 @@ import {rupees} from '../utils/shopFinder';
 
 const amount = new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 
+type SavedLine = SalesTransaction['items'][number];
+
+// Adjacent units may share a heading. Never sort or combine financial lines.
+function sameProduct(a:SavedLine|undefined,b:SavedLine) {
+  return !!a?.productId && !!a.sellingUnitId && !!b.sellingUnitId &&
+    a.productId===b.productId && a.productName===b.productName &&
+    a.variantId===b.variantId && a.variantName===b.variantName &&
+    a.variantSku===b.variantSku && a.variantBarcode===b.variantBarcode;
+}
+
 // Both entry points use the saved sale. Rendering must never issue a PDF or a copy.
 export function SavedInvoice({tx}:{tx:SalesTransaction}) {
   const bases = new Map<string,string>();
@@ -32,17 +42,19 @@ export function SavedInvoice({tx}:{tx:SalesTransaction}) {
     </div>
     <ol aria-label="Invoice items">
       {tx.items.map((item,index)=>{
+        const continuation=sameProduct(tx.items[index-1],item);
+        const grouped=continuation||sameProduct(tx.items[index+1],item);
         const price = savedInvoiceLinePricing(item,tx.wholesaleMeta?.lineMathVersion);
         const unit = savedSaleUnit(item);
         const factor = item.baseUnitsPerSaleUnit;
         const variant = item.variantName && !item.productName?.endsWith('('+item.variantName+')') ? item.variantName : '';
-        return <li key={index} className="ars-saved-line border-b border-slate-200 tabular-nums">
+        return <li key={index} data-grouped={grouped} data-continuation={continuation} className="ars-saved-line border-b border-slate-200 tabular-nums">
           <div>
-            <strong>{item.productName}{variant && ' · '+variant}</strong>
+            <strong className={continuation?'sr-only':'ars-item-name'}>{item.productName}{variant && ' · '+variant}</strong>
             <p className="text-xs text-slate-600">
-              <span className="font-semibold text-indigo-700">{unit || 'Unit not recorded'}</span>
+              <span className="text-sm font-semibold text-indigo-800">{unit || 'Unit not recorded'}</span>
               {item.sellingUnitId && Number.isSafeInteger(factor) && factor>1 && ' · '+unitCount(factor,bases.get(item.productId)||'base units')+' each'}
-              {item.variantSku && ' · '+item.variantSku}
+              {!continuation && item.variantSku && ' · '+item.variantSku}
             </p>
             {item.invoiceDescription && <p className="text-xs text-slate-600">{item.invoiceDescription}</p>}
             {price.lineDiscountTotal>0 && <p className="text-xs text-emerald-800">Discount {item.discount>0 && item.discount+'% · '}{rupees(price.lineDiscountTotal)} total</p>}

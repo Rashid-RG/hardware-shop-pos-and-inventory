@@ -38,7 +38,7 @@ import {
   Plus,
   Minus,
   Ticket,
-  UserCheck,
+  UserCheck, Check,
   CreditCard,
   QrCode,
   DollarSign,
@@ -2564,7 +2564,7 @@ export default function POSView({
       </div>
 
       {pickerProduct?.sharedStockUnits && createPortal(
-        <dialog ref={unitPickerDialog} aria-modal="true" aria-label="Choose selling units" onCancel={event=>{event.preventDefault();setUnitPickerProductId(null);}} className="m-auto w-[min(92vw,42rem)] max-h-[90dvh] overflow-hidden rounded-2xl bg-white p-0 shadow-xl backdrop:bg-slate-950/60">
+        <dialog ref={unitPickerDialog} aria-modal="true" aria-label="Choose selling units" onCancel={event=>{event.preventDefault();setUnitPickerProductId(null);}} className="m-auto w-[min(94vw,46rem)] max-h-[90dvh] overflow-hidden rounded-2xl bg-white p-0 shadow-xl backdrop:bg-slate-950/60">
           <form noValidate onSubmit={event=>{event.preventDefault();if(pickerPlan)addSelectedUnits();}} className="flex max-h-[90dvh] flex-col overflow-hidden">
             <header className="flex shrink-0 items-center justify-between gap-2 bg-[#182a45] px-4 py-2 text-white">
               <div className="min-w-0">
@@ -2575,27 +2575,36 @@ export default function POSView({
             </header>
             <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2">
               <div className="flex flex-wrap justify-between gap-1 py-2 text-xs text-slate-600">
-                <span>{pickerProduct.sku} · Enter one or more quantities. All units share stock.</span>
+                <span>{pickerProduct.sku} · Type a quantity or choose a number. All units share stock.</span>
                 {priceShortcut(pickerProduct,pickerProduct,true)}
               </div>
-              <div className="divide-y">{[...pickerProduct.sharedStockUnits.units].sort((a,b)=>b.baseUnits-a.baseUnits).map((u,index)=>{
+              <div className="space-y-1.5">{[...pickerProduct.sharedStockUnits.units].sort((a,b)=>b.baseUnits-a.baseUnits).map((u,index)=>{
                 const available=sharedUnitSelectionLimit(pickerProduct.sharedStockUnits!,pickerProduct.quantity,pickerExisting,pickerQuantities,u.id);
                 const selected=pickerPlan?.lines.find(line=>line.unit.id===u.id);
-                return <div key={u.id} className="py-1.5 [overflow-wrap:anywhere]">
-                  <div className="grid grid-cols-[1fr_5rem] items-center gap-x-2 gap-y-1 sm:grid-cols-[1fr_5rem_9rem_7rem]">
-                    <div className="text-sm">
-                      <strong>{u.label}</strong>
-                      <span className={missingRate(u)?'ml-2 text-xs text-amber-900':'ml-2 text-xs font-semibold text-indigo-700'}>{catalogLabel(u)}</span>
-                      <p className="text-xs text-slate-600">{u.baseUnits>1&&<>1 {u.label} = {unitCount(u.baseUnits,pickerProduct.sharedStockUnits!.baseUnit)} · </>}Max {available}</p>
+                const raw=pickerQuantities[u.id]??'';
+                const qty=Number(raw);
+                const invalid=!Number.isSafeInteger(qty)||qty<0||qty>available;
+                const status=invalid?'border-rose-400 bg-rose-50':qty>0?'border-teal-500 bg-teal-50':'border-slate-200 bg-white';
+                return <div key={u.id} data-selected={qty>0&&!invalid} className={'rounded-xl border px-2.5 py-2 [overflow-wrap:anywhere] '+status}>
+                  <div className="grid grid-cols-[1fr_6rem] items-center gap-x-2 gap-y-1 sm:grid-cols-[minmax(0,1fr)_5rem_10rem_7rem]">
+                    <div className="min-w-0 text-sm">
+                      <strong className="inline-flex items-center gap-1 align-middle text-base">
+                        {qty>0&&!invalid&&<Check className="size-4 text-teal-800" aria-hidden="true"/>}{u.label}
+                      </strong>
+                      <span className={missingRate(u)?'ml-2 text-xs text-amber-900':'ml-2 text-sm font-semibold text-indigo-800'}>{catalogLabel(u)}</span>
+                      <p className="text-xs text-slate-700">{u.baseUnits>1&&<>1 {u.label} = {unitCount(u.baseUnits,pickerProduct.sharedStockUnits!.baseUnit)} · </>}
+                        <span className={invalid?'font-bold text-rose-800':''}>Max {available}</span>
+                      </p>
                     </div>
                     <label><span className="sr-only">Quantity ({u.label})</span>
-                      <input autoFocus={index===0} disabled={missingRate(u)} type="number" min="0" max={available} step="1"
-                        value={pickerQuantities[u.id] ?? ''} placeholder="Qty" onChange={e=>setPickerQuantities(old=>({...old,[u.id]:e.target.value}))}
-                        className="w-full rounded-lg border p-2 text-sm font-semibold"/>
+                      <input autoFocus={index===0} disabled={missingRate(u)} type="number" inputMode="numeric" min="0" max={available} step="1"
+                        aria-invalid={invalid} value={raw} placeholder="Qty" onFocus={e=>e.currentTarget.select()}
+                        onChange={e=>setPickerQuantities(old=>({...old,[u.id]:e.target.value}))}
+                        className="w-full rounded-lg border border-slate-300 bg-white p-2 text-center text-base font-bold focus-visible:outline-2 focus-visible:outline-indigo-600 disabled:bg-slate-100"/>
                     </label>
                     <div className="flex flex-wrap gap-1">
-                      {[1,2,5].filter(q=>q<=available).map(q=><button disabled={missingRate(u)} key={q} type="button" aria-label={'Set '+u.label+' quantity to '+q} onClick={()=>setPickerQuantities(old=>({...old,[u.id]:String(q)}))} className="rounded border px-2 py-1 text-xs disabled:opacity-40">{q}</button>)}
-                      <button type="button" aria-label={'Clear '+u.label} onClick={()=>setPickerQuantities(old=>({...old,[u.id]:''}))} className="rounded border px-2 py-1 text-xs">Clear</button>
+                      {[1,2,5].filter(q=>q<=available).map(q=><button disabled={missingRate(u)} key={q} type="button" aria-pressed={qty===q} aria-label={'Set '+u.label+' quantity to '+q} onClick={()=>setPickerQuantities(old=>({...old,[u.id]:String(q)}))} className="size-8 rounded-lg border bg-white text-sm font-semibold aria-pressed:border-indigo-700 aria-pressed:bg-indigo-700 aria-pressed:text-white disabled:opacity-40">{q}</button>)}
+                      <button type="button" disabled={!raw} aria-label={'Clear '+u.label} onClick={()=>setPickerQuantities(old=>({...old,[u.id]:''}))} className="rounded-lg px-1 text-xs font-semibold text-slate-700 underline disabled:opacity-40">Clear</button>
                     </div>
                     <p className="text-right text-sm font-semibold tabular-nums">{selected?formatMoney(selected.amount):'—'}</p>
                   </div>
@@ -2606,10 +2615,17 @@ export default function POSView({
               {isAdminSeller&&Object.values(pickerRates as Record<string,string>).some(rate=>typeof rate==='string'&&rate.trim()!=='')&&<label className="block text-xs font-semibold">Reason for custom rate (optional)<input maxLength={250} value={pickerPriceReason} onChange={e=>setPickerPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-2" placeholder="Customer agreed price"/></label>}
             </div>
             <footer className="shrink-0 space-y-2 border-t bg-white p-3">
-              {pickerError&&pickerError!=='Enter at least one quantity.'&&<p role="alert" className="text-sm text-rose-700">{pickerError}</p>}
-              <div className="flex flex-wrap items-center justify-between gap-1 text-sm">
-                <span>{pickerPlan?<>Deduct <strong>{unitCount(pickerPlan.required,pickerProduct.sharedStockUnits.baseUnit)}</strong> · Remaining <strong>{unitCount(pickerPlan.remaining,pickerProduct.sharedStockUnits.baseUnit)}</strong></>:'Choose quantities'}</span>
-                <span>Subtotal <strong>{formatMoney(pickerPlan?.total ?? 0)}</strong></span>
+              {pickerError&&pickerError!=='Enter at least one quantity.'&&<p role="alert" className="rounded-lg bg-rose-50 p-2 text-sm font-semibold text-rose-800">
+                {pickerError==='Insufficient shared stock.'?'Not enough stock. Reduce a quantity or clear a row.':pickerError}
+              </p>}
+              <div role="status" aria-atomic="true" className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                {pickerPlan?<div className="flex flex-wrap items-center gap-2">
+                  <span>Using <strong>{unitCount(pickerPlan.required,pickerProduct.sharedStockUnits.baseUnit)}</strong></span>
+                  <span className={'rounded-lg px-2 py-1.5 font-bold '+(pickerPlan.remaining?'bg-teal-100 text-teal-950':'bg-amber-100 text-amber-950')}>
+                    Remaining {unitCount(pickerPlan.remaining,pickerProduct.sharedStockUnits.baseUnit)}
+                  </span>
+                </div>:<span>{pickerError==='Enter at least one quantity.'?'Choose quantities':'Check quantities and prices'}</span>}
+                <span>Subtotal <strong className="text-base tabular-nums">{pickerPlan?formatMoney(pickerPlan.total):'—'}</strong></span>
               </div>
               <button type="submit" disabled={!pickerPlan||isSubmitting||checkoutUncertain} className="w-full rounded-lg bg-amber-400 p-2 font-bold disabled:opacity-40">
                 Add to invoice{pickerPlan?' · '+pickerPlan.lines.length+(pickerPlan.lines.length===1?' line':' lines'):''}

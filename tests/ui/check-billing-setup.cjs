@@ -110,7 +110,9 @@ async function fixture(){
  const stockUnit=await wait('stock unit',()=>Array.from(document.querySelectorAll('#ars-product-tab-quick select')).find(s=>s.textContent.includes('Carton')));
  choose(stockUnit,'Piece');
  (await wait('box option',()=>button('Box'))).click();
- await wait('new price table',()=>document.querySelectorAll('.ars-price-table input').length===6);
+ await wait('retail first',()=>document.querySelectorAll('.ars-price-table input[data-price]').length===2);
+ q('.ars-price-table button[aria-expanded=false]').click();
+ await wait('new price table',()=>document.querySelectorAll('.ars-price-table input[data-price]').length===6);
  const vault=await openVault(secret,localStorage);
  root.render(h(WorkRecovery,{token:'test',shop:'shop',navigation:{enabled:false,tab:'partners',allowed:['partners'],select:()=>{}}},
   h(Partner,{authToken:'test',owner:'counter',shopId:'shop'})));

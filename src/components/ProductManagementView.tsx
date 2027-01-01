@@ -11,6 +11,7 @@ import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog'
 import { EditorDialogFrame } from './EditorDialogFrame';
 import { UnsavedEditorDialog, type UnsavedEditorDecision } from './UnsavedEditorDialog';
 import {
+  Check,
   Plus,
   Edit2,
   Trash2,
@@ -27,7 +28,7 @@ import {
 } from 'lucide-react';
 import { Product, ProductVariant, Role } from '../types';
 import { previewLegacyPackaging } from '../utils/legacyPackagingConversion';
-import {fixedFactor, prescribedSize, validatePackagingSetup, newStockConfig, openingStock, packChoices, stockUnits, type PackDraft, type StockUnit} from '../utils/productPacks';
+import {unitCount, unitPlurals, fixedFactor, prescribedSize, validatePackagingSetup, newStockConfig, openingStock, packChoices, stockUnits, type PackDraft, type StockUnit} from '../utils/productPacks';
 import { legacyTierIssues, validateSharedStock, type SharedStockUnits } from '../utils/unitConversion';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 
@@ -233,7 +234,9 @@ export default function ProductManagementView({
     invalidProductField.current=field;
     const tab=field.closest('[data-product-tab]')?.getAttribute('data-product-tab');
     if(tab==='quick'||tab==='details'||tab==='variants')setProductTab(tab);
-    const label=field.labels?.[0]?.textContent?.trim()||field.getAttribute('placeholder')||field.getAttribute('aria-label')||'Product field';
+    const details=field.closest('details');
+    if(details)details.open=true;
+    const label=field.getAttribute('aria-label')||field.labels?.[0]?.textContent?.trim()||field.getAttribute('placeholder')||'Product field';
     setProductValidation(label+': '+field.validationMessage);
     requestAnimationFrame(()=>{invalidProductField.current=null;if(field.isConnected)field.focus();});
   };
@@ -1002,6 +1005,8 @@ export default function ProductManagementView({
       ...u,[['sellingPrice','wholesalePrice','dealerPrice'][i]]:i&&value===''?undefined:Number(value)
     })})):undefined
   }));
+  const shownQuantity=newProductMultipleUnits?newOpeningStock:quantity;
+  const showLowStock=!variants.length && (editingProduct||editorDirty) && shownQuantity!==null && shownQuantity<=reorderLevel;
   const catalogModalOpen = isFormOpen || !!packagingProduct || !!confirmation.request || (isCategoryModalOpen && canManageCategories);
   useEffect(() => {
     if (!catalogModalOpen) return;
@@ -1221,7 +1226,7 @@ export default function ProductManagementView({
       {isFormOpen && createPortal(
         <div id="product-modal-root" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-[100]">
           <EditorDialogFrame title={editingProduct ? 'Edit product' : 'Add product'}
-            subtitle={editingProduct ? editingProduct.name+' · '+editingProduct.sku : 'Register a wholesale product and its selling units.'}
+            subtitle={editingProduct ? editingProduct.name+' · '+editingProduct.sku : 'Enter the product, how you count it and the price you charge.'}
             section="Product catalog" closeLabel="Close product editor"
             busy={isSubmitting||isUploadingImage} onClose={requestCloseEditor}>
             <form id="ars-product-editor" onSubmit={handleSubmit} onInvalidCapture={revealInvalidProductField} onChange={()=>setProductValidation('')} className="min-h-0 flex flex-1 flex-col text-xs font-sans">
@@ -1229,9 +1234,8 @@ export default function ProductManagementView({
               {productValidation&&<p role="alert" className="shrink-0 border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800">{productValidation}</p>}
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50/70 px-4 py-4 sm:px-6">
               <section id="ars-product-tab-quick" data-product-tab="quick" hidden={productTab!=='quick'}><div className="grid grid-cols-2 gap-3">
-                {/* Store Department Category at the very top (full width) */}
-                <div className="col-span-2 bg-indigo-50/40 p-2.5 rounded-xl border border-indigo-150 shadow-2xs">
-                  <label className="block text-indigo-950 font-bold mb-1.5 text-sm" htmlFor="input-prod-category">Category *</label>
+                <div className="col-span-2 sm:col-span-1">
+                  <label className="block text-slate-700 font-semibold mb-1" htmlFor="input-prod-category">Category *</label>
                   <input
                     id="input-prod-category"
                     type="text"
@@ -1239,8 +1243,8 @@ export default function ProductManagementView({
                     value={category}
                     onChange={(e) => handleCategoryChange(e.target.value)}
                     list="catalog-category-suggestions"
-                    placeholder="Or type another category"
-                    className="w-full bg-white border border-slate-250 p-2.5 rounded-lg text-sm text-slate-800 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-medium"
+                    placeholder="Choose or type a category"
+                    className="w-full bg-white border border-slate-300 p-2 rounded-lg text-sm text-slate-800 focus:border-indigo-500"
                   />
                   <datalist id="catalog-category-suggestions">
                     {categories.map((c) => (
@@ -1251,8 +1255,8 @@ export default function ProductManagementView({
 
                 {/* Core fields are always visible: staff can complete them in any order. */}
                   <>
-                    <div className="col-span-2">
-                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-name">Product name *</label>
+                    <div className="col-span-2 sm:col-span-1">
+                      <label className="block text-slate-700 font-semibold mb-1" htmlFor="input-prod-name">Product name *</label>
                       <input
                         id="input-prod-name"
                         type="text"
@@ -1260,7 +1264,7 @@ export default function ProductManagementView({
                         value={name}
                         onChange={(e) => setName(e.target.value)}
                         placeholder="e.g. PVC Pipe 1 inch"
-                        className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500"
+                        className="w-full bg-white border border-slate-300 p-2 rounded-lg text-sm focus:outline-none focus:border-amber-500"
                       />
                     </div>
                     {matchingProducts.length > 0 && (
@@ -1276,11 +1280,13 @@ export default function ProductManagementView({
                       </div>
                     )}
 
-                    <div className="col-span-2 rounded-xl border border-slate-200 bg-white p-3 grid grid-cols-2 gap-3">
-                       <div className="col-span-2">
-                         <h4 className="text-sm font-semibold text-slate-900">Product identification</h4>
-                         <p className="mt-1 text-xs text-slate-600">Codes are filled in automatically for new products. Keep them or enter your own unique SKU and supplier barcode.</p>
-                       </div>
+                    <details className="col-span-2 min-w-0 rounded-lg border border-slate-200 bg-white px-3" open={!!editingProduct}>
+                      <summary className="cursor-pointer py-2.5 text-slate-600">
+                        <strong className="text-slate-800">Product code &amp; barcode</strong>
+                        <span className="ml-2 font-mono [overflow-wrap:anywhere]">{sku}{barcode!==sku&&' / '+barcode}</span>
+                        <span className="ml-2 font-semibold text-indigo-800">Edit codes</span>
+                      </summary>
+                      <div className="grid grid-cols-1 gap-3 pb-3 sm:grid-cols-2">
                      <div>
                       <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-sku">Product code (SKU) *</label>
                       <input
@@ -1305,12 +1311,111 @@ export default function ProductManagementView({
                       />
                     </div>
                      </div>
-                     <div className="col-span-2 border-t border-slate-200 pt-3">
-                       <h4 className="text-sm font-semibold text-slate-900">Selling units, prices &amp; stock</h4>
-                       <p className="mt-1 text-xs text-slate-600">Choose how the item is sold and enter its stock.</p>
-                     </div>
+                    </details>
+                    <div className="ars-stock-setup col-span-2 grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-3">
+                    {!editingProduct&&canActivatePackaging&&!saleRules.measure&&!variants.length&&<>
+                      <label className="min-w-0 font-semibold text-slate-700">Stock unit
+                        <select className="mt-1 block w-full rounded-lg border border-slate-300 bg-white p-2 text-sm"
+                          value={newProductMultipleUnits?baseUnit:''} onChange={e=>{
+                            if(packs.length){notify.warning('Remove the extra selling units before changing the stock unit.');return;}
+                            setNewProductMultipleUnits(!!e.target.value);
+                            setBaseUnit((e.target.value||'Piece') as StockUnit);
+                          }}>
+                          <option value="">Single unit (no packs)</option>
+                          {stockUnits.map(unit=><option key={unit}>{unit}</option>)}
+                        </select>
+                      </label>
+                      {!newProductMultipleUnits&&<p className="self-end pb-1 text-slate-600">Sell in packs too? Choose your smallest selling unit here.</p>}
+                    </>}
+                    <div className="min-w-0">
+                      <label className="block text-slate-700 font-semibold mb-1" htmlFor="input-prod-cost">Buying cost{!editingProduct&&newProductMultipleUnits?' per '+baseUnit:''} ({currencySymbol})</label>
+                      <input
+                        id="input-prod-cost"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={costPrice}
+                        onChange={(e) => setCostPrice(Number(e.target.value))}
+                        className="w-full bg-white border border-slate-300 p-2 text-sm rounded-lg focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono"
+                      />
+                    </div>
 
-                    {canActivatePackaging&&<div className="col-span-2 grid gap-2 rounded-lg border bg-slate-50 p-3 text-xs sm:grid-cols-2">
+                    {!newProductMultipleUnits&&<div>
+                      <label className="block text-slate-700 font-semibold mb-1" htmlFor="input-prod-qty">{editingProduct ? `Current stock quantity${editingProduct.sharedStockUnits?" ("+editingProduct.sharedStockUnits.baseUnit+")":""}` : "Opening stock quantity"}</label>
+                      <input
+                        id="input-prod-qty"
+                        type="number"
+                        min="0"
+                        value={quantity}
+                        onChange={(e) => setQuantity(Number(e.target.value))}
+                        className="w-full bg-white border border-slate-300 p-2 text-sm rounded-lg focus:outline-none focus:border-amber-500 font-mono"
+                      />
+                    </div>}
+
+                    {newProductMultipleUnits&&<>
+                      {packChoices(baseUnit).length>0&&<fieldset className="col-span-2">
+                        <legend className="font-semibold text-slate-800">Also sell by <span className="font-normal text-slate-500">(optional)</span></legend>
+                        <div className="mt-1 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+                          {packChoices(baseUnit).map(label=>{
+                            const checked=packs.some(p=>p.label===label);
+                            return <button key={label} type="button" aria-pressed={checked} onClick={()=>togglePack(label)}
+                              className="flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:border-indigo-500 aria-pressed:border-indigo-700 aria-pressed:bg-indigo-700 aria-pressed:text-white">
+                              {checked?<Check className="size-4" aria-hidden="true"/>:<Plus className="size-4" aria-hidden="true"/>}{label}
+                            </button>;
+                          })}
+                        </div>
+                      </fieldset>}
+                      {packs.length>0&&<p className="col-span-2 text-slate-600">Count each item once. Enter full packs and loose stock separately. Pack sizes are fixed after saving.</p>}
+                    </>}
+                    </div>
+                    {editingProduct?.sharedStockUnits&&<div className="col-span-2">
+                      <SellingPriceTable currency={currencySymbol} rows={unitRows(editingProduct.sharedStockUnits,costPrice,false)}/>
+                      <p className="mt-2 text-xs text-slate-600">Use Edit selling unit prices below to change rates. Stock is stored in the base unit.</p>
+                    </div>}
+                    {!variants.length&&!editingProduct?.sharedStockUnits&&<SellingPriceTable id="input-prod-sell" currency={currencySymbol} rows={newPrices}
+                      expandTiers={!!focusPrice.current} stockColumns={!newProductMultipleUnits?undefined:index=>{
+                        const pack=packs[index-1];
+                        const label=pack?.label??baseUnit;
+                        const fixed=!pack||!!fixedFactor(label);
+                        const sizeLabel=baseUnit==='Piece'&&label==='Box'?'Pieces per box':unitPlurals[baseUnit]+' per '+label.toLowerCase();
+                        const qtyLabel=pack?'Opening stock ('+label+')':baseUnit==='Piece'?'Opening loose pieces':'Opening stock ('+baseUnit+')';
+                        return <>
+                          {fixed?<div className="self-center">
+                            <strong className="text-sm">{unitCount(pack?Number(pack.factor):1,baseUnit)}</strong>
+                            <p className="mt-1 font-semibold text-teal-800">{pack?'Automatic':'Stock unit'}</p>
+                          </div>:<label className="min-w-0">
+                            <span className="ars-price-caption font-semibold">{sizeLabel}</span>
+                            <span className="flex items-center gap-1.5">
+                              <input type="number" min="2" max="2147483647" step="1" inputMode="numeric" required
+                                aria-label={sizeLabel} title={baseUnit==='Piece'&&label==='Box'?'Number of loose pieces in one box':sizeLabel}
+                                value={pack.factor} onChange={e=>updatePack(label,{factor:e.target.value})}
+                                placeholder="Size" className="w-full rounded-lg border border-indigo-300 bg-white p-2"/>
+                              <span className="shrink-0 whitespace-nowrap text-slate-600">{unitPlurals[baseUnit]}</span>
+                            </span>
+                          </label>}
+                          <label>
+                            <span className="ars-price-caption font-semibold">{qtyLabel}</span>
+                            <input type="number" min="0" max="2147483647" step="1" inputMode="numeric" aria-label={qtyLabel}
+                              id={pack?undefined:'input-prod-qty'} value={(pack?pack.count:quantity)||''} placeholder="0"
+                              onChange={e=>pack?updatePack(label,{count:Number(e.target.value)}):setQuantity(Number(e.target.value))}
+                              className="w-full rounded-lg border border-slate-300 p-2"/>
+                          </label>
+                        </>;
+                      }}/>}
+                    {newProductMultipleUnits&&<div role="status" className="col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-teal-50 px-3 py-2 text-sm text-teal-950">
+                      {newOpeningStock===null?<p className="font-semibold text-amber-900">
+                        {packs.some(pack=>!pack.factor)?'Enter the size of each box or carton in '+unitPlurals[baseUnit]+'.':'Enter whole pack sizes of at least 2 and check opening quantities.'}
+                      </p>:<>
+                        <span>{[...(quantity?[unitCount(quantity,baseUnit)]:[]),...packs.filter(pack=>pack.count).map(pack=>unitCount(pack.count,pack.label))].join(' + ')||'No opening stock'}</span>
+                        <span>Inventory value <strong>{currencySymbol}{(newOpeningStock*costPrice).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong></span>
+                      </>}
+                    </div>}
+                    {!!variants.length&&<p className="col-span-full text-xs font-semibold">Edit the selling prices for each unit in Variants.</p>}
+                  </>
+
+                    {canActivatePackaging&&<details className="col-span-2 rounded-lg border bg-white px-3" open={!!saleRules.measure||!!saleRules.minimum||!!saleRules.bulkFrom||!!saleRules.bulkPercent}>
+                      <summary className="cursor-pointer py-2.5 font-semibold text-slate-700">Measurements, minimum price &amp; bulk discounts {Object.values(saleRules).some(Boolean)?'· configured':'(optional)'}</summary>
+                      <div className="grid gap-2 pb-3 sm:grid-cols-2">
                       <label>Stock measurement
                         <select className="mt-1 w-full rounded border bg-white p-2" disabled={!!editingProduct||newProductMultipleUnits||!!variants.length} value={saleRules.measure||''}
                           onChange={e=>setSaleRules({...saleRules,measure:(e.target.value||undefined) as Measure|undefined})}>
@@ -1326,85 +1431,14 @@ export default function ProductManagementView({
                       </label>)}
                       {saleRules.measure&&<p className="sm:col-span-2 font-semibold text-indigo-800">Enter stock and all prices in {measures[saleRules.measure].base}. {quantity} {measures[saleRules.measure].base} = {measuredLabel(saleRules.measure,quantity)} · Retail per {saleRules.measure} Rs. {moneyValue(sellingPrice*measures[saleRules.measure].scale)}</p>}
                       {saleRules.bulkFrom&&<p className="sm:col-span-2">The higher of the bulk and manual percentages applies. Fixed discounts are additional.</p>}
-                    </div>}
-                    {!editingProduct&&canActivatePackaging&&!saleRules.measure&&<div className="col-span-2 rounded-lg border border-slate-200 p-3 space-y-2">
-                      <label className="block font-semibold">Stock unit
-                        <select disabled={!!variants.length} className="mt-1 w-full rounded border p-2" value={newProductMultipleUnits?baseUnit:''}
-                          onChange={e=>{
-                            if(packs.length){notify.warning('Remove the extra selling units before changing the stock unit.');return;}
-                            setNewProductMultipleUnits(!!e.target.value);
-                            setBaseUnit((e.target.value||'Piece') as StockUnit);
-                          }}>
-                          <option value="">Standard single unit</option>
-                          {stockUnits.map(unit=><option key={unit}>{unit}</option>)}
-                        </select>
-                      </label>
-                      {newProductMultipleUnits&&<>
-                        <p className="text-xs text-slate-600">Stock, buying cost and reorder level use {baseUnit}. Pack sizes are fixed after saving.</p>
-                        {packChoices(baseUnit).length>0&&<fieldset>
-                          <legend className="text-xs font-semibold">Also sell by</legend>
-                          <div className="mt-1 flex flex-wrap gap-2">{packChoices(baseUnit).map(label=>
-                            <button key={label} type="button" aria-pressed={packs.some(p=>p.label===label)}
-                              onClick={()=>togglePack(label)} className="rounded-lg border px-3 py-2 text-xs font-semibold aria-pressed:bg-indigo-700 aria-pressed:text-white">{label}</button>)}</div>
-                        </fieldset>}
-                      </>}
-                    </div>}
-                    <div>
-                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-cost">Buying cost{!editingProduct&&newProductMultipleUnits?' per '+baseUnit:''} ({currencySymbol})</label>
-                      <input
-                        id="input-prod-cost"
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={costPrice}
-                        onChange={(e) => setCostPrice(Number(e.target.value))}
-                        className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-qty">{editingProduct ? `Current stock quantity${editingProduct.sharedStockUnits?" ("+editingProduct.sharedStockUnits.baseUnit+")":""}` : newProductMultipleUnits ? (baseUnit==="Piece"?"Opening loose pieces":"Opening stock ("+baseUnit+")") : "Opening stock quantity"}</label>
-                      <input
-                        id="input-prod-qty"
-                        type="number"
-                        min="0"
-                        value={quantity}
-                        onChange={(e) => setQuantity(Number(e.target.value))}
-                        className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 font-mono"
-                      />
-                    </div>
-
-                    {editingProduct?.sharedStockUnits&&<div className="col-span-2">
-                      <SellingPriceTable currency={currencySymbol} rows={unitRows(editingProduct.sharedStockUnits,costPrice,false)}/>
-                      <p className="mt-2 text-xs text-slate-600">Use Edit selling unit prices below to change rates. Stock is stored in the base unit.</p>
-                    </div>}
-                    {!editingProduct&&newProductMultipleUnits&&<div className="col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3 grid grid-cols-2 gap-2">
-                      {packs.map(pack=><React.Fragment key={pack.label}>
-                        <label className="text-xs font-semibold">{baseUnit==='Piece'&&pack.label==='Box'?'Pieces per box':baseUnit+' per '+pack.label}
-                          <input type="number" min="2" max="2147483647" step="1" required readOnly={!!fixedFactor(pack.label)}
-                            value={pack.factor} onChange={e=>updatePack(pack.label,{factor:e.target.value})}
-                            placeholder="Enter pack size" className="mt-1 w-full rounded border p-2 read-only:bg-slate-100"/>
-                          {baseUnit==='Piece'&&pack.label==='Box'&&<span className="block font-normal text-slate-600">Number of loose pieces in one box.</span>}
-                        </label>
-                        <label className="text-xs font-semibold">Opening stock ({pack.label})
-                          <input type="number" min="0" step="1" value={pack.count} onChange={e=>updatePack(pack.label,{count:Number(e.target.value)})} className="mt-1 w-full rounded border p-2"/>
-                        </label>
-                      </React.Fragment>)}
-                      <div className="col-span-2 rounded-lg bg-white p-2 text-xs space-y-1" role="status">
-                        {newOpeningStock===null?<p className="text-amber-800">Enter whole pack sizes of at least 2 and valid opening quantities.</p>:<>
-                          <p>Combined opening stock <strong>{newOpeningStock} {baseUnit}</strong></p>
-                          <p>Inventory value <strong>{currencySymbol}{(newOpeningStock*costPrice).toFixed(2)}</strong></p>
-                        </>}
-                      </div>
-                    </div>}
-                    {!variants.length&&!editingProduct?.sharedStockUnits&&<SellingPriceTable id="input-prod-sell" currency={currencySymbol} rows={newPrices}/>}
-                    {!!variants.length&&<p className="col-span-full text-xs font-semibold">Edit the selling prices for each unit in Variants.</p>}
-                  </>
-
+                    </div></details>}
+                <details className="col-span-2 rounded-lg border bg-white px-3" open={!!imageUrl}>
+                  <summary className="cursor-pointer py-2.5 font-semibold text-slate-700">Product photo (optional)</summary>
                 <div className="col-span-2 rounded-xl border border-slate-200 bg-white p-3 flex flex-wrap items-center gap-3">
                   {sanitizeImageSrc(imageUrl) ? <img src={sanitizeImageSrc(imageUrl) || undefined} alt="Product photo preview" className="h-20 w-20 rounded-lg border border-slate-200 object-contain" /> : <div className="flex h-20 w-20 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50"><Package className="h-7 w-7 text-slate-400" /></div>}
                   <div className="min-w-0 flex-1"><label htmlFor="input-prod-image" className="block font-semibold text-slate-800">{imageUrl ? 'Replace product photo' : 'Add product photo'}</label><input id="input-prod-image" type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={isUploadingImage || isSubmitting} onChange={e=>{const file=e.target.files?.[0];if(file)handleImageUpload(file);e.target.value='';}} className="mt-2 block w-full text-xs file:mr-2 file:rounded-lg file:border-0 file:bg-indigo-50 file:px-3 file:py-2 file:font-semibold file:text-indigo-700" /><p className="mt-1 text-xs text-slate-500">PNG, JPG, WEBP or GIF · up to 5 MB</p>{isUploadingImage && <p role="status" className="mt-1 text-indigo-700">Uploading image…</p>}{imageUrl && !isUploadingImage && <button type="button" onClick={()=>setImageUrl('')} className="mt-1 font-semibold text-rose-700">Remove photo</button>}</div>
                 </div>
+                </details>
                 <div className="col-span-2"><button type="button" onClick={()=>setProductTab('details')} className="rounded-lg border px-3 py-2 text-xs font-semibold text-indigo-700">More product options (optional)</button></div>
                 </div></section>
                 <section id="ars-product-tab-details" data-product-tab="details" hidden={productTab!=='details'}><div className="grid grid-cols-2 gap-3">
@@ -1602,7 +1636,7 @@ export default function ProductManagementView({
                           placeholder="Cost"
                           className="bg-slate-50 border border-slate-200 p-2 rounded"
                         />
-                        <SellingPriceTable currency={currencySymbol} rows={[{
+                        <SellingPriceTable expandTiers={!!focusPrice.current} currency={currencySymbol} rows={[{
                           id:variant.id,label:variant.name||variant.unit||'Variant',cost:variant.costPrice,
                           prices:[variant.sellingPrice||'',variant.wholesalePrice||'',variant.dealerPrice||''],
                           change:(i,value)=>updateVariant(variantIndex,{[['sellingPrice','wholesalePrice','dealerPrice'][i]]:Number(value)})
@@ -1710,20 +1744,17 @@ export default function ProductManagementView({
                 </div></section>
               </div>
 
-              {/* Status Warning if quantity is lower than reorder level */}
-              {variants.length === 0 && (newProductMultipleUnits ? newOpeningStock!==null&&newOpeningStock<=reorderLevel : quantity<=reorderLevel) && (
-                <div className="bg-amber-50 border border-amber-200 rounded p-3 flex items-start gap-2 text-slate-700">
-                  <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-                  <p className="text-[11px]">
-                    <strong>Note:</strong> Initial stock values set here are lower than or equal to the reorder safety levels. This product will trigger the system-wide Low Stock alerts banner.
-                  </p>
-                </div>
-              )}
-
               {editingProduct && <div className="px-4 py-2"><button type="button" disabled={packagingBusy || isSubmitting || isUploadingImage || editorDirty} title={editorDirty?'Save or discard product edits before configuring selling units.':undefined} onClick={()=>openPackaging(editingProduct)} className="rounded border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-700" >{editingProduct.sharedStockUnits?'Edit selling unit prices':'Configure selling units'}</button></div>}
               {/* Submitting buttons */}
               <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-5 flex flex-wrap items-center gap-3">
-                <p role="status" className="w-full sm:w-auto sm:flex-1 text-xs text-slate-600">{editorDirty?'Unsaved changes':'No unsaved changes'}</p>
+                <div role="status" className="w-full sm:w-auto sm:flex-1 text-xs text-slate-600">
+                  {newProductMultipleUnits&&newOpeningStock!==null&&<strong className="mr-2 text-sm text-teal-900">Opening stock {unitCount(newOpeningStock,baseUnit)}</strong>}
+                  {editorDirty?'Unsaved changes':editingProduct?'No unsaved changes':'* Required'}
+                  {showLowStock&&<p className="mt-1 flex items-center gap-1 font-semibold text-amber-900">
+                    <AlertTriangle className="size-4 shrink-0" aria-hidden="true"/>
+                    {shownQuantity===0?'No stock yet. Add stock before selling.':'Low stock. Reorder level is '+reorderLevel+'.'}
+                  </p>}
+                </div>
                 <button
                   type="button"
                   disabled={isSubmitting||isUploadingImage}
@@ -1753,7 +1784,7 @@ export default function ProductManagementView({
             <h3 className="text-lg font-bold">Selling units · {packagingProduct.name}</h3>
             <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded">{packagingProduct.sharedStockUnits ? "Prices apply to each selling unit. Changing a price keeps the pack size and stock balance unchanged." : "Save a draft, then check eligibility. A manager must confirm activation."}</p>
             <fieldset disabled={packagingBusy || (!!packagingProduct.sharedStockUnits && !canActivatePackaging)} className="space-y-4">
-            {packagingProduct.sharedStockUnits?<SellingPriceTable currency={currencySymbol} rows={unitRows(packaging,packagingProduct.costPrice,canActivatePackaging)}/>:<>
+            {packagingProduct.sharedStockUnits?<SellingPriceTable expandTiers={!!focusPrice.current} currency={currencySymbol} rows={unitRows(packaging,packagingProduct.costPrice,canActivatePackaging)}/>:<>
             <datalist id="ars-stock-units">{unitOptions.map(unit=><option key={unit} value={unit}/>)}</datalist>
             <p className="text-xs">One pair contains 2 pieces. One dozen contains 12 stock units. Enter box and carton sizes in the selected stock unit.</p>
             <label className="block text-sm">Base stock unit

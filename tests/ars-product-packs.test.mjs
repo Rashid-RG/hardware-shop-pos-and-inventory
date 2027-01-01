@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {newStockConfig,openingStock,packChoices,stockUnits} from '../src/utils/productPacks.ts';
-import {parsePackagingDraft,parseNewPackaging} from '../backend/packagingDrafts.ts';
+import {tsImport} from 'tsx/esm/api';
 import {planSharedUnitAddition,restoreSharedStock} from '../src/utils/unitConversion.ts';
 import {savedSaleUnit} from '../src/utils/reporting.ts';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {SavedInvoice} from '../src/components/SavedInvoice.tsx';
+
 import {readFileSync} from 'node:fs';
 
+const {SavedInvoice}=await tsImport('../src/components/SavedInvoice.tsx',import.meta.url);
+const {parsePackagingDraft,parseNewPackaging}=await tsImport('../backend/packagingDrafts.ts',import.meta.url);
 const pack=(label,factor,retail,count=0)=>({label,factor:String(factor),retail:String(retail),count,wholesale:'',dealer:''});
 const packs=[pack('Pair',2,180,1),pack('Box',8,700,1),pack('Dozen',12,950,1),pack('Carton',96,8000,1)];
 test('five units share stock and preserve separate rates, quantities and returns',()=>{
@@ -88,4 +90,18 @@ test('a dozen pairs consumes twelve pairs and uses its own tier prices',()=>{
   assert.equal(select('wholesale',true).total,900);
   assert.equal(select('dealer',true).total,840);
   assert.throws(()=>select('dealer',false),/authorized/);
+});
+
+test('saved invoices group only adjacent shared units of the same item and variant',()=>{
+  const line=(id,unit,variantId='a')=>({productId:id,productName:'Steel bolt',variantId,variantSku:variantId,
+    sellingUnitId:unit,sellingUnitLabel:unit,quantity:1,sellingPrice:10,discount:0});
+  const tx={date:'2027-01-01',paymentMethod:'Cash',total:70,items:[
+    line('x','Pair'),line('x','Box'),line('x','Piece','b'),line('y','Dozen','b'),line('x','Carton','b'),
+    line('x',''),line('x','')
+  ]};
+  const html=renderToStaticMarkup(createElement(SavedInvoice,{tx}));
+  assert.equal(html.match(/class="ars-item-name"/g).length,6);
+  assert.equal(html.match(/data-continuation="true"/g).length,1);
+  assert.equal(html.match(/<li /g).length,7);
+  assert.ok(html.indexOf('Pair')<html.indexOf('Box')&&html.indexOf('Box')<html.indexOf('Piece'));
 });
