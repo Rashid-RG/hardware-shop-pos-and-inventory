@@ -137,6 +137,15 @@ jobs:
         run: node --import tsx --test tests/ars-hardware-shop.test.mjs tests/ars-billing-mode.test.mjs
       - name: Check retail, wholesale and dealer switches and walk-in review in Chrome
         run: node tests/ui/check-billing-switch.cjs
+      - name: Verify invoice review and payment safeguards
+        run: |
+          node --import tsx --test tests/ars-release-readiness.test.mjs tests/ars-server-entrypoints.integration.mjs
+          node tests/ui/check-invoice-review.cjs
+          node tests/ui/check-invoice-paper.cjs
+          node tests/ui/check-billing-setup.cjs
+          node tests/ui/check-email.cjs
+          node tests/ui/check-backup.cjs
+          node tests/ui/check-practice.cjs
       - name: Verify customer payment to pending cheque handoff in Chrome
         run: node tests/ui/check-customer-cheque.cjs
       - name: Verify item inspection, refund confirmation and duplicate protection in Chrome
@@ -644,7 +653,9 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
           JWT_SECRET: ci-secret-not-for-production-long-random-placeholder
-        run: node --import tsx --test tests/postgres-ars-operational-acceptance.integration.mjs
+        run: |
+          node --import tsx --test tests/postgres-ars-operational-acceptance.integration.mjs
+          node --import tsx --test tests/postgres-ars-release.integration.mjs
       - name: Fresh database first-administrator setup integration
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci

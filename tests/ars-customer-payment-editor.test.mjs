@@ -33,6 +33,8 @@ test('payment form retains validated explicit save and print actions and durable
  assert.match(s,/requestId:crypto.randomUUID\(\)/);
  assert.match(s,/localStorage.setItem\(paymentStorageKey,JSON.stringify\(request\)\)/);
  assert.match(s,/await submitPreservedCollection\(request,printRequested,preview\)/);
- assert.match(s,/const savedPayment=await onAddCreditPayment\(request\);\s*localStorage.removeItem\(paymentStorageKey\)/);
+ assert.match(s,/const savedPayment=await onAddCreditPayment\(request\);\s*try\{localStorage.removeItem\(paymentStorageKey\);\}/);
+ assert.match(s,/Payment saved\. Local recovery copy could not be cleared/);
+ assert.match(s,/Payment saved\. Open Payment history for a receipt\. Do not repeat the payment/);
  assert.match(s,/submitPreservedCollection\(pendingCollection\)/);
 });

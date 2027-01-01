@@ -1,8 +1,9 @@
+import {FinderContext} from './ShopFinder';
 import {measures,measuredUnits,measuredLabel,lineDiscount,underMinimum,paperEntry} from '../utils/hardwareSales';
 import {billingModes,isBillingMode,repriceInvoice,cashTender,catalogRate,checkBillRate,priceSource,type BillingMode} from '../utils/billingMode';
 import {CreditWarning} from './CustomerCheques';
 import {readDraftMutation,checkCheckoutOutcome,resolveInvoiceDraft,readCheckoutReply} from '../utils/checkoutOutcome.mjs';
-import {useEpsonPaper} from './useEpsonPaper';
+import {useEpsonPaper,preferredReceipt} from './useEpsonPaper';
 import {ResumeContext} from './WorkspaceResume';
 import {canResumeInvoice} from '../utils/workspaceResume.mjs';
 import {BusinessContacts} from './BusinessContacts';
@@ -28,6 +29,7 @@ import { planSharedUnitAddition, sharedUnitSelectionLimit, initialSellingUnitQua
 import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Banknote, Landmark, FileCheck2, Split,
   Search,
   ShoppingCart,
   Trash2,
@@ -61,7 +63,8 @@ function BillingProductPhoto({ product, compact = false }: { product: Product; c
   </div>;
 }
 
-function A4InvoicePreview({ id, request }: {
+function A4InvoicePreview({ id, request, continuous }: {
+  continuous:boolean;
   id: string;
   request: (url: string, init?: RequestInit) => Promise<Response>;
 }) {
@@ -72,7 +75,7 @@ function A4InvoicePreview({ id, request }: {
     let objectUrl = '';
     const load = async () => {
       try {
-        const response = await request('/api/transactions/' + encodeURIComponent(id) + '/pdf', { signal: controller.signal });
+        const response = await request('/api/transactions/' + encodeURIComponent(id) + (continuous?'/pdf':'/pdf?paper=A4'), { signal: controller.signal });
         if (!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) throw new Error();
         const blob = await readArsPdf(response);
         if (controller.signal.aborted) return;
@@ -87,13 +90,14 @@ function A4InvoicePreview({ id, request }: {
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [id, request]);
+  }, [id, request, continuous]);
   return url
-    ? <iframe title="A4 customer invoice" src={url + '#view=FitH'} className="w-full h-[65vh] rounded border border-slate-200" />
+    ? <iframe title={continuous?"240 × 270 mm customer invoice":"A4 customer invoice"} src={url + '#view=FitH'} className="w-full h-[65vh] rounded border border-slate-200" />
     : <p role="status">{failed ? 'Preview unavailable. Use Download PDF below to open this invoice.' : 'Loading invoice…'}</p>;
 }
 
 interface POSViewProps {
+  onSetPrice?:(id:string,mode:BillingMode)=>void;
   requestedBuyer?:string;
   billingPaused?: boolean;
   pauseGeneration?: {readonly current:number};
@@ -109,6 +113,7 @@ interface POSViewProps {
 }
 
 export default function POSView({
+  onSetPrice,
   requestedBuyer,
   billingPaused=false,
   pauseGeneration,
@@ -122,6 +127,7 @@ export default function POSView({
   onRefreshDb,
   authToken,
 }: POSViewProps) {
+  const openFinder=React.useContext(FinderContext);
   const INVOICE_COPY_TYPE_OPTIONS: InvoiceCopyType[] = [
     'Duplicate Copy',
     'Office Copy',
@@ -295,6 +301,7 @@ export default function POSView({
     }).catch(e=>{if(!controller.signal.aborted)setInvoiceAccountsError(e.message);}).finally(()=>{if(!controller.signal.aborted)setInvoiceAccountsLoading(false);});
     return ()=>controller.abort();
   },[needsInvoiceAccount,mixedCheckout,paymentMethod,authFetch]);
+  const printerScope=taxConfig.activeShopId?encodeURIComponent(taxConfig.activeShopId)+':'+encodeURIComponent(draftOwner||'desktop'):'';
   const [wholesaleMetaDraft, setWholesaleMetaDraft] = useState<Record<string,string>>({
     transportCharges: '',
     deliveryCharges: '',
@@ -306,7 +313,7 @@ export default function POSView({
     supplierReference: '',
     deliveryStatus: '',
     ...(!restoredDraft&&selectedCustomer.billingMode&&(isAdminSeller||selectedCustomer.billingMode==='retail')
-       ?{billingMode:selectedCustomer.billingMode,receiptFormat:selectedCustomer.billingMode==='retail'?'thermal':'a4'}:{}),
+       ?{billingMode:selectedCustomer.billingMode,receiptFormat:preferredReceipt(printerScope,selectedCustomer.billingMode)}:{}),
     ...restoredDraft?.wholesaleMeta,
   });
   const billingMode=isBillingMode(wholesaleMetaDraft.billingMode)?wholesaleMetaDraft.billingMode:undefined;
@@ -314,9 +321,32 @@ export default function POSView({
   const walkIn=retail&&!selectedCustomer.id;
   const receiptFormat=wholesaleMetaDraft.receiptFormat==='thermal58'?'thermal58':wholesaleMetaDraft.receiptFormat==='thermal'?'thermal':
     wholesaleMetaDraft.receiptFormat==='a4'?'a4':retail?'thermal':defaultPrintFormat;
+  const modeLabel=billingMode?billingMode[0].toUpperCase()+billingMode.slice(1):'Retail';
+  const missingRate=(source:Parameters<typeof catalogRate>[0])=>{
+    if(!billingMode)return false;
+    try{catalogRate(source,billingMode);return false;}catch{return true;}
+  };
+  const priceShortcut=(product:Product,source:Parameters<typeof catalogRate>[0],picker=false)=>{
+    if(!isAdminSeller||!onSetPrice||!billingMode||billingPaused)return null;
+    if(!(product.sharedStockUnits?product.sharedStockUnits.units.some(missingRate):missingRate(source)))return null;
+    return <button type="button" disabled={checkoutUncertain||isSubmitting||savedBusy}
+      className="mt-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs font-semibold text-amber-950"
+      aria-label={'Set '+modeLabel+' price for '+product.name}
+      onClick={async e=>{
+        e.stopPropagation();
+        if(!picker){onSetPrice(product.id,billingMode);return;}
+        if(Object.values(pickerQuantities).some(q=>Number(q)>0)){
+          if(!await confirmation.ask({title:'Open product prices?',message:'Quantities entered here will be cleared. Items already on your invoice stay on the bill.',confirmLabel:'Open prices'}))return;
+          await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+        }
+        if(!unitPickerDialog.current?.open)return;
+        pendingPrice.current={id:product.id,mode:billingMode};
+        setUnitPickerProductId(null);
+      }}>Set price</button>;
+  };
   const catalogLabel=(source:Parameters<typeof catalogRate>[0])=>{
     try{return formatMoney(billingMode?catalogRate(source,billingMode):source.sellingPrice);}
-    catch{return 'Price missing';}
+    catch{return modeLabel+' price not configured';}
   };
   const switchMode=async(mode:BillingMode)=>{
     if(billingPaused||checkoutLock.current||checkoutUncertain||isSubmitting||savedAction.current||savedBusy)return false;
@@ -329,7 +359,7 @@ export default function POSView({
         !await confirmation.ask({title:'Replace agreed prices?',message:'Switching to '+mode+' replaces manually agreed prices on this bill. Quantities and discounts stay the same.',confirmLabel:'Replace prices'}))return false;
       if(checkoutLock.current||savedAction.current)return false;
       setCart(next);
-      setWholesaleMetaDraft(old=>({...old,billingMode:mode,receiptFormat:mode==='retail'?'thermal':'a4',cashTendered:''}));
+      setWholesaleMetaDraft(old=>({...old,billingMode:mode,receiptFormat:preferredReceipt(printerScope,mode),cashTendered:''}));
       if(mode==='retail'&&paymentMethod==='Credit Account'&&!chequeSelected&&!mixedSelected&&!creditDueDate&&!creditEvidence)setPaymentMethod('Cash');
       return true;
     }catch(error){notify.warning((error as Error).message);return false;}
@@ -363,6 +393,9 @@ export default function POSView({
   const [savedError,setSavedError]=useState('');
   const savedGeneration=React.useRef(0);
   const savedAction=React.useRef(false);
+  const [held,setHeld]=useState('');
+  const buyerDecision=React.useRef(false);
+  const [movingDraft,setMovingDraft]=useState(false);
   const coldRecovery=React.useRef('');
   const recoverOpenEditor=React.useRef(false);
   const refreshSavedInvoice=useCallback(async()=>{
@@ -373,6 +406,7 @@ export default function POSView({
       if(!r.ok)throw Error('Unable to verify saved invoice drafts.');
       const value=await r.json();
       if(generation!==savedGeneration.current)return;
+      setHeld(r.headers?.get?.('X-Held-Invoice')||'');
       let verified=value===null?null:validateSavedInvoiceDraft(value);
       // A cold start may have no tab-local checkout body. Only this owner's
       // durable prepared draft can qualify, never a different window's edits.
@@ -440,7 +474,7 @@ export default function POSView({
   const editableSnapshot=JSON.stringify(makeEditableDraft());
   React.useLayoutEffect(()=>{
     if(pausedSnapshot.current!==editableSnapshot)pausedSnapshot.current=null;
-    if(!draftKey||!draftHasWork||durableDraftMatches||!draftCanCheckout||
+    if(!cart.length||!draftKey||!draftHasWork||durableDraftMatches||!draftCanCheckout||
        savedBusy||savedError||savedAction.current||checkoutUncertain||pendingCheckoutBody||
        checkoutLock.current||isSubmitting||pausedSnapshot.current===editableSnapshot)return;
     const timer=window.setTimeout(()=>{
@@ -502,6 +536,7 @@ export default function POSView({
       if(automatic&&notes.length){notify.warning('Stock or prices changed. Review the saved invoice before continuing.');return;}
       if(!automatic&&!await confirmation.ask({title:'Recover saved invoice draft',message:'Open this saved copy for editing? Current editor values will be replaced. '+ 'No invoice will be posted. Review current stock, prices and payment details before checkout.'+(notes.length?' '+notes.slice(0,4).join(' '):''),confirmLabel:'Continue editing',facts:[{label:'Saved lines',value:String(restored.cart.length)}]}))return;
       if(generation!==savedGeneration.current||checkoutLock.current||savedAction.current)return;
+      setBillingCustomerName(draft.customerName??customer?.name??'');setBillingCustomerPhone(draft.customerPhone??customer?.phone??'');setBillingCustomerAddress(draft.customerAddress??customer?.address??'');
       setCart(restored.cart);setSelectedCustomer(customer||{id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
       setSelectedSalesRepId(draft.salesRepId||'');setDiscountMode(draft.discountMode);setDiscountInput(draft.discountInput);
       setPaymentMethod(draft.paymentMethod);if(draft.paymentMethod!==paymentMethod)restoreAccount.current={method:draft.paymentMethod,id:draft.invoiceAccountId||''};
@@ -573,18 +608,81 @@ export default function POSView({
   const [setupDialog, setSetupDialog] = useState<'customer' | 'representative' | null>(null);
   const [draftCustomerId, setDraftCustomerId] = useState('');
   const [draftRepId, setDraftRepId] = useState('');
+  const resetEditor=(buyer?:Customer)=>{
+      try{if(draftKey)sessionStorage.removeItem(draftKey);}catch{notify.error('Unable to clear the saved draft.');return false;}
+      setSavedAttached(false);setCart([]);setSelectedCustomer(buyer||{id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
+      setSelectedSalesRepId('');setBillingCustomerName(billingField(buyer?.name));setBillingCustomerPhone(billingField(buyer?.phone));setBillingCustomerAddress(billingField(buyer?.address));
+      setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setInvoiceAccountId('');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();setPendingPrint(true);
+      setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:'',...(buyer?.billingMode&&(isAdminSeller||buyer.billingMode==='retail')?{billingMode:buyer.billingMode,receiptFormat:preferredReceipt(printerScope,buyer.billingMode)}:{})});
+      setIsReviewOpen(false);setReceiptModel(null);setEditingDescriptionKey(null);setDescriptionDraft('');
+      setDraftCustomerId('');setDraftRepId('');setCustomerSearch('');setSetupDialog(buyer?null:'customer');
+      return true;
+  };
+  const moveDraft=async(move:'hold'|'resume',buyer?:Customer)=>{
+    if(savedAction.current||checkoutLock.current||savedBusy||billingPaused||savedError||checkoutUncertain||pendingCheckoutBody||isSubmitting)return;
+    if(move==='resume'&&(!held||savedInvoice||draftHasWork))return;
+    if(move==='hold'&&(held||savedInvoice?.checkoutRevision))return;
+    savedAction.current=true;setSavedBusy(true);setMovingDraft(true);
+    const generation=++savedGeneration.current;
+    try{
+      const send=async(body:object)=>{
+        const r=await authFetch('/api/invoice-draft',{method:'PUT',body:JSON.stringify(body),signal:AbortSignal.timeout(12000)});
+        if(!r.ok)throw Error();
+        const data=await r.json();
+        if(generation!==savedGeneration.current||data.state!=='saved')throw Error();
+        return validateSavedInvoiceDraft(data);
+      };
+      let revision=move==='resume'?held:savedInvoice?.revision;
+      if(move==='hold'&&draftHasWork){
+        const draft=makeEditableDraft();
+        if(savedInvoice&&!savedAttached&&!sameEditableDraft(draft,savedInvoice.draft))throw Error();
+        if(!savedInvoice||!sameEditableDraft(draft,savedInvoice.draft)){
+          const saved=await send({draft,expectedRevision:revision??null});
+          if(!sameEditableDraft(saved.draft,draft))throw Error();
+          revision=saved.revision;
+        }
+      }
+      if(!revision)throw Error();
+      const moved=await send({move,expectedRevision:revision});
+      if(move==='hold'){
+        setHeld(moved.revision);setSavedInvoice(null);
+        if(!resetEditor(buyer))throw Error();
+        notify.success('Invoice held. Resume it after finishing the current bill.');
+      }else{
+        setHeld('');coldRecovery.current=moved.revision;userWorked.current=false;
+        setSavedInvoice(moved);setSetupDialog(null);
+      }
+    }catch{if(generation===savedGeneration.current)setSavedError('Draft change unconfirmed. Reload saved drafts before continuing.');}
+    finally{savedAction.current=false;if(generation===savedGeneration.current){setMovingDraft(false);setSavedBusy(false);}}
+  };
+  useEffect(()=>{
+    if(!requestedBuyer||buyerDecision.current||savedBusy||savedError||billingPaused||checkoutUncertain||pendingCheckoutBody||confirmation.request||isSubmitting)return;
+    const next=initialInvoiceCustomer(null,requestedBuyer,taxConfig.activeShopId,customers);
+    if(!next)return;
+    const local=!!restoredDraft&&draftHasWork;
+    const currentId=local?selectedCustomer.id:savedInvoice?.draft.customerId;
+    if((!local&&!savedInvoice)||currentId===next.id)return;
+    buyerDecision.current=true;
+    const current=local?selectedCustomer.name:customers.find(c=>c.id===currentId)?.name;
+    const name=current||'walk-in customer';
+    const canHold=!held&&!savedInvoice?.checkoutRevision&&(!local||!savedInvoice||savedAttached||sameEditableDraft(makeEditableDraft(),savedInvoice.draft));
+    const previous=savedGeneration.current;
+    void confirmation.ask({title:'Another invoice is unfinished',
+      message:canHold?'Keep the bill for '+name+' separate from '+next.name+'? Only one invoice can be held at a time.':'Finish the existing bill for '+name+' before starting one for '+next.name+'. Your saved work is unchanged.',
+      cancelLabel:canHold?'Resume '+name:'Back',confirmLabel:canHold?'Hold & start for '+next.name:'Review current bill',
+      facts:[{label:'Current customer',value:name},{label:'Requested customer',value:next.name}]
+    }).then(ok=>{
+      if(previous!==savedGeneration.current)return;
+      if(ok&&canHold)void moveDraft('hold',next);
+      else if(!local&&savedInvoice)void restoreEditableDraft(true);
+    });
+  },[requestedBuyer,savedBusy,savedError,billingPaused,checkoutUncertain,pendingCheckoutBody,isSubmitting,confirmation.request,savedInvoice,held]);
   useEffect(() => {
     const startNewInvoice=async()=>{
       if(isSubmitting || checkoutUncertain || checkoutLock.current || savedBusy || savedAction.current){notify.warning('Resolve the current checkout or draft operation before starting a new invoice.');return;}
       if(document.querySelector('[aria-modal="true"],dialog[open]'))return;
       if(draftHasWork && !await confirmation.ask({title:'Start a new invoice',message:savedInvoice?'Clear the current editing workspace? Any saved database copy is retained. No sale will be posted.':'Discard the current unpaid invoice draft? No sale will be posted.',confirmLabel:'Discard draft',destructive:true,facts:[{label:'Draft lines',value:String(cart.length)}]}))return;
-      try{if(draftKey)sessionStorage.removeItem(draftKey);}catch{notify.error('Unable to clear the saved draft.');return;}
-      setSavedAttached(false);setCart([]);setSelectedCustomer({id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
-      setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
-      setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setInvoiceAccountId('');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();setPendingPrint(true);
-      setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''});
-      setIsReviewOpen(false);setReceiptModel(null);setEditingDescriptionKey(null);setDescriptionDraft('');
-      setDraftCustomerId('');setDraftRepId('');setCustomerSearch('');setSetupDialog('customer');
+      if(!resetEditor())return;
       notify.success('New invoice started.');
     };
     window.addEventListener('ars:new-invoice',startNewInvoice);
@@ -957,6 +1055,14 @@ export default function POSView({
     setPickerRates({});setPickerTiers({}); setPickerPriceReason('');
     return true;
   };
+  // The navigation guard still sees aria-modal until React unmounts the picker.
+  const pendingPrice=React.useRef<{id:string;mode:BillingMode}|null>(null);
+  useEffect(()=>{
+    if(unitPickerProductId||!pendingPrice.current)return;
+    const target=pendingPrice.current;pendingPrice.current=null;
+    if(target.mode===billingMode&&!billingPaused&&!checkoutUncertain&&!isSubmitting)
+      onSetPrice?.(target.id,target.mode);
+  },[unitPickerProductId,billingMode,billingPaused,checkoutUncertain,isSubmitting,onSetPrice]);
   const pickerProduct = products.find(p=>p.id===unitPickerProductId);
   useEffect(()=>{
     const dialog=unitPickerDialog.current;
@@ -969,6 +1075,11 @@ export default function POSView({
   const makePickerPlan = () => {
     if (!pickerProduct?.sharedStockUnits || pickerProduct.variants?.length) throw Error('Invalid shared selling-unit configuration.');
     const existing = cart.filter(line=>line.product.id===pickerProduct.id);
+    if(billingMode){
+      for(const u of pickerProduct.sharedStockUnits.units){
+        if(Number(pickerQuantities[u.id])>0&&missingRate(u))throw Error(u.label+' · '+modeLabel+' price not configured.');
+      }
+    }
     const plan=planSharedUnitAddition(pickerProduct.sharedStockUnits,pickerProduct.quantity,
       existing.map(line=>({unitId:line.sellingUnitId || '',quantity:line.quantity})),
       pickerProduct.sharedStockUnits.units.map(u=>({unitId:u.id,quantity:pickerQuantities[u.id] ?? '',rate:pickerRates[u.id] ?? '',tier:billingMode?(retail?'standard':billingMode):pickerTiers[u.id]??'standard'})),isAdminSeller);
@@ -1160,6 +1271,25 @@ export default function POSView({
   const creditExceeded = paymentMethod === 'Credit Account' && projectedCreditBalance > creditLimit;
   const creditAccountAllowed = selectedCustomer.id !== 'cust-walkin' && creditLimit > 0 && !creditExceeded;
 
+  const extraPaymentFields=directCheque||mixedCheckout;
+  const creditReview=isReviewOpen&&paymentMethod==='Credit Account'&&<>
+    <div className="review-credit" role="status">
+      <div><span>Current balance</span><strong>{formatMoney(currentCreditBalance)}</strong></div>
+      <div><span>After this invoice</span>
+        <strong className={creditAccountAllowed?'text-slate-900':'text-rose-800'}>{formatMoney(projectedCreditBalance)}</strong>
+      </div>
+      <div><span>Credit limit</span><strong>{formatMoney(creditLimit)}</strong></div>
+      {creditAccountAllowed&&!extraPaymentFields&&
+        <p>Pay later · <strong>{formatMoney(newOutstanding)}</strong> · No cash is collected at this step.</p>}
+      {!creditAccountAllowed&&<p className="text-rose-800 font-semibold">
+        {creditLimit<=0?'No new credit. Set a positive limit in Customers or choose a fully paid sale.':
+          'Credit limit exceeded by '+formatMoney(roundMoney(projectedCreditBalance-creditLimit))+'. Choose a paid sale or review the limit.'}
+      </p>}
+    </div>
+    {!walkIn&&managerFinancialPosting&&taxConfig.activeShopId&&selectedCustomer.id!=='cust-walkin'&&
+      <CreditWarning token={authToken} shop={taxConfig.activeShopId} customer={selectedCustomer.id}/>}
+  </>;
+
   const resolvePaymentStatus = (tx: SalesTransaction) => {
     if (tx.status === 'Refunded') return 'CANCELLED';
     if (tx.paymentMethod === 'Credit Account') return tx.paymentStatus==='PAID'||tx.paymentStatus==='PARTIALLY PAID'?tx.paymentStatus:'CREDIT SALE';
@@ -1201,8 +1331,10 @@ export default function POSView({
     return 'Unit';
   };
 
-  const epson=useEpsonPaper(taxConfig.activeShopId?
-    encodeURIComponent(taxConfig.activeShopId)+':'+encodeURIComponent(draftOwner||'desktop'):'',authFetch,isSubmitting||isLoggingPrint);
+  const epson=useEpsonPaper(printerScope,authFetch,isSubmitting||isLoggingPrint,
+    receiptModel?receiptModel.wholesaleMeta?.billingMode:billingMode,effectivePrintFormat,
+    isReviewOpen&&!receiptModel&&!billingPaused&&!checkoutUncertain,
+    value=>{if(!receiptModel&&billingMode)setWholesaleMetaDraft(old=>({...old,receiptFormat:value}));});
   const logInvoicePrint = async (tx: SalesTransaction, copyType?: InvoiceCopyType, direct=false) => {
     const response = await authFetch(`/api/transactions/${tx.id}/print`, {
       method: 'POST',
@@ -1259,6 +1391,7 @@ export default function POSView({
       printedBy: printMeta?.printedBy || '',
       printedAt: printMeta?.printedAt || '',
     });
+    if(epson.target?.paper!=='ARS-240x270')query.set('paper','A4');
     const response = await authFetch(`/api/transactions/${tx.id}/pdf?${query.toString()}`);
     if (!response.ok) {
       const payload = await response.json().catch(() => ({ error: 'Failed to generate PDF' }));
@@ -1649,6 +1782,7 @@ export default function POSView({
       printedAt:printMeta?.printedAt||'',
     });
     try {
+      query.set('paper','A4');
       const response=await authFetch(`/api/transactions/${tx.id}/pdf?${query.toString()}`);
       if(!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) throw new Error('Unable to generate invoice PDF');
       const blob=await readArsPdf(response);
@@ -2002,7 +2136,7 @@ export default function POSView({
             <input
               id="pos-search-input"
               type="text"
-              aria-label="Search products by name, SKU or barcode" placeholder="Find a product, SKU or barcode..."
+              aria-label="Search products by name, SKU or barcode" placeholder="Product, SKU or barcode"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               onKeyDown={addSingleSearchResult}
@@ -2021,7 +2155,7 @@ export default function POSView({
           <button
             onClick={() => setShowQRFeature(true)}
             id="pos-qr-scanner-btn"
-            className="px-3 py-2 bg-indigo-600 text-white rounded-lg text-xs font-semibold hover:bg-indigo-700 flex items-center gap-2 transition"
+            className="px-3 py-2 bg-[#192f4c] text-white rounded-lg text-xs font-semibold hover:bg-slate-700 flex items-center gap-2 transition"
             title="Scan product QR code or internal code"
           >
             <QrCode className="w-4 h-4" />
@@ -2037,7 +2171,7 @@ export default function POSView({
           ) : null}
 
           <div className="text-xs font-mono text-slate-500">
-            {filteredProducts.length} Items Indexed
+            {filteredProducts.length} {filteredProducts.length===1?'product':'products'}
           </div>
         </div>
 
@@ -2050,7 +2184,7 @@ export default function POSView({
               onClick={() => setSelectedCategory(cat)}
               className={`px-3 py-1.5 rounded-lg text-[11px] font-sans font-medium whitespace-nowrap transition ${
                 selectedCategory === cat
-                  ? 'bg-indigo-600 text-white border border-indigo-600 shadow-sm'
+                  ? 'bg-[#192f4c] text-white border border-slate-800 shadow-sm'
                   : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
               }`}
             >
@@ -2076,7 +2210,8 @@ export default function POSView({
               <div className="min-w-0 flex-1"><p className="font-semibold break-words text-slate-900">{p.name}</p><p className="break-all text-slate-500">{p.sku}</p>
               {p.sharedStockUnits?<div className="mt-1 flex flex-wrap gap-x-2 gap-y-1">{unitAvailability.map(row=><span key={row.unit.id} className="text-slate-600">{row.unit.label}: <strong>{row.remaining}</strong> · {catalogLabel(row.unit)}</span>)}</div>:<p className="mt-1 text-slate-600">Available: {activeStock} · {activePrice}</p>}
               {!!p.variants?.length&&<select aria-label={'Variant for '+p.name} value={selectedVariant?.id||''} onChange={e=>setSelectedVariantByProduct(old=>({...old,[p.id]:e.target.value}))} className="mt-1 max-w-full rounded border p-1">{p.variants.map(v=><option key={v.id} value={v.id}>{v.name} ({v.unit})</option>)}</select>}
-              </div><button type="button" disabled={isOut||isSubmitting||checkoutUncertain} onClick={()=>openUnitPicker(p,selectedVariant)} className="shrink-0 rounded bg-[#182a45] px-3 py-2 font-semibold text-white disabled:opacity-40" aria-label={'Add '+p.name}>{isOut?'Out':'Add'}</button>
+              {priceShortcut(p,selectedVariant??p)}
+              </div><button type="button" disabled={isOut||isSubmitting||checkoutUncertain||(!p.sharedStockUnits&&missingRate(selectedVariant??p))} onClick={()=>openUnitPicker(p,selectedVariant)} className="shrink-0 rounded bg-[#182a45] px-3 py-2 font-semibold text-white disabled:opacity-40" aria-label={'Add '+p.name}>{isOut?'Out':'Add'}</button>
             </div>;
             return (
               <div
@@ -2136,6 +2271,7 @@ export default function POSView({
                       </select>
                     </div>
                   )}
+                  {priceShortcut(p,selectedVariant??p)}
                   {p.sharedStockUnits && <span className="mt-1 block text-[10px] font-semibold text-indigo-600">{p.sharedStockUnits.units.map(u=>u.label).join(' / ')}</span>}
                   </div>
                 </div>
@@ -2187,7 +2323,7 @@ export default function POSView({
           <div className="bill-toolbar flex items-center justify-between pb-1.5 border-b border-slate-100 mb-2 text-xs font-sans">
             <div>
               <p className="text-sm font-bold text-slate-900">Current invoice</p>
-              <p className="font-medium text-slate-800">Operator: <span className="text-indigo-600 font-semibold">{cashierName}</span></p>
+              <p className="font-medium text-slate-800">Operator: <span className="text-slate-700 font-semibold">{cashierName}</span></p>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
               {retail&&selectedCustomer.id&&<button type="button" className="rounded-lg border p-2 text-xs font-semibold" disabled={isSubmitting||checkoutUncertain||savedBusy}
@@ -2199,10 +2335,13 @@ export default function POSView({
                 }}>Use walk-in</button>}
               {epson.setup}
               <button type="button" id="pos-new-invoice" disabled={isSubmitting||checkoutUncertain||savedBusy} onClick={()=>window.dispatchEvent(new Event('ars:new-invoice'))} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-50 disabled:opacity-40"><Plus className="h-4 w-4" aria-hidden="true"/>New invoice</button>
-            <div className="bill-layout p-1 px-2.5 bg-slate-50 rounded-md border border-slate-150 text-slate-600 text-[11px] font-mono">
-              <div role="group" aria-label="Billing layout" className="hidden lg:flex gap-1">{(['wholesale','grid','quick'] as const).map(mode=><button key={mode} type="button" aria-pressed={billingLayout===mode} onClick={()=>{setBillingLayout(mode);setActiveMobileView('cart');setShowInvoiceProducts(false);}} className={'rounded px-2 py-1 font-semibold '+(billingLayout===mode?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-200')}>{({wholesale:'Invoice list',grid:'Product grid',quick:'Quick billing'})[mode]}</button>)}</div>
-              <span className="lg:hidden">Invoice</span>
-            </div>
+              {openFinder&&<button type="button" className="ars-outline" disabled={isSubmitting||checkoutUncertain} onClick={()=>openFinder('invoices')}>Find invoice</button>}
+              <label className="bill-layout hidden lg:flex items-center gap-2 text-xs font-semibold">View
+                <select className="rounded-lg border bg-white p-2" aria-label="Billing layout" value={billingLayout}
+                  onChange={e=>{setBillingLayout(billingLayoutPreference(e.target.value));setActiveMobileView('cart');setShowInvoiceProducts(false);}}>
+                  <option value="wholesale">Item rows</option><option value="grid">Product grid</option><option value="quick">Quick billing</option>
+                </select>
+              </label>
             </div>
           </div>
 
@@ -2221,25 +2360,26 @@ export default function POSView({
                 className={'flex-1 rounded-lg px-2 py-2 text-sm font-semibold capitalize disabled:opacity-50 '+(billingMode===mode?'bg-[#182a45] text-white border-b-2 border-amber-400':'text-slate-700 hover:bg-white')}>
                 {billingMode===mode?'✓ ':''}{mode}</button>)}
             </div>
-            {billingMode?<select aria-label="Receipt format" className="rounded-lg border p-2 text-xs" value={receiptFormat}
-              disabled={isSubmitting||checkoutUncertain||savedBusy} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,receiptFormat:e.target.value})}>
-              <option value="thermal">Thermal · 80 mm</option><option value="thermal58">Thermal · 58 mm</option><option value="a4">A4 invoice</option>
-            </select>:<span className="text-xs text-slate-600">Using item prices</span>}
+            {billingMode?epson.selector(isSubmitting||checkoutUncertain||savedBusy):<span className="text-xs text-slate-600">Using item prices</span>}
           </div>
+          {selectedCustomer.id&&selectedCustomer.billingMode&&billingMode&&<p className="mb-2 text-xs text-slate-700">
+            {selectedCustomer.billingMode===billingMode?'Customer pricing · '+modeLabel:
+              'Invoice override · '+modeLabel+' (customer default is '+selectedCustomer.billingMode+')'}
+          </p>}
           {/* Required bill assignment is shown in summary, edited in focused dialogs. */}
           <div className="bill-assignment mb-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2" aria-label="Invoice assignment">
             <button type="button" id="pos-open-customer" onClick={() => {setCustomerSearch('');setDraftCustomerId(selectedCustomer.id === 'cust-walkin' ? '' : selectedCustomer.id);setSetupDialog('customer');}}
               className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-left transition hover:border-indigo-300 hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500">
               <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">{retail?'1 · Customer (optional)':'1 · Customer shop *'}</span>
               <span className="mt-0.5 block break-words text-xs font-semibold text-slate-900">{selectedCustomer.id && selectedCustomer.id !== 'cust-walkin' ? selectedCustomer.name : walkIn?'Walk-in Customer':'Choose customer shop'}</span>
-              <span className="mt-0.5 block text-[10px] text-indigo-600">{selectedCustomer.id && selectedCustomer.id !== 'cust-walkin' ? 'Change shop' : 'Tap to select shop'} →</span>
+              <span className="mt-0.5 block text-xs text-slate-700">{selectedCustomer.id && selectedCustomer.id !== 'cust-walkin' ? 'Change shop' : 'Select customer'} →</span>
               {selectedCustomer.id&&selectedCustomer.id!=='cust-walkin'&&<span className="mt-1 block text-[10px] text-slate-600">Outstanding: {formatMoney(currentCreditBalance)} · Credit available: {formatMoney(Math.max(0,creditLimit-currentCreditBalance))}</span>}
             </button>
             <button type="button" id="pos-open-representative" onClick={() => {setDraftRepId(selectedSalesRepId);setSetupDialog('representative');}}
               className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-left transition hover:border-indigo-300 hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500">
               <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">2 · Sales Representative {retail?'(optional)':'*'}</span>
               <span className="mt-0.5 block break-words text-xs font-semibold text-slate-900">{activeSalesReps.find(rep=>rep.id===selectedSalesRepId)?.name || 'Choose representative'}</span>
-              <span className="mt-0.5 block text-[10px] text-indigo-600">{selectedSalesRepId ? 'Change representative' : 'Tap to select rep'} →</span>
+              <span className="mt-0.5 block text-xs text-slate-700">{selectedSalesRepId ? 'Change representative' : 'Select representative'} →</span>
             </button>
           </div>
           {expandedInvoice && (
@@ -2262,7 +2402,7 @@ export default function POSView({
                     return <div key={product.id} className="flex flex-wrap items-center gap-2 border-t border-slate-100 p-2 text-xs">
                       <BillingProductPhoto product={product} compact/><span className="flex-1 min-w-[120px] font-medium">{product.name}<span className="block text-slate-500">{product.sku} · {stock > 0 ? (unitAvailability.length ? unitAvailability.map(row=>`${row.unit.label}: ${row.remaining}`).join(' · ') : 'Available to add: '+stock) : 'No stock left to add'}</span></span>
                       {!!product.variants?.length && <select aria-label={`Variant for ${product.name}`} value={variant?.id || ''} onChange={event => setSelectedVariantByProduct(old => ({...old, [product.id]: event.target.value}))} className="max-w-[160px] rounded border px-1 py-1">{product.variants.map(v => <option key={v.id} value={v.id}>{v.name} ({v.unit})</option>)}</select>}
-                      <span>{catalogLabel(displayUnit?.unit ?? variant ?? product)}{displayUnit && ` / ${displayUnit.unit.label}`}</span>
+                      <span>{priceShortcut(product,variant??product)} {catalogLabel(displayUnit?.unit ?? variant ?? product)}{displayUnit && ` / ${displayUnit.unit.label}`}</span>
                       <button type="button" disabled={stock <= 0} onClick={() => { if(openUnitPicker(product, variant)) { setSearchTerm(''); setShowInvoiceProducts(false); } }} className="rounded bg-amber-400 px-3 py-1.5 font-semibold text-slate-900 disabled:opacity-40">{stock <= 0 ? "Unavailable" : "Add"}</button>
                     </div>;
                   })}
@@ -2284,10 +2424,12 @@ export default function POSView({
               <button type="button" className="underline font-semibold" onClick={async() => { if (await confirmation.ask({title:'Discard reconciled draft',message:'Confirm the sale was already saved before discarding this draft. No new sale is posted.',confirmLabel:'Discard draft',destructive:true})) { setPendingCheckoutBody(null); setCart([]); setCheckoutUncertain(false); } }}>Already saved — discard draft</button>
             </div></>}
           </div>}
+          {movingDraft&&<div role="status" className="fixed inset-0 z-[110] grid place-items-center bg-white/90">Checking saved bill…</div>}
           <div className="bill-draft shrink-0 mb-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold">{savedBusy?(autoSaving.current?'Saving draft…':'Checking saved invoice…'):savedError?'Saved draft needs attention':savedInvoice?(savedAttached?(durableDraftMatches?'Database copy up to date':'Saved copy exists · current changes not saved'):'Unfinished saved invoice found'):'No saved invoice copy'}</span>
+              <span className="font-semibold">{savedBusy?(autoSaving.current?'Saving draft…':'Checking saved invoice…'):savedError?'Saved draft needs attention':savedInvoice?(savedAttached?(durableDraftMatches?'Database copy up to date':'Saved copy exists · current changes not saved'):'Saved draft available · '+savedInvoice.draft.lines.length+' lines'):cart.length?'No saved invoice copy':'Auto-save starts with the first item'}</span>
               <div className="flex flex-wrap gap-2">
+                {held&&<button type="button" disabled={savedBusy||!!savedInvoice||draftHasWork||checkoutUncertain||isSubmitting||billingPaused||!!savedError} className="font-semibold text-indigo-800 underline disabled:text-slate-600 disabled:no-underline" onClick={()=>void moveDraft('resume')}>{savedInvoice||draftHasWork?'1 invoice held · finish current bill to resume':'Resume held invoice'}</button>}
                 {savedError?<button type="button" className="underline font-semibold" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void refreshSavedInvoice()}>Reload saved drafts</button>:<>
                   {savedInvoice&&!savedAttached&&<button type="button" className="rounded border px-2 py-1 font-semibold" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void restoreEditableDraft()}>Continue saved draft</button>}
                   {savedInvoice&&<button type="button" className="underline text-slate-600" disabled={billingPaused||savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void deleteEditableDraft()}>Delete saved copy</button>}
@@ -2297,7 +2439,7 @@ export default function POSView({
             </div>
             {savedError&&<p role="alert" className="mt-1 text-amber-800">{savedError}</p>}
             {savedInvoice&&!savedAttached&&!savedError&&<p className="mt-1 text-slate-600">Recover or explicitly delete the saved copy before posting another invoice.</p>}
-            {!savedBusy&&!savedError&&draftHasWork&&!durableDraftMatches&&(!savedInvoice||savedAttached)&&<p className="mt-1 text-slate-600">{pausedSnapshot.current===editableSnapshot?'Automatic saving paused until your next edit.':'Saving draft automatically…'} Save draft stores the current invoice in the database without posting a sale or changing stock.</p>}
+            {!savedBusy&&!savedError&&cart.length>0&&draftHasWork&&!durableDraftMatches&&(!savedInvoice||savedAttached)&&<p className="mt-1 text-slate-600">{pausedSnapshot.current===editableSnapshot?'Automatic saving paused until your next edit.':'Saving draft automatically…'} Save draft stores the current invoice in the database without posting a sale or changing stock.</p>}
           </div>
           {/* Cart Header */}
           <div className={`bill-columns shrink-0 grid gap-2 text-xs font-semibold text-slate-600 border-b border-slate-200 pb-2 mb-2 ${wideInvoice ? (wholesaleLayout ? "2xl:grid-cols-[minmax(0,1fr)_75px_80px_75px_55px_65px_95px]" : "lg:grid-cols-[minmax(0,1fr)_110px_105px_100px_75px_90px_115px]") : "grid-cols-1"}`}>
@@ -2416,10 +2558,10 @@ export default function POSView({
             })}
 
             {cart.length === 0 && (
-              <div className="py-8 text-center text-slate-400 flex flex-col items-center justify-center border border-dashed border-slate-100 rounded-xl">
+              <div className="py-8 text-center text-slate-600 flex flex-col items-center justify-center border border-dashed border-slate-200 rounded-xl">
                 <ShoppingCart className="w-8 h-8 text-slate-200" />
                 <p className="text-xs font-semibold mt-1">No invoice items yet</p>
-                <p className="text-[10px] text-slate-500 mt-1">Search or browse products to add invoice lines</p>
+                <p className="text-xs text-slate-600 mt-1">Choose a product to start this invoice.</p>
               </div>
             )}
           </div>
@@ -2427,7 +2569,7 @@ export default function POSView({
         {currentStockIssue && <div role="alert" className="shrink-0 mb-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"><strong>Stock correction required:</strong> {currentStockIssue}</div>}
         <div className="bill-total shrink-0 border-t border-slate-200 bg-white pt-2 lg:flex lg:items-center lg:gap-4">
           <div className="flex flex-1 items-center justify-between gap-3 pb-2 lg:pb-0">
-            <div><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Draft invoice · {cart.length} {cart.length === 1 ? "line" : "lines"}</p>
+            <div><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{cart.length?<>{'Draft invoice · '}{cart.length} {cart.length === 1 ? "line" : "lines"}</>:'Invoice total'}</p>
               <strong id="pos-total-price" className="text-xl font-bold text-slate-900">{formatMoney(total)}</strong></div>
             <span role="status" className={'rounded-lg px-3 py-1.5 text-[11px] font-semibold '+(durableDraftMatches&&!checkoutUncertain&&!savedBusy&&!savedError?'bg-emerald-50 text-emerald-800':'bg-slate-100 text-slate-700')}>{draftStatusText}</span>
           </div>
@@ -2456,20 +2598,21 @@ export default function POSView({
           <form noValidate onSubmit={event=>{event.preventDefault();if(pickerPlan)addSelectedUnits();}} className="flex max-h-[90dvh] flex-col overflow-hidden">
             <header className="shrink-0 flex items-start justify-between bg-[#182a45] p-4 text-white"><div><p className="text-xs font-semibold text-amber-300">{activeShopName} · SELLING UNITS</p><h3 className="mt-1 text-lg font-bold">{pickerProduct.name}</h3><p className="text-xs text-slate-300">{pickerProduct.sku} · Enter Box and Piece quantities together.</p></div><button type="button" aria-label="Close selling unit selection" onClick={()=>setUnitPickerProductId(null)}><X className="h-5 w-5"/></button></header>
             <div className="min-h-0 flex-1 overflow-y-auto space-y-3 p-4">
-              <div className="rounded-lg bg-slate-100 p-3 text-sm">Enter only the quantities needed. Box and Piece share one stock balance; limits update as you type.</div>
+              <div className="rounded-lg bg-slate-100 p-3 text-sm"><strong>{billingMode?modeLabel+' prices':'Item prices'}</strong> · Enter one or more quantities. All units share the same stock.
+                <div>{priceShortcut(pickerProduct,pickerProduct,true)}</div></div>
               <div className="grid gap-2 sm:grid-cols-2">{[...pickerProduct.sharedStockUnits.units].sort((a,b)=>b.baseUnits-a.baseUnits).map((u,index)=>{
                 const available=sharedUnitSelectionLimit(pickerProduct.sharedStockUnits!,pickerProduct.quantity,pickerExisting,pickerQuantities,u.id);
                 return <div key={u.id} className="rounded-xl border border-slate-200 p-3 space-y-2">
-                  <div><strong>{u.label}</strong><p className="text-xs text-slate-600">{u.baseUnits} {pickerProduct.sharedStockUnits?.baseUnit} per unit · {available} available for this selection</p><p className="font-semibold">{catalogLabel(u)}</p></div>
-                  <label className="block text-sm font-semibold">Quantity ({u.label})<input autoFocus={index===0} type="number" min="0" max={available} step="1" value={pickerQuantities[u.id] ?? ''} placeholder="0" onChange={e=>setPickerQuantities(old=>({...old,[u.id]:e.target.value}))} className="mt-1 w-full rounded-lg border p-2"/></label>
-                  <div className="flex gap-1">{[1,2,5].filter(q=>q<=available).map(q=><button key={q} type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:String(q)}))} className="rounded border px-2 py-1 text-xs">{q}</button>)}<button type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:'0'}))} className="rounded border px-2 py-1 text-xs">Clear</button></div>
+                  <div><strong>{u.label}</strong><p className="text-xs text-slate-600">{u.baseUnits} {pickerProduct.sharedStockUnits?.baseUnit} per unit · {available} available for this selection</p><p className={missingRate(u)?'mt-1 text-sm font-semibold text-amber-900':'font-semibold'}>{catalogLabel(u)}</p></div>
+                  <label className="block text-sm font-semibold">Quantity ({u.label})<input autoFocus={index===0} disabled={missingRate(u)} type="number" min="0" max={available} step="1" value={pickerQuantities[u.id] ?? ''} placeholder="0" onChange={e=>setPickerQuantities(old=>({...old,[u.id]:e.target.value}))} className="mt-1 w-full rounded-lg border p-2"/></label>
+                  <div className="flex gap-1">{[1,2,5].filter(q=>q<=available).map(q=><button disabled={missingRate(u)} key={q} type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:String(q)}))} className="rounded border px-2 py-1 text-xs disabled:opacity-40">{q}</button>)}<button type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:'0'}))} className="rounded border px-2 py-1 text-xs">Clear</button></div>
                   {!billingMode&&isAdminSeller&&(u.wholesalePrice!==undefined||u.dealerPrice!==undefined)&&<label className="block text-xs font-semibold">Price tier<select value={pickerTiers[u.id]??'standard'} onChange={e=>{setPickerTiers(old=>({...old,[u.id]:e.target.value as SellingPriceTier}));setPickerRates(old=>({...old,[u.id]:''}));}} className="mt-1 w-full rounded-lg border p-2"><option value="standard">Standard · {catalogLabel(u)}</option>{u.wholesalePrice!==undefined&&<option value="wholesale">Wholesale · {formatMoney(u.wholesalePrice)}</option>}{u.dealerPrice!==undefined&&<option value="dealer">Dealer · {formatMoney(u.dealerPrice)}</option>}</select></label>}
                   {!billingMode&&isAdminSeller&&<label className="block text-xs font-semibold">Custom rate (optional)<input type="number" min="0.01" step="0.01" value={pickerRates[u.id] ?? ''} placeholder={String(u.sellingPrice)} onChange={e=>{setPickerRates(old=>({...old,[u.id]:e.target.value}));setPickerTiers(old=>({...old,[u.id]:'standard'}));}} className="mt-1 w-full rounded-lg border p-2"/></label>}
                   <p className="text-sm font-semibold text-right">{formatMoney(pickerPlan?.lines.find(line=>line.unit.id===u.id)?.amount ?? 0)}</p>
                 </div>;
               })}</div>
               {isAdminSeller&&Object.values(pickerRates as Record<string,string>).some(rate=>typeof rate==='string'&&rate.trim()!=='')&&<label className="block text-xs font-semibold">Reason for custom rate (optional)<input maxLength={250} value={pickerPriceReason} onChange={e=>setPickerPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-2" placeholder="Customer agreed price"/></label>}
-              {pickerError&&<p role="alert" className="text-sm text-rose-700">{pickerError}</p>}
+              {pickerError&&pickerError!=='Enter at least one quantity.'&&<p role="alert" className="text-sm text-rose-700">{pickerError}</p>}
               {pickerPlan&&<div className="rounded-lg bg-slate-100 p-3 text-sm space-y-1"><p>Stock deduction: <strong>{pickerPlan.required} {pickerProduct.sharedStockUnits.baseUnit}</strong></p><p>Remaining after addition: <strong>{pickerPlan.remaining} {pickerProduct.sharedStockUnits.baseUnit}</strong></p></div>}
             </div>
             <footer className="shrink-0 border-t p-3 bg-white space-y-2"><div className="flex justify-between font-semibold"><span>Line subtotal before discounts</span><strong>{formatMoney(pickerPlan?.total ?? 0)}</strong></div><button type="submit" disabled={!pickerPlan||isSubmitting||checkoutUncertain} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Add to invoice{pickerPlan?' · '+pickerPlan.lines.length+' unit line(s)':''}</button><p className="text-xs text-slate-500">Each selling unit is recorded on a separate invoice line. Enter to add · Esc to cancel.</p></footer>
@@ -2525,7 +2668,7 @@ export default function POSView({
             </header>
             <div className="px-4 py-4">
               <label htmlFor="pos-description-input" className="mb-2 block text-xs font-semibold text-slate-700">
-                Description shown below the item name on the A4 invoice
+                Description shown below the item name on the printed invoice
               </label>
               <textarea id="pos-description-input" rows={3} maxLength={250} value={descriptionDraft}
                 onChange={event => setDescriptionDraft(event.target.value)}
@@ -2628,7 +2771,7 @@ export default function POSView({
                   if(setupDialog === 'customer'){
                     const buyer=customers.find(c=>c.id===draftCustomerId && c.shopId===taxConfig.activeShopId && c.id!=='cust-walkin');
                     if(!buyer)return;
-                    if(buyer.id!==selectedCustomer.id&&buyer.billingMode&&!await switchMode(buyer.billingMode))return;
+                    if(buyer.billingMode&&(buyer.id!==selectedCustomer.id||!billingMode)&&!await switchMode(buyer.billingMode))return;
                     if(buyer.id!==selectedCustomer.id){setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();}
                     setSelectedCustomer(buyer);
                   } else {
@@ -2649,33 +2792,95 @@ export default function POSView({
         <div id="pos-review-backdrop" className="fixed inset-0 z-[1000] flex items-center justify-center overflow-hidden bg-slate-950/60 p-3 sm:p-5">
           <section id="pos-review-dialog" tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="pos-review-title"
             className="flex max-h-full w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-            <header className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 px-4 py-2 sm:px-5">
-              <div><p className="text-[10px] font-semibold uppercase tracking-wider text-indigo-600">Final review · no invoice saved yet</p>
-                <h2 id="pos-review-title" className="text-lg font-bold text-slate-900">Review & issue invoice</h2>
-                <p className="mt-0.5 text-xs text-slate-600">{walkIn?'Walk-in Customer':selectedCustomer.name} · {billingMode||'Item prices'} · {activeSalesReps.find(rep => rep.id === selectedSalesRepId)?.name || (retail?'Counter sale':'Representative not selected')}</p></div>
+            <header className="review-header">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 id="pos-review-title">Review & issue invoice</h2>
+                  <span className="review-badge"><span className="sr-only">Final review · no invoice saved yet</span>Unsaved</span>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-600">{walkIn?'Walk-in Customer':selectedCustomer.name} · {billingMode?billingMode[0].toUpperCase()+billingMode.slice(1):'Item prices'} · {activeSalesReps.find(rep => rep.id === selectedSalesRepId)?.name || (retail?'Counter sale':'Representative not selected')}</p></div>
+              <div className="review-total" aria-live="polite" aria-atomic="true">
+                Invoice total<strong>{formatMoney(total)}</strong>
+              </div>
               <button type="button" aria-label="Close payment review" disabled={isSubmitting} onClick={() => setIsReviewOpen(false)}
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"><X className="h-5 w-5"/></button>
             </header>
-            <div className="min-h-0 flex-1 overflow-y-auto lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:overflow-hidden overscroll-contain">
-              <div className="min-w-0 p-3 sm:p-4 lg:overflow-y-auto overscroll-contain lg:border-r lg:border-slate-200">
-              <div className="rounded-lg border border-slate-200 bg-white p-3">
-                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-600">Invoice items ({cart.length} lines)</p>
-                <div className="grid grid-cols-[minmax(0,1fr)_48px_36px_85px_95px] gap-2 border-b border-slate-200 pb-2 text-[10px] font-semibold text-slate-500"><span>Product / description</span><span>U/M</span><span className="text-right">Qty</span><span className="text-right">Rate</span><span className="text-right">Amount</span></div>
+            <div className="review-body" data-detailed={extraPaymentFields}>
+              <section className="review-bill" aria-label="Invoice details">
+                <h3>Invoice items <span className="review-count">{cart.length}</span></h3>
+                <div className="review-items" tabIndex={cart.length>1?0:undefined} role="region" aria-label="Invoice lines">
+                <div className="review-line review-columns"><span>Product / description</span><span>U/M</span><span className="text-right">Qty</span><span className="text-right">Rate</span><span className="text-right">Amount</span></div>
                 <div className="divide-y divide-slate-100">
                   {cart.map(item => {
                     const line = getLinePricing(item);
-                    return <div key={getCartKey(item)} className="grid grid-cols-[minmax(0,1fr)_48px_36px_85px_95px] items-start gap-2 py-2 text-xs text-slate-700">
+                    return <div key={getCartKey(item)} className="review-line review-product">
                       <span className="min-w-0 flex-1">
                         <span className="block break-words font-semibold">{item.product.name}{item.product.saleRules?.measure?' · '+measuredLabel(item.product.saleRules.measure,item.quantity):''}</span>
-                        {line.percentDiscount>0&&<span>{line.percentDiscount}% off</span>}
+                        {item.variantName&&<span className="block">{item.variantName}</span>}
+                        {line.lineDiscountTotal>0&&<span className="text-emerald-800">−{formatMoney(line.lineDiscountTotal)} discount</span>}
                         {item.invoiceDescription && <span className="mt-0.5 block break-words text-[11px] text-slate-500">{item.invoiceDescription}</span>}
                       </span>
                       <span className="break-words">{item.product.saleRules?.measure?measures[item.product.saleRules.measure].base:item.product.sharedStockUnits?.units.find(u=>u.id===item.sellingUnitId)?.label || (item.variantUnit && item.variantUnit!=='Unit' ? item.variantUnit : inferUnitLabel(item.product.name))}</span><span className="text-right tabular-nums">{item.quantity}</span><span className="text-right tabular-nums">{formatMoney(Number(item.customUnitPrice ?? item.unitPrice ?? item.product.sellingPrice))}</span><strong className="text-right tabular-nums">{formatMoney(line.lineTotal)}</strong>
                     </div>;
                   })}
                 </div>
+                </div>
+                <div className="review-breakdown">
+                  <div><span>Items total</span><strong>{formatMoney(grossSubtotal)}</strong></div>
+                  {itemDiscountTotal>0&&<>
+                    <div className="text-emerald-800"><span>Item discounts</span><strong>−{formatMoney(itemDiscountTotal)}</strong></div>
+                    <div><span>Subtotal</span><strong>{formatMoney(subtotal)}</strong></div>
+                  </>}
+                  {taxConfig.taxRate>0&&<div><span>Sales tax ({taxConfig.taxRate}%)</span><strong>{formatMoney(tax)}</strong></div>}
+                </div>
+            {/* One invoice-level discount: switch between fixed rupees and percentage. */}
+            <div className="review-discount" id="pos-invoice-discount">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="pos-cart-discount-input" className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                  <Ticket className="h-4 w-4 text-indigo-600" /> Invoice discount
+                </label>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" role="group" aria-label="Invoice discount type">
+                  <button type="button" id="pos-discount-amount"
+                    aria-pressed={discountMode === 'amount'} onClick={() => {if(discountMode!=='amount'){setDiscountMode('amount');setDiscountInput('0');}}}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold ${discountMode === 'amount' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
+                    {currencySymbol} Fixed
+                  </button>
+                  <button type="button" id="pos-discount-percent"
+                    aria-pressed={discountMode === 'percent'} onClick={() => {if(discountMode!=='percent'){setDiscountMode('percent');setDiscountInput('0');}}}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold ${discountMode === 'percent' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
+                    Percent %
+                  </button>
+                </div>
               </div>
-              <div className="mt-3">          {isWholesaleShop && (
+              <div className="review-discount-field">
+                <input id="pos-cart-discount-input" type="number" min="0" step="0.01"
+                  max={discountMode === 'percent' ? 100 : subtotal}
+                  value={discountInput}
+                  onChange={e => setDiscountInput(e.target.value)}
+                  className="min-w-0 w-32 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold tabular-nums outline-none focus:border-indigo-500"
+                  aria-label={discountMode === 'percent' ? 'Invoice discount percentage' : 'Invoice discount amount in rupees'}/>
+                <span className="text-xs text-slate-600">
+                  {discountMode === 'percent' ? `${Math.min(100,normalizedDiscountInput)}% = ` : 'Applied '}
+                  <strong className="font-mono text-emerald-700">{formatMoney(cashDiscount)}</strong>
+                </span>
+              </div>
+              {normalizedDiscountInput > (discountMode === 'percent' ? 100 : subtotal) && (
+                <p role="status" className="text-xs text-amber-800">
+                  Discount is limited to {discountMode === 'percent' ? '100%' : 'the item subtotal'}.
+                </p>
+              )}
+            </div>
+
+          {isAdminSeller&&subtotal-cashDiscount<sumMoney(cart.map(line=>moneyTimesQuantity(line.unitCostPrice??line.product.costPrice,line.quantity)))&&
+            <p role="alert" className="rounded-lg bg-red-50 p-2 text-sm font-semibold text-red-800">Below cost after discounts. Check prices before confirming.</p>}
+          {minimumLines.length>0&&<div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">
+            Below minimum · {minimumLines.map(l=>l.product.name).join(', ')}
+            {currentRole==='Super Admin'?<label className="block">Owner approval reason<input required maxLength={250} className="mt-1 w-full rounded border p-2"
+              value={wholesaleMetaDraft.minimumReason||''} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,minimumReason:e.target.value})}/></label>:<p>Raise the price or request owner approval.</p>}
+          </div>}
+                {extraPaymentFields&&creditReview}
+                <div className="review-extras">
+                  {isWholesaleShop && (
             <details className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
               <summary className="cursor-pointer text-[11px] font-semibold text-amber-800">
                 Delivery, transport and warranty details (optional)
@@ -2763,20 +2968,24 @@ export default function POSView({
             </details>
           )}
 
-</div>
-              </div>
-        {/* Payment and invoice totals */}
-        <div className="min-w-0 space-y-2 bg-slate-50/60 p-3 sm:p-4 lg:overflow-y-auto overscroll-contain">
-          <h3 className="text-sm font-bold text-slate-900">Invoice & payment arrangement</h3>
-                    {/* Payment Method Selector Grid */}
-          <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-4">
-            {[
+                  {isAdminSeller&&<details className="rounded-lg border p-3 text-sm"><summary className="cursor-pointer font-semibold">Enter a handwritten bill {wholesaleMetaDraft.paperReference||''}</summary>
+            <p className="my-2 text-xs">For a sale missing from ARS. Stock and payment post today. The paper date is kept separately.</p>
+            <label>Paper reference<input className="my-1 w-full rounded border p-2" maxLength={64} value={wholesaleMetaDraft.paperReference||''} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,paperReference:e.target.value})}/></label>
+            <label>Original date<input type="date" max={reportDay(new Date())} className="mt-1 w-full rounded border p-2" value={wholesaleMetaDraft.paperDate||''} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,paperDate:e.target.value})}/></label>
+          </details>}
+                </div>
+                {effectivePrintFormat==='a4'&&epson.control}
+              </section>
+              <section className="review-payment" aria-label="Invoice & payment arrangement">
+                <h3>Payment method</h3>
+                <div className="review-methods" role="group" aria-label="Choose payment method">
+                  {[
               { id: 'Credit Account', label: 'Pay later', icon: BookUser },
-              { id: 'Cash', label: 'Paid cash', icon: DollarSign },
+              { id: 'Cash', label: 'Paid cash', icon: Banknote },
               { id: 'Credit Card', label: 'Card', icon: CreditCard },
               { id: 'QR Code', label: 'QR Pay', icon: QrCode },
-              { id: 'Bank Transfer', label: 'Bank transfer', icon: DollarSign },
-              ...(managerFinancialPosting?[{id:'Cheque',label:'Cheque',icon:BookUser},{id:'Mixed',label:'Mixed payment',icon:DollarSign}]:[]),
+              { id: 'Bank Transfer', label: 'Bank transfer', icon: Landmark },
+              ...(managerFinancialPosting?[{id:'Cheque',label:'Cheque',icon:FileCheck2},{id:'Mixed',label:'Mixed payment',icon:Split}]:[]),
             ].filter(pm=>!walkIn||!['Credit Account','Cheque','Mixed'].includes(pm.id)).filter(pm=>!managerFinancialPosting||['Credit Account','Cash','Bank Transfer','Cheque','Mixed'].includes(pm.id)).map((pm) => {
               const Icon = pm.icon;
               const isSel = pm.id==='Mixed'?mixedCheckout:pm.id==='Cheque'?directCheque&&!mixedCheckout:paymentMethod===pm.id&&!directCheque&&!mixedCheckout;
@@ -2794,46 +3003,16 @@ export default function POSView({
                     setPaymentMethod(pm.id==='Cheque'||pm.id==='Mixed'?'Credit Account':pm.id as any);
 
                   }}
-                  className={`py-1.5 rounded-lg text-xs font-sans font-medium flex items-center justify-center gap-1 border transition-all ${
-                    isSel
-                      ? 'bg-indigo-600 text-white border-indigo-600 font-bold shadow-xs'
-                      : 'bg-white text-slate-600 border-slate-250 hover:bg-slate-50'
-                  }`}
+                  type="button" className="review-method"
                 >
-                  <Icon className="w-3.5 h-3.5" />
-                  {pm.label}
+                  <Icon size={17} aria-hidden="true"/>
+                  <span>{pm.label}</span>
                 </button>
               );
             })}
-          </div>
-
-
-          {mixedCheckout&&<fieldset disabled={isSubmitting||checkoutUncertain} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><legend className="font-semibold px-1">Confirmed immediate payments</legend>
-            <div className="grid grid-cols-2 gap-2"><label>Cash received (LKR)<input type="number" min="0" step="0.01" value={mixedCash} onChange={e=>setMixedCash(e.target.value)} className="w-full rounded border p-2"/></label><label>Bank transfer (LKR)<input type="number" min="0" step="0.01" value={mixedBank} onChange={e=>setMixedBank(e.target.value)} className="w-full rounded border p-2"/></label></div>
-            {Number(mixedCash)>0&&<label className="block">Cash receiving account *<select value={mixedCashAccount} onChange={e=>setMixedCashAccount(e.target.value)} className="w-full rounded border p-2"><option value="">Select cash account</option>{invoiceAccounts.filter(a=>a.active&&a.kind==='Office Cash').map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
-            {Number(mixedBank)>0&&<label className="block">Bank receiving account *<select value={mixedBankAccount} onChange={e=>setMixedBankAccount(e.target.value)} className="w-full rounded border p-2"><option value="">Select bank account</option>{invoiceAccounts.filter(a=>a.active&&a.kind==='Bank').map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
-            {invoiceAccountsLoading&&<p>Loading receiving accounts…</p>}{invoiceAccountsError&&<p role="alert" className="text-rose-700">{invoiceAccountsError}</p>}
-            <label className="flex items-center gap-2"><input type="checkbox" checked={chequeSelected} onChange={e=>{setChequeSelected(e.target.checked);setMultipleChequeAmounts(true);}}/>Include pending cheques</label>
-            <p>Immediate funds: <strong>{formatMoney(immediatePreview)}</strong></p><p>Outstanding at issue: <strong>{formatMoney(newOutstanding)}</strong></p>{invalidMixed&&<p role="alert" className="text-rose-700">{mixedError}</p>}
-          </fieldset>}
-          {directCheque&&<fieldset disabled={isSubmitting||checkoutUncertain} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><legend className="font-semibold px-1">Pending cheque details</legend>
-          <p>No bank funds until cleared. Received date: {creditToday}</p>
-          <label className="flex items-center gap-2"><input type="checkbox" disabled={mixedCheckout} checked={multipleChequeAmounts} onChange={e=>{const enabled=e.target.checked;setMultipleChequeAmounts(enabled);if(!enabled)setChequeRows(old=>[{...old[0],amount:''}]);else setChequeRows(old=>old.map((row,i)=>({...row,amount:i===0&&!row.amount?total.toFixed(2):row.amount})));}}/>Enter individual cheque amounts / remaining credit</label>
-          {chequeRows.map((row,index)=><section key={index} className="rounded-lg border p-2 space-y-2"><div className="flex justify-between items-center"><strong>Cheque {index+1}</strong>{chequeRows.length>1&&<button type="button" className="text-rose-700" onClick={()=>setChequeRows(old=>old.filter((_,i)=>i!==index))}>Remove</button>}</div><div className="grid grid-cols-2 gap-2">{([{key:'chequeNumber',label:'Cheque number',max:80},{key:'issuingBank',label:'Issuing bank',max:120},{key:'drawerName',label:'Drawer name',max:160}] as const).map(field=><label key={field.key} className="block font-medium">{field.label} *<input required maxLength={field.max} value={row[field.key]} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,[field.key]:e.target.value}:r))} className="w-full rounded border p-2"/></label>)}<label>Cheque date *<input required type="date" min={creditToday} max="9999-12-31" value={row.dueDate} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,dueDate:e.target.value}:r))} className="w-full rounded border p-2"/></label>{multipleChequeAmounts?<label>Amount (LKR) *<input type="number" min="0.01" step="0.01" required value={row.amount} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,amount:e.target.value}:r))} className="w-full rounded border p-2"/></label>:<p>Amount: <strong>{formatMoney(total)}</strong></p>}<label>Note<input maxLength={500} value={row.note} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,note:e.target.value}:r))} className="w-full rounded border p-2"/></label></div></section>)}
-          {multipleChequeAmounts&&<button type="button" disabled={chequeRows.length>=20} className="rounded border px-3 py-2" onClick={()=>setChequeRows(old=>[...old,blankCheque()])}>+ Add cheque</button>}
-          <p>Pending cheques: <strong>{formatMoney(chequePendingCents/100)}</strong></p><p>Other credit: <strong>{formatMoney(chequeCreditRemainder)}</strong></p>{invalidCheque&&<p role="alert" className="text-rose-700">{chequeError}</p>}</fieldset>}
-          {isAdminSeller&&subtotal-cashDiscount<sumMoney(cart.map(line=>moneyTimesQuantity(line.unitCostPrice??line.product.costPrice,line.quantity)))&&
-            <p role="alert" className="rounded-lg bg-red-50 p-2 text-sm font-semibold text-red-800">Below cost after discounts. Check prices before confirming.</p>}
-          {minimumLines.length>0&&<div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">
-            Below minimum · {minimumLines.map(l=>l.product.name).join(', ')}
-            {currentRole==='Super Admin'?<label className="block">Owner approval reason<input required maxLength={250} className="mt-1 w-full rounded border p-2"
-              value={wholesaleMetaDraft.minimumReason||''} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,minimumReason:e.target.value})}/></label>:<p>Raise the price or request owner approval.</p>}
-          </div>}
-          {isAdminSeller&&<details className="rounded-lg border p-3 text-sm"><summary className="cursor-pointer font-semibold">Enter a handwritten bill {wholesaleMetaDraft.paperReference||''}</summary>
-            <p className="my-2 text-xs">For a sale missing from ARS. Stock and payment post today. The paper date is kept separately.</p>
-            <label>Paper reference<input className="my-1 w-full rounded border p-2" maxLength={64} value={wholesaleMetaDraft.paperReference||''} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,paperReference:e.target.value})}/></label>
-            <label>Original date<input type="date" max={reportDay(new Date())} className="mt-1 w-full rounded border p-2" value={wholesaleMetaDraft.paperDate||''} onChange={e=>setWholesaleMetaDraft({...wholesaleMetaDraft,paperDate:e.target.value})}/></label>
-          </details>}
+                </div>
+                {!extraPaymentFields&&creditReview}
+                {paymentMethod!=='Credit Account'&&<p className="review-paid">Amount to collect · <strong>{formatMoney(total)}</strong>. Save only after receiving payment.</p>}
           {billingMode&&paymentMethod==='Cash'&&<div className="rounded-xl border bg-white p-3 text-sm">
             <label>Cash received (Rs.)<input type="number" min={total} step="0.01" inputMode="decimal"
               disabled={isSubmitting||checkoutUncertain} placeholder={total.toFixed(2)+' (exact)'} className="mt-1 w-full rounded border p-2"
@@ -2841,98 +3020,42 @@ export default function POSView({
             <p aria-live="polite" className="mt-2 font-semibold">{tenderError||'Change due · '+formatMoney(tender.change)}</p>
           </div>}
           {needsInvoiceAccount&&<div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><label className="block font-semibold" htmlFor="invoice-financial-account">Received into *</label><select id="invoice-financial-account" required value={invoiceAccountId} disabled={invoiceAccountsLoading||isSubmitting||checkoutUncertain} onChange={e=>setInvoiceAccountId(e.target.value)} className="w-full rounded border border-slate-300 p-2"><option value="">{invoiceAccountsLoading?'Loading accounts…':'Select receiving account'}</option>{matchingInvoiceAccounts.map(a=><option key={a.id} value={a.id}>{a.name} · {formatMoney(a.balance)}</option>)}</select>{invoiceAccountsError&&<p role="alert" className="text-red-700">{invoiceAccountsError}</p>}{!invoiceAccountsLoading&&!invoiceAccountsError&&!matchingInvoiceAccounts.length&&<p className="text-amber-800">Create a matching account in Accounting first, or choose Pay later if payment has not been received.</p>}{selectedInvoiceAccount&&<p>Estimated balance after receipt: <strong>{formatMoney(selectedInvoiceAccount.balance+total)}</strong></p>}</div>}
-          {!walkIn&&managerFinancialPosting&&taxConfig.activeShopId&&selectedCustomer.id!=='cust-walkin'&&paymentMethod==='Credit Account'&&
-            <CreditWarning token={authToken} shop={taxConfig.activeShopId} customer={selectedCustomer.id}/>}
-                        {paymentMethod === 'Credit Account' && (
-                <div role="status"  className={`mb-3 rounded-lg border px-3 py-2 text-xs ${creditAccountAllowed?'border-amber-200 bg-amber-50 text-amber-900':'border-rose-200 bg-rose-50 text-rose-800'}`}>
-                  {creditLimit <= 0 ? 'No new credit. Set a positive limit in Customers or choose a fully paid sale.'
-                    : creditExceeded ? `Credit limit exceeded by ${formatMoney(roundMoney(projectedCreditBalance-creditLimit))}. Available before this sale: ${formatMoney(Math.max(0,roundMoney(creditLimit-currentCreditBalance)))}.`
-                    : `Invoice will be posted to customer credit. New balance: ${formatMoney(projectedCreditBalance)} / ${formatMoney(creditLimit)}.`}
-                </div>
-              )}
-
-          {activeCreditTerms&&<fieldset disabled={isSubmitting||checkoutUncertain} className="rounded-xl border border-slate-200 p-3 space-y-2 text-xs"><legend className="font-semibold px-1">Agreed payment terms (optional)</legend><label className="block font-semibold" htmlFor="credit-due-date">Payment due date</label><input id="credit-due-date" type="date" min={creditToday} max="9999-12-31" value={creditDueDate} onChange={e=>{setCreditDueDate(e.target.value);if(!e.target.value)setCreditEvidence('');}} className="w-full rounded border border-slate-300 p-2"/><label className="block font-semibold" htmlFor="credit-evidence">Payment agreement reference {creditDueDate?'*':''}</label><input id="credit-evidence" value={creditEvidence} maxLength={500} disabled={!creditDueDate||isSubmitting||checkoutUncertain} onChange={e=>setCreditEvidence(e.target.value)} placeholder="Agreed with customer / order reference" className="w-full rounded border border-slate-300 p-2"/><p className="text-slate-500">Leave blank if no due date has been agreed. {mixedCheckout?'Terms apply to the remaining debt.':'No money is collected now.'}</p>{invalidCreditTerms&&<p role="alert" className="text-rose-700">Enter a valid due date and agreement reference.</p>}</fieldset>}
-
-          <div className="space-y-1.5 text-xs text-slate-600 font-sans">
-            <div className="flex justify-between">
-              <span>Items Total</span>
-              <span className="font-mono">{formatMoney(grossSubtotal)}</span>
+          {mixedCheckout&&<fieldset disabled={isSubmitting||checkoutUncertain} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><legend className="font-semibold px-1">Confirmed immediate payments</legend>
+            <div className="grid grid-cols-2 gap-2"><label>Cash received (LKR)<input type="number" min="0" step="0.01" value={mixedCash} onChange={e=>setMixedCash(e.target.value)} className="w-full rounded border p-2"/></label><label>Bank transfer (LKR)<input type="number" min="0" step="0.01" value={mixedBank} onChange={e=>setMixedBank(e.target.value)} className="w-full rounded border p-2"/></label></div>
+            <div className="review-accounts">
+            {Number(mixedCash)>0&&<label className="block">Cash receiving account *<select value={mixedCashAccount} onChange={e=>setMixedCashAccount(e.target.value)} className="w-full rounded border p-2"><option value="">Select cash account</option>{invoiceAccounts.filter(a=>a.active&&a.kind==='Office Cash').map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
+            {Number(mixedBank)>0&&<label className="block">Bank receiving account *<select value={mixedBankAccount} onChange={e=>setMixedBankAccount(e.target.value)} className="w-full rounded border p-2"><option value="">Select bank account</option>{invoiceAccounts.filter(a=>a.active&&a.kind==='Bank').map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
             </div>
+            {invoiceAccountsLoading&&<p>Loading receiving accounts…</p>}{invoiceAccountsError&&<p role="alert" className="text-rose-700">{invoiceAccountsError}</p>}
+            <label className="flex items-center gap-2"><input type="checkbox" checked={chequeSelected} onChange={e=>{setChequeSelected(e.target.checked);setMultipleChequeAmounts(true);}}/>Include pending cheques</label>
+            <div className="review-split"><span>Received now <strong>{formatMoney(immediatePreview)}</strong></span><span>Outstanding at issue <strong>{formatMoney(newOutstanding)}</strong></span></div>{invalidMixed&&(!mixedCash&&!mixedBank
+              ?<p className="text-slate-600">Enter the cash or bank amount received now.</p>
+              :<p role="alert" className="text-rose-700">{mixedError}</p>)}
+          </fieldset>}
+          {directCheque&&<fieldset disabled={isSubmitting||checkoutUncertain} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><legend className="font-semibold px-1">Pending cheque details</legend>
+          <p>{mixedCheckout?'Pending cheques remain outstanding until cleared.':'The invoice remains fully outstanding until payments clear.'} Received <time className="whitespace-nowrap">{creditToday}</time>.</p>
+          {!mixedCheckout&&<label className="flex items-center gap-2"><input type="checkbox" checked={multipleChequeAmounts} onChange={e=>{const enabled=e.target.checked;setMultipleChequeAmounts(enabled);if(!enabled)setChequeRows(old=>[{...old[0],amount:''}]);else setChequeRows(old=>old.map((row,i)=>({...row,amount:i===0&&!row.amount?total.toFixed(2):row.amount})));}}/>Split the amount or add more cheques</label>}
+          {chequeRows.map((row,index)=><section key={index} className="review-cheque rounded-lg border p-2 space-y-2">{multipleChequeAmounts&&<div className="flex justify-between items-center"><strong>Cheque {index+1}</strong>{chequeRows.length>1&&<button type="button" className="text-rose-700" onClick={()=>setChequeRows(old=>old.filter((_,i)=>i!==index))}>Remove</button>}</div>}<div className="grid grid-cols-2 gap-2">{([{key:'chequeNumber',label:'Cheque number',max:80},{key:'issuingBank',label:'Issuing bank',max:120},{key:'drawerName',label:'Drawer name',max:160}] as const).map(field=><label key={field.key} className="block font-medium">{field.label} *<input required maxLength={field.max} value={row[field.key]} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,[field.key]:e.target.value}:r))} className="w-full rounded border p-2"/></label>)}<label>Cheque date *<input required type="date" min={creditToday} max="9999-12-31" value={row.dueDate} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,dueDate:e.target.value}:r))} className="w-full rounded border p-2"/></label>{multipleChequeAmounts?<label>Amount (LKR) *<input type="number" min="0.01" step="0.01" required value={row.amount} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,amount:e.target.value}:r))} className="w-full rounded border p-2"/></label>:<p>Amount: <strong>{formatMoney(total)}</strong></p>}<label>Note<input maxLength={500} value={row.note} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,note:e.target.value}:r))} className="w-full rounded border p-2"/></label></div></section>)}
+          {multipleChequeAmounts&&<button type="button" disabled={chequeRows.length>=20} className="rounded border px-3 py-2" onClick={()=>setChequeRows(old=>[...old,blankCheque()])}>+ Add cheque</button>}
+          {multipleChequeAmounts&&<div className="review-split"><span>Pending cheques <strong>{formatMoney(chequePendingCents/100)}</strong></span><span>Other credit <strong>{formatMoney(chequeCreditRemainder)}</strong></span></div>}{invalidCheque&&(chequeRows.some(row=>!row.chequeNumber.trim()||!row.issuingBank.trim()||!row.drawerName.trim()||!row.dueDate)
+            ?<p className="text-slate-600">Complete the required cheque fields to continue.</p>
+            :<p role="alert" className="text-rose-700">{chequeError}</p>)}</fieldset>}
+          {activeCreditTerms&&<details className="review-terms-toggle" open={!extraPaymentFields||!!creditDueDate||!!creditEvidence.trim()}>
+            <summary>Payment terms · {creditDueDate||'optional'}{invalidCreditTerms&&<span className="text-rose-800"> · Check date and reference</span>}</summary>
+            <fieldset disabled={isSubmitting||checkoutUncertain} className="review-terms"><legend className="sr-only">Agreed payment terms</legend>
+            <div><label className="block font-semibold" htmlFor="credit-due-date">Payment due date</label><input id="credit-due-date" type="date" min={creditToday} max="9999-12-31" value={creditDueDate} onChange={e=>{setCreditDueDate(e.target.value);if(!e.target.value)setCreditEvidence('');}} className="w-full rounded border border-slate-300 p-2"/></div>
+            <div><label className="block font-semibold" htmlFor="credit-evidence">Agreement reference {creditDueDate?'*':''}</label><input id="credit-evidence" value={creditEvidence} maxLength={500} disabled={!creditDueDate||isSubmitting||checkoutUncertain} onChange={e=>setCreditEvidence(e.target.value)} placeholder={creditDueDate?'Order or agreement reference':'Choose a due date first'} className="w-full rounded border border-slate-300 p-2"/></div>
+            {invalidCreditTerms&&<p role="alert" className="text-rose-700">Enter a valid due date and agreement reference.</p>}</fieldset>
+          </details>}
 
-            {itemDiscountTotal > 0 && (
-              <div className="flex justify-between text-emerald-600">
-                <span>Item Discounts</span>
-                <span className="font-mono">-{formatMoney(itemDiscountTotal)}</span>
-              </div>
-            )}
-
-            <div className="flex justify-between">
-              <span>Subtotal</span>
-              <span className="font-mono">{formatMoney(subtotal)}</span>
+              </section>
             </div>
-
-            {/* One invoice-level discount: switch between fixed rupees and percentage. */}
-            <div className="rounded-xl border border-slate-200 bg-white p-2 space-y-1.5" id="pos-invoice-discount">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="pos-cart-discount-input" className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                  <Ticket className="h-4 w-4 text-indigo-600" /> Invoice discount
-                </label>
-                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" role="group" aria-label="Invoice discount type">
-                  <button type="button" id="pos-discount-amount"
-                    aria-pressed={discountMode === 'amount'} onClick={() => {setDiscountMode('amount');setDiscountInput('0');}}
-                    className={`rounded-md px-3 py-1.5 text-xs font-semibold ${discountMode === 'amount' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
-                    {currencySymbol} Fixed
-                  </button>
-                  <button type="button" id="pos-discount-percent"
-                    aria-pressed={discountMode === 'percent'} onClick={() => {setDiscountMode('percent');setDiscountInput('0');}}
-                    className={`rounded-md px-3 py-1.5 text-xs font-semibold ${discountMode === 'percent' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
-                    % Percent
-                  </button>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <input id="pos-cart-discount-input" type="number" min="0" step="0.01"
-                  max={discountMode === 'percent' ? 100 : subtotal}
-                  value={discountInput}
-                  onChange={e => setDiscountInput(e.target.value)}
-                  className="min-w-0 w-32 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold tabular-nums outline-none focus:border-indigo-500"
-                  aria-label={discountMode === 'percent' ? 'Invoice discount percentage' : 'Invoice discount amount in rupees'}/>
-                <span className="text-xs text-slate-600">
-                  {discountMode === 'percent' ? `${Math.min(100,normalizedDiscountInput)}% = ` : 'Discount = '}
-                  <strong className="font-mono text-emerald-700">{formatMoney(cashDiscount)}</strong>
-                </span>
-              </div>
-              {normalizedDiscountInput > (discountMode === 'percent' ? 100 : subtotal) && (
-                <p role="status" className="text-xs text-amber-800">
-                  Discount is limited to {discountMode === 'percent' ? '100%' : 'the item subtotal'}.
-                </p>
-              )}
-            </div>
-
-            <div className="flex justify-between text-[11px] text-slate-500">
-              <span>Sales Tax ({taxConfig.taxRate.toFixed(1)}% standard)</span>
-              <span className="font-mono">{currencySymbol}{tax.toFixed(2)}</span>
-            </div>
-
-            <div className="flex justify-between items-center rounded-lg bg-slate-900 px-3 py-2 text-lg font-bold text-white">
-              <span>Total Bill</span>
-              <span className="tabular-nums text-amber-300">{formatMoney(total)}</span>
-            </div>
-
-            {effectivePrintFormat==='a4'&&epson.control}
-            <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
-              {mixedCheckout?<><strong>Actual funds received: {formatMoney(immediatePreview)}</strong><p>Pending cheques: {formatMoney(directCheque?chequePendingCents/100:0)}</p><p>Other credit: {formatMoney(directCheque?chequeCreditRemainder:newOutstanding)}</p><p>Outstanding at issue: <strong>{formatMoney(newOutstanding)}</strong></p></>:directCheque?<><strong>Pending cheques: {formatMoney(chequePendingCents/100)}</strong><p>Other credit: {formatMoney(chequeCreditRemainder)}</p><p className="mt-1">The invoice remains fully outstanding until payments clear. Manage deposit and clearance in Outstandings → Cheques.</p></>:paymentMethod==='Credit Account' ? <><strong>Payment due: {formatMoney(total)}</strong><p className="mt-1">Issue the invoice now and record payments later in the customer account. No cash is collected at this step.</p></> : <><strong>Paid in full: {formatMoney(total)}</strong><p className="mt-1">Select this arrangement only if the full amount has already been received.</p></>}
-            </div>
-          </div>
-
-              </div>
-            </div>
-            <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-3 py-2 sm:px-5">
+            <footer className="review-footer">
               <button type="button" onClick={() => setIsReviewOpen(false)} disabled={isSubmitting}
                 className="rounded-lg border border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Back to invoice</button>
               {billingPaused&&<span role="status" className="text-sm font-semibold text-amber-900">Billing paused. Keep your invoice open and check the connection status.</span>}
                         {/* Checkout Submit Trigger */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="review-actions">
           <button type="button" disabled={!draftCanCheckout||isSubmitting||checkoutUncertain} onClick={()=>void saveEditableDraft()} className="rounded-lg border border-indigo-200 px-4 py-2.5 text-sm font-semibold text-indigo-800 disabled:opacity-40">Save draft</button>
           <button type="button" id="pos-save-only-trigger"
             disabled={!!tenderError||cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
@@ -2955,7 +3078,7 @@ export default function POSView({
               </>
             ) : (
               <>
-                Save & print ({formatMoney(total)})
+                Save & print
               </>
             )}
           </button>
@@ -2982,7 +3105,7 @@ export default function POSView({
               <div className="min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-5">
               <div className="ars-receipt-preview py-2">
                 {effectivePrintFormat === 'a4' && (
-                  <div key={taxConfig.activeShopId + ':' + receiptModel.id}><A4InvoicePreview id={receiptModel.id} request={authFetch} /></div>
+                  <div key={taxConfig.activeShopId + ':' + receiptModel.id + ':' + epson.target?.paper}><A4InvoicePreview continuous={epson.target?.paper==='ARS-240x270'} id={receiptModel.id} request={authFetch} /></div>
                 )}
                 <details key={receiptModel.id} open={effectivePrintFormat !== 'a4'}>
                   <summary className="my-2 cursor-pointer text-sm font-semibold text-slate-700">Transaction details</summary>

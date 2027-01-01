@@ -42,13 +42,26 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string,includeSe
  LEFT JOIN customers c ON c.shop_id=a.shop_id AND c.id=a.customer_id
  LEFT JOIN LATERAL (SELECT SUM(cp.amount) AS paid,MAX(cp.date)::text AS last_payment_date FROM ars_historical_receivable_payments h JOIN customer_credit_payments cp ON cp.shop_id=h.shop_id AND cp.id=h.payment_id WHERE h.shop_id=a.shop_id AND h.bill_id=a.id) p ON TRUE
  WHERE a.shop_id=$1
- ), debts AS (SELECT * FROM invoices UNION ALL SELECT * FROM historical), accounts AS (
- SELECT c.id,c.name,c.credit_balance AS recorded_balance,
- COALESCE((SELECT SUM(q.amount) FROM ars_customer_cheques q WHERE q.shop_id=c.shop_id AND q.customer_id=c.id AND q.status IN ('Received','Deposited')),0) AS pending_cheques,
- COALESCE((SELECT SUM(i.outstanding) FROM invoices i WHERE i.customer_id=c.id),0) AS invoice_balance,
- COALESCE((SELECT SUM(h.outstanding) FROM historical h WHERE h.customer_id=c.id),0) AS historical_balance,
- COALESCE((SELECT p.paid FROM payments p WHERE p.customer_id=c.id AND p.invoice_id IS NULL),0) AS unallocated_payments
- FROM customers c WHERE c.shop_id=$1
+ ), debts AS (SELECT * FROM invoices UNION ALL SELECT * FROM historical),
+ -- Aggregate each shop-scoped dataset once. Joining raw payments and bills
+ -- together would multiply balances when a customer has multiple records.
+ pending_totals AS (
+   SELECT customer_id,SUM(amount) AS pending FROM ars_customer_cheques
+   WHERE shop_id=$1 AND status IN ('Received','Deposited') GROUP BY customer_id
+ ), invoice_totals AS (
+   SELECT customer_id,SUM(outstanding) AS outstanding FROM invoices GROUP BY customer_id
+ ), historical_totals AS (
+   SELECT customer_id,SUM(outstanding) AS outstanding FROM historical GROUP BY customer_id
+ ), accounts AS (
+   SELECT c.id,c.name,c.credit_balance AS recorded_balance,COALESCE(q.pending,0) AS pending_cheques,
+     COALESCE(i.outstanding,0) AS invoice_balance,COALESCE(h.outstanding,0) AS historical_balance,
+     COALESCE(p.paid,0) AS unallocated_payments
+   FROM customers c
+   LEFT JOIN pending_totals q ON q.customer_id=c.id
+   LEFT JOIN invoice_totals i ON i.customer_id=c.id
+   LEFT JOIN historical_totals h ON h.customer_id=c.id
+   LEFT JOIN payments p ON p.customer_id=c.id AND p.invoice_id IS NULL
+   WHERE c.shop_id=$1
  ), lines AS (
  SELECT i.*,q.pending_cheques,today.day-i.invoice_day AS invoice_age,
  CASE WHEN i.due_date IS NULL OR i.outstanding=0 THEN NULL ELSE GREATEST(today.day-i.due_date,0) END AS overdue_days,

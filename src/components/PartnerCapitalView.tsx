@@ -50,10 +50,10 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
  const [profits,setProfits]=useState<ProfitAllocation[]>([]);
  const [audits,setAudits]=useState<OwnershipAudit[]>([]);
  const [agreements,setAgreements]=useState<Agreement[]>([]);
- const [agreementMonth,setAgreementMonth]=useState(()=>new Date().toISOString().slice(0,7));
+ const [agreementMonth,setAgreementMonth]=useState(()=>reportDay(new Date()).slice(0,7));
  const [agreementReference,setAgreementReference]=useState('');
  const [agreementShares,setAgreementShares]=useState<Record<string,string>>({});
- const [profitPeriod,setProfitPeriod]=useState(()=>new Date().toISOString().slice(0,7));
+ const [profitPeriod,setProfitPeriod]=useState(()=>reportDay(new Date()).slice(0,7));
  const [approvedProfit,setApprovedProfit]=useState('');
  const [profitApproval,setProfitApproval]=useState('');
  const [profitNote,setProfitNote]=useState('');
@@ -81,8 +81,8 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
  const [agreementEdited,setAgreementEdited]=useState(false),[profitEdited,setProfitEdited]=useState(false);
  const partnerOperationBlocked=()=>busy||permanentLock.current||registrationLock.current||capitalLock.current||reviewLock.current||reviewBusy||partnerFormOpen||(capitalFormOpen&&!pending)||!!capitalDetail||!!discard.request||agreementEdited||profitEdited||ownershipDirty||ownershipBusy.current;
  useWorkspaceBlocker(partnerOperationBlocked);
- const discardAgreement=()=>{if(busy||permanentLock.current||!window.confirm('Discard unrecorded ownership agreement details? No ownership will change.'))return;setAgreementMonth(new Date().toISOString().slice(0,7));setAgreementReference('');setAgreementShares(Object.fromEntries(partners.filter(p=>p.is_active).map(p=>[p.id,String(p.ownership_percent??'')])));setAgreementEdited(false);};
- const discardProfit=()=>{if(busy||permanentLock.current||!window.confirm('Discard unrecorded profit allocation details? No allocation will be created.'))return;setProfitPeriod(new Date().toISOString().slice(0,7));setApprovedProfit('');setProfitApproval('');setProfitNote('');setProfitEdited(false);};
+ const discardAgreement=()=>{if(busy||permanentLock.current||!window.confirm('Discard unrecorded ownership agreement details? No ownership will change.'))return;setAgreementMonth(reportDay(new Date()).slice(0,7));setAgreementReference('');setAgreementShares(Object.fromEntries(partners.filter(p=>p.is_active).map(p=>[p.id,String(p.ownership_percent??'')])));setAgreementEdited(false);};
+ const discardProfit=()=>{if(busy||permanentLock.current||!window.confirm('Discard unrecorded profit allocation details? No allocation will be created.'))return;setProfitPeriod(reportDay(new Date()).slice(0,7));setApprovedProfit('');setProfitApproval('');setProfitNote('');setProfitEdited(false);};
  const call=async(url:string,options:RequestInit={})=>{
    const response=await fetch(url,{...options,headers:{Authorization:`Bearer ${authToken}`,'X-Shop-Id':shopId,'Content-Type':'application/json',...options.headers}});
    const data=await response.json();
@@ -154,8 +154,8 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
    }catch(e:any){setError(e.message)}finally{permanentLock.current=false;setBusy(false);}
  };
  useEffect(()=>{setAccounts([]);setAccountId('');setPending(null);setStorageReady(false);try{if(!owner||localStorage.getItem(legacyStorageKey)!==null)throw Error('Unscoped saved request requires administrator review');const raw=localStorage.getItem(storageKey);if(raw){const p=JSON.parse(raw);if(!p||typeof p.requestId!=='string'||typeof p.accountId!=='string'||typeof p.amountLkr!=='string')throw Error('Invalid saved capital request');setPending(p);}setStorageReady(true);}catch{setError('Saved capital request cannot be read. Administrator review required.');}void refresh()},[authToken,shopId,owner]);
- const capitalInitialDate=useRef('');
- const capitalDirty=!!(partnerId||accountId||amount||reference||note||type!=='Contribution'||date!==capitalInitialDate.current);
+ const capitalInitialDate=useRef(date);
+ const capitalDirty=!!(partnerId||accountId||amount||reference||note||type!=='Contribution'||(capitalFormOpen&&date!==capitalInitialDate.current));
  const partnerDirty=!!(name||ownership);
   const finishPartnerAndCapitalDraft=useWorkCopy('Partner and capital',true,{name,ownership,partnerId,type,amount,reference,note,date,accountId,agreementMonth,agreementReference,agreementShares,profitPeriod,profitNote,ownershipDrafts,workspace,capitalFormOpen,partnerFormOpen,agreementEdited,profitEdited},d=>{
     if(pending||!storageReady||reviewPending||workspace!==d.workspace)return false;

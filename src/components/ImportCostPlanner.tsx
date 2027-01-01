@@ -1,3 +1,5 @@
+import {TaskLink} from './WorkflowLinks';
+import type {PurchaseOrder} from '../types';
 import {useResumeForm} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -11,7 +13,9 @@ type Currency = 'CNY' | 'USD' | 'LKR';
 type Rate = {value:string; loading?:boolean; manual?:boolean; date?:string; failed?:boolean};
 const initialRate = (currency:Currency):Rate => currency==='LKR' ? {value:'1'} : {value:'',loading:true};
 
-export default function ImportCostPlanner({authToken,shopId}:{authToken:string;shopId:string}) {
+export default function ImportCostPlanner({authToken,shopId,orders=[]}:{authToken:string;shopId:string;orders?:PurchaseOrder[]}) {
+  const [orderId,setOrderId]=useState('');
+  const available=orders.filter(o=>o.shopId===shopId&&['Ordered','Pending'].includes(o.status));
   const [currency, setCurrency] = useState<Currency>('CNY');
   const [rate, setRate] = useState<Rate>(()=>initialRate('CNY'));
   const exchangeRateLkr = Number(rate.value);
@@ -134,7 +138,20 @@ export default function ImportCostPlanner({authToken,shopId}:{authToken:string;s
         <h3 className="mb-3 flex items-center gap-2 text-base font-bold"><Calculator className="h-5 w-5 text-amber-600" /> Estimated landed costs</h3>
         {currency!=='LKR' && rate.value && <p className="mt-2 text-sm text-slate-600">1 {currency} = {rate.value} LKR · {rateNote}</p>}
         {result.error && <p role="alert" className="rounded-xl bg-amber-50 px-3 py-3 text-sm text-amber-900">{!rate.value && rate.loading?'Getting the latest rate…':result.error}</p>}
-        {result.estimate && (<>
+         {result.estimate && (<>
+            <div className="mb-3 flex flex-wrap items-end gap-2 rounded-xl bg-slate-50 p-3 text-xs">
+              <label className="min-w-0 flex-1 font-semibold">Use estimate for an import shipment
+                <select className="mt-1 w-full rounded-lg border bg-white p-2" value={orderId} onChange={e=>setOrderId(e.target.value)}>
+                  <option value="">Choose an open purchase order</option>
+                  {available.map(o=><option key={o.id} value={o.id}>{o.poNumber} · {o.supplierName}</option>)}
+                </select>
+              </label>
+              {available.some(o=>o.id===orderId)&&<TaskLink task="shipment" orderId={orderId} label="Review shipment" details={{estimate:{
+                currency,exchangeRateLkr:String(exchangeRateLkr),freightLkr:String(freightLkr),customsLkr:String(dutiesLkr),
+                clearanceLkr:String(clearanceLkr),notes:'Estimate · '+rateNote+' · '+currency+' at LKR '+rate.value+(otherLkr?' · Other costs excluded (LKR '+otherLkr+')':'')
+              }}}/>}
+              <p className="w-full text-slate-600">Uses the order’s items and copies the proposed rate, freight, duty and clearance for review. {otherLkr>0?'Other costs must be reviewed separately.':''}</p>
+            </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {[['Goods converted to LKR', result.estimate.goodsTotalLkr], ['Shipping, duties & clearance', result.estimate.chargesTotalLkr], ['Estimated landed total', result.estimate.grandTotalLkr]].map(([label, value]) => (
               <div key={String(label)} className="rounded-xl border border-slate-100 bg-slate-50 p-4"><p className="text-xs font-medium text-slate-600">{label}</p><p className="mt-1 text-lg font-bold text-slate-900">{formatLkr(Number(value))}</p></div>

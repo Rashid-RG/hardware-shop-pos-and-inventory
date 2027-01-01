@@ -1,3 +1,5 @@
+import {TaskLink,useListState} from './WorkflowLinks';
+import {InvoiceCopyLink} from './ShopFinder';
 import {itemRefund} from '../utils/collectionHistory';
 import {ItemReturns} from './ItemReturns';
 import type {Receivable} from "../utils/receivableRegister";
@@ -52,6 +54,8 @@ type PendingCollection = {requestId:string;customerId:string;invoiceId?:string;a
 type CollectionAccount={id:string;name:string;kind:string;active:boolean};
 interface CustomerEmployeeViewProps {
   onInvoiceFor?:(customerId:string)=>void;
+  focusCustomer?:{id:string;payment?:boolean};
+  onCollectionFinished?:()=>void;
   initialCollection?: {customerId:string;invoiceId:string};
   paymentActorName?:string;
   paymentDraftOwner:string;
@@ -75,7 +79,7 @@ interface CustomerEmployeeViewProps {
 }
 
 export default function CustomerEmployeeView({
-  initialCollection,onInvoiceFor,
+  focusCustomer,initialCollection,onCollectionFinished,onInvoiceFor,
   taxConfig,
   viewMode,
   customers,
@@ -98,7 +102,7 @@ export default function CustomerEmployeeView({
   const activeTab = viewMode;
   const returnHistoryState=useCustomerReturnHistory(viewMode==='customers'&&['Super Admin','Store Manager'].includes(currentRole)?collectionAuthToken:undefined,collectionShopId,transactions,customerCreditPayments);
   const [customerSort,setCustomerSort]=useState('default');
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useListState<string>('CustomerEmployeeView/searchTerm','');
   const [cards,setCards]=useState(false);
   const [visibleCount, setVisibleCount] = useState(12);
   const [staffFileId,setStaffFileId]=useState<string|null>(null);
@@ -124,7 +128,7 @@ export default function CustomerEmployeeView({
   const [customerHistoryFrom, setCustomerHistoryFrom] = useState('');
   const [customerHistoryTo, setCustomerHistoryTo] = useState('');
   const [customerHistoryType, setCustomerHistoryType] = useState<'all' | 'invoices' | 'payments'>('all');
-  const [balanceFilter, setBalanceFilter] = useState<'all' | 'owing' | 'clear' | 'no-credit' | 'at-limit'>('all');
+  const [balanceFilter, setBalanceFilter] = useListState<'all' | 'owing' | 'clear' | 'no-credit' | 'at-limit'>('CustomerEmployeeView/balanceFilter','all');
 
 
   // Customer Form states
@@ -266,12 +270,13 @@ export default function CustomerEmployeeView({
     setVisibleCount(Math.max(12,customers.length));setCreditEdit(d.creditEdit);
   });
   const finishStaffDraft=useWorkCopy('Staff',isEmpOpen,{empName,empPhone,empEmail,empSalary,empAttendance,empRole},undefined,false,employeeDirty);
+  const paymentDirty=!!paymentDraft&&(!!newAccountName.trim()||paymentInvoiceId!==paymentInitial.current.invoiceId||paymentDate!==paymentInitial.current.date||paymentAmount!==''||paymentMethod!=='Cash'||paymentNote!==''||(!representativeCollection&&destinationAccountId!==''));
   const finishCustomerPaymentDraft=useWorkCopy('Customer payment',!!paymentDraft,{paymentInvoiceId,paymentAmount,paymentMethod,paymentDate,paymentNote,destinationAccountId,customerId:paymentDraft?.id},d=>{
     if(quick||pendingCollection||initialCollection||viewMode!=='customers')return false;
     const person=customers.find(c=>c.id===d.customerId&&c.id!=='cust-walkin');if(!person||d.paymentInvoiceId&&!transactions.some(t=>t.id===d.paymentInvoiceId&&t.customerId===person.id))return false;openCustomerPayment(person,d.paymentInvoiceId);
-    setPaymentInvoiceId(d.paymentInvoiceId);setPaymentAmount(d.paymentAmount);setPaymentMethod(d.paymentMethod);
+    setPaymentInvoiceId(d.paymentInvoiceId);setPaymentAmount(d.paymentAmount);setPaymentMethod(['Cash','Bank Transfer','Cheque'].includes(d.paymentMethod)?d.paymentMethod:'');
     setPaymentDate(d.paymentDate);setPaymentNote(d.paymentNote);setDestinationAccountId(d.destinationAccountId);
-  },!!pendingCollection||!!quick);
+  },!!pendingCollection||!!quick,paymentDirty);
 
 
   const beginCustomerEdit = (customer: Customer) => {
@@ -668,7 +673,7 @@ export default function CustomerEmployeeView({
   const collectionAmount=Number(paymentAmount);
   const validCollectionAmount=Number.isFinite(collectionAmount)&&collectionAmount>0&&collectionAmount<=collectionMaximum&&Math.abs(collectionAmount*100-Math.round(collectionAmount*100))<1e-6;
   const collectionDestinationReady=representativeCollection ? paymentMethod==='Cash'&&!destinationLoading&&compatibleDestinations.some(a=>a.id===destinationAccountId) : !(destinationEnabled&&['Cash','Bank Transfer'].includes(paymentMethod))||(!destinationLoading&&compatibleDestinations.some(a=>a.id===destinationAccountId));
-  const collectionReady=!addingAccount&&validCollectionAmount&&collectionDestinationReady&&(hasUnallocatedCollections||!!selectedCollectionInvoice)&&!!paymentDate&&paymentDate<=reportDay(new Date());
+  const collectionReady=['Cash','Bank Transfer','Cheque'].includes(paymentMethod)&&!addingAccount&&validCollectionAmount&&collectionDestinationReady&&(hasUnallocatedCollections||!!selectedCollectionInvoice)&&!!paymentDate&&paymentDate<=reportDay(new Date());
 
   const openCustomerPayment=(customer:Customer,invoiceId='')=>{
     if(paymentDraft||pendingCollection||paymentLock.current||paymentDiscard.request||customer.id==='cust-walkin')return;
@@ -676,7 +681,13 @@ export default function CustomerEmployeeView({
     paymentInitial.current={invoiceId,date};
     setPaymentDraft(customer);setPaymentInvoiceId(invoiceId);setPaymentAmount('');setPaymentMethod('Cash');setPaymentDate(date);setPaymentNote('');setDestinationAccountId('');
   };
-  const paymentDirty=!!paymentDraft&&(!!newAccountName.trim()||paymentInvoiceId!==paymentInitial.current.invoiceId||paymentDate!==paymentInitial.current.date||paymentAmount!==''||paymentMethod!=='Cash'||paymentNote!==''||(!representativeCollection&&destinationAccountId!==''));
+  useEffect(()=>{
+    if(!focusCustomer||viewMode!=='customers'||initialCollection)return;
+    const person=customers.find(c=>c.id===focusCustomer.id&&c.shopId===collectionShopId&&c.id!=='cust-walkin');
+    if(!person)return;
+    if(focusCustomer.payment&&Number(person.creditBalance)>0)openCustomerPayment(person);
+    else openCustomerFile(person.id);
+  },[focusCustomer]);
   const closePaymentEditor=async()=>{
     if(!paymentDraft||pendingCollection||isPaymentSubmitting||paymentLock.current||accountRequest.current||paymentDiscard.request)return;
     // Financial recording must remain an explicit Save or Save & Print action.
@@ -684,6 +695,7 @@ export default function CustomerEmployeeView({
     if(paymentDirty&&!await paymentDiscard.ask({title:'Discard unrecorded payment?',message:'These payment details have not been recorded. Keep editing to record the payment using Save Payment or Save & Print Receipt. Discarding this form does not change customer balances.',confirmLabel:'Discard draft',destructive:true}))return;
     if(paymentLock.current)return;
     setPaymentDraft(null);setPaymentInvoiceId('');setPaymentAmount('');setPaymentMethod('Cash');setPaymentDate(reportDay(new Date()));setPaymentNote('');setDestinationAccountId('');
+    onCollectionFinished?.();
   };
   useEffect(()=>{
     if(quick||!paymentDraft||pendingCollection||isPaymentSubmitting||paymentDiscard.request||isCustOpen||editingCustomer||isEmpOpen)return;
@@ -757,7 +769,8 @@ export default function CustomerEmployeeView({
     setIsPaymentSubmitting(true);
     try{
       const savedPayment=await onAddCreditPayment(request);
-      localStorage.removeItem(paymentStorageKey);
+      try{localStorage.removeItem(paymentStorageKey);}
+      catch{notify.warning('Payment saved. Local recovery copy could not be cleared. Check Payment history before retrying.');}
       setPendingCollection(null);
       finishCustomerPaymentDraft();notify.success('Customer payment recorded.');
       setPaymentDraft(null);
@@ -765,9 +778,26 @@ export default function CustomerEmployeeView({
       setPaymentMethod('Cash');
       setPaymentDate(reportDay(new Date()));
       setPaymentNote('');
-      if(printRequested)await openPaymentReceipt(savedPayment.id,'print',preview);
+      if(printRequested){
+        try{await openPaymentReceipt(savedPayment.id,'print',preview);}
+        catch{preview?.close();notify.warning('Payment saved. Open Payment history for a receipt. Do not repeat the payment.');}
+      }
+      onCollectionFinished?.();
     } catch (err) {
       preview?.close();
+      if(err instanceof Error&&'rejectedRequestId' in err&&err.rejectedRequestId===request.requestId){
+        try{localStorage.removeItem(paymentStorageKey);}catch{notify.error('Cannot unlock this request. Check local storage.');return;}
+        setPendingCollection(null);
+        const person=customers.find(c=>c.id===request.customerId);
+        if(person){
+          setPaymentDraft(person);setPaymentInvoiceId(request.invoiceId||'');setPaymentAmount(String(request.amount));
+          setPaymentDate(request.date);setPaymentNote(request.note||'');setDestinationAccountId('');
+          setPaymentMethod(['Cash','Bank Transfer'].includes(request.paymentMethod)?request.paymentMethod:'');
+          setAccountRevision(n=>n+1);
+        }
+        notify.error('Payment was not saved. '+err.message+' Review the details before saving.');
+        return;
+      }
       notify.error('Payment outcome not confirmed. Retry the preserved request; do not enter a new payment. '+err);
     } finally {
       paymentLock.current=false;
@@ -777,6 +807,7 @@ export default function CustomerEmployeeView({
 
   return (
     <div className="ars-directory space-y-2 motion-safe:animate-fade-in font-sans selection:bg-amber-100">
+      {viewMode==='employees'&&<div className="ars-work-links"><TaskLink task="monthly"/><TaskLink task="eligibility"/><TaskLink task="payments"/></div>}
       {pendingCollection&&<section role="alert" className="rounded-xl border border-amber-400 bg-amber-50 p-4 text-sm">
         <strong>Unconfirmed payment request</strong>
         <p>Rs. {pendingCollection.amount.toFixed(2)} · {pendingCollection.paymentMethod} · {pendingCollection.date}</p>
@@ -1158,7 +1189,7 @@ export default function CustomerEmployeeView({
                     <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
                       <div>
                         <p className="text-xs font-bold uppercase text-indigo-700">Invoice details</p>
-                        <h4 className="text-base font-bold">{selectedInvoice.invoiceNumber}</h4>
+                        <h4 className="text-base font-bold">{selectedInvoice.invoiceNumber}</h4><InvoiceCopyLink id={selectedInvoice.id}/>
                         <p className="text-xs text-slate-600">{reportDay(selectedInvoice.date)} · {selectedInvoice.paymentMethod} · {selectedInvoice.status || 'Completed'}</p>
                       </div>
                       {destinationEnabled&&collectionAuthToken&&collectionShopId&&selectedInvoice.shopId===collectionShopId&&onRefreshAfterRefund&&selectedInvoice.status==="Completed"&&<ItemReturns key={selectedInvoice.id} single token={collectionAuthToken} shopId={collectionShopId} invoices={[selectedInvoice]} onRefresh={onRefreshAfterRefund}/>}
@@ -1269,6 +1300,7 @@ export default function CustomerEmployeeView({
           if(result==='cancel')return;
           if(paymentDraft){finishCustomerPaymentDraft();setPaymentDraft(null);}
           refreshCheques(n=>n+1);
+          if(result==='saved')onCollectionFinished?.();
           if(result==='saved')notify.success('Cheque registered. The balance changes only after clearance.');
           else notify.warning('Check the saved cheque request in Accounting before collecting.');
         }}}/>}
@@ -1308,7 +1340,7 @@ export default function CustomerEmployeeView({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-4">
                 <div>
                   <label htmlFor="collection-method" className="block text-slate-700 font-semibold mb-1">Method</label>
-                  <select id="collection-method" disabled={addingAccount} value={paymentMethod} onChange={(e) => {
+                  <select id="collection-method" required disabled={addingAccount} value={paymentMethod} onChange={(e) => {
                     if(e.target.value==='Cheque'){
                       if(canRegister&&!paymentLock.current&&!accountRequest.current&&!isPaymentSubmitting){
                         setIntent({scope:chequeScope,customerId:paymentDraft.id,invoiceId:paymentInvoiceId||undefined,
@@ -1317,8 +1349,8 @@ export default function CustomerEmployeeView({
                       return;
                     }
                     setPaymentMethod(e.target.value);setDestinationAccountId('');setNewAccountName('');setCreatedAccount('');}} className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500">
-                    <option>Cash</option>
-                    {!representativeCollection&&<><option>Bank Transfer</option>{canRegister&&<option value="Cheque">Cheque · register pending</option>}<option>Credit Card</option><option>QR Code</option></>}
+                    {!paymentMethod&&<option value="">Select a supported method</option>}<option>Cash</option>
+                    {!representativeCollection&&<><option>Bank Transfer</option>{canRegister&&<option value="Cheque">Cheque · register pending</option>}</>}
                   </select>
                 </div>
                 <div>

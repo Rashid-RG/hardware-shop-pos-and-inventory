@@ -1,3 +1,12 @@
+import {useReceipts} from '../utils/useReceipts';
+import {summarizeCollections} from '../utils/collectionHistory';
+import {WorkflowContext} from './WorkflowLinks';
+import {awaitingDelivery} from '../utils/workflowTasks';
+import {FinderContext} from './ShopFinder';
+import {rupees,type FindMode} from '../utils/shopFinder';
+import {readCheckoutPaymentSummary} from '../utils/mixedCheckout';
+import {FileSearch,Boxes,SlidersHorizontal,ClipboardCheck,Truck,ReceiptText,Timer,ChevronRight} from 'lucide-react';
+import type {PurchaseOrder, Role} from '../types';
 import { reportDay, lineRevenue, saleProfit } from '../utils/reporting';
 import {dashboardStockMetrics} from '../utils/dashboardStock';
 import {sumMoney} from '../utils/invoiceTotals';
@@ -32,6 +41,8 @@ import {
 import { Product, SalesTransaction, Customer, Supplier, Employee, ActivityLog, CustomerCreditPayment } from '../types';
 
 interface DashboardViewProps {
+  authToken?:string;
+  owner:string; role:Role; shop:string; orders:PurchaseOrder[];
   customerCreditPayments: CustomerCreditPayment[];
   products: Product[];
   transactions: SalesTransaction[];
@@ -44,31 +55,154 @@ interface DashboardViewProps {
   onNavigateToTab: (tab: string) => void;
 }
 
-export default function DashboardView({
-  customerCreditPayments,
-  products,
-  transactions,
-  customers,
-  suppliers,
-  employees,
-  activityLogs,
-  taxConfig,
-  allowedTabs,
-  onNavigateToTab,
-}: DashboardViewProps) {
-  const [clock,setClock]=useState(()=>new Date());
-  useEffect(()=>{const tick=()=>setClock(new Date());const timer=setInterval(tick,1000);window.addEventListener('focus',tick);return()=>{clearInterval(timer);window.removeEventListener('focus',tick);};},[]);
+const jobs=[
+  {tab:'pos',label:'New invoice',detail:'Start or resume a bill',icon:ShoppingCart},
+  {tab:'customers',label:'Receive payment',detail:'Choose a customer',icon:Wallet,mode:'payment'},
+  {tab:'reports',label:'Find invoice',detail:'View or download',icon:FileSearch,mode:'invoices'},
+  {tab:'inventory',label:'Check stock',detail:'Find an item',icon:Boxes,mode:'stock'},
+  {tab:'shifts',label:'Cash shifts',detail:'Check your register',icon:Timer},
+  {tab:'warehouse-receiving',label:'Receive goods',detail:'Check a delivery',icon:Truck},
+  {tab:'products',label:'Products',detail:'Review the catalog',icon:Package},
+  {tab:'purchases',label:'Purchase orders',detail:'Check orders',icon:ClipboardCheck},
+  {tab:'customer-outstandings',label:'Customer Outstandings',detail:'Review balances',icon:Users},
+  {tab:'quotations',label:'Quotations',detail:'Prepare a quote',icon:FileText},
+  {tab:'outstandings',label:'Bills & Payments',detail:'Review unpaid bills',icon:ReceiptText},
+  {tab:'my-collections',label:'My Collections',detail:'Review payments',icon:Wallet},
+] satisfies {tab:string;label:string;detail:string;icon:typeof Wallet;mode?:FindMode}[];
+
+export default function DashboardView(props:DashboardViewProps){
+  const {shop,role,owner,onNavigateToTab,allowedTabs}=props;
   const canNavigate=(tab:string)=>allowedTabs.includes(tab);
-  const quickActions=[{tab:'pos',label:'Wholesale billing',icon:ShoppingCart},{tab:'quotations',label:'Quotations',icon:FileText},{tab:'inventory',label:'Stock management',icon:Package},{tab:'outstandings',label:'Outstandings',icon:Wallet},{tab:'my-collections',label:'My collections',icon:Wallet},{tab:'purchases',label:'Purchasing',icon:Backpack}].filter(action=>canNavigate(action.tab));
-  const currencySymbol = 'Rs.';
+  const available=jobs.filter(action=>canNavigate(action.tab));
+  const find=React.useContext(FinderContext);
+  const links=React.useContext(WorkflowContext);
+  const key='ars:home:v1:'+JSON.stringify([owner,role,shop]);
+  const [pins,setPins]=useState<string[]>(()=>{
+    try{
+      const saved:unknown=JSON.parse(localStorage.getItem(key)||'null');
+      if(Array.isArray(saved)&&saved.length===4&&new Set(saved).size===4&&saved.every(id=>available.some(a=>a.tab===id)))return saved;
+    }catch{/* Local preferences are optional. */}
+    return available.slice(0,4).map(a=>a.tab);
+  });
+  const [editing,edit]=useState<string[]|null>(null);
+  const [detail,show]=useState(false);
+  const [clock,setClock]=useState(()=>new Date());
+  useEffect(()=>{
+    const tick=()=>setClock(new Date()),timer=setInterval(tick,30000);
+    window.addEventListener('focus',tick);
+    return ()=>{clearInterval(timer);window.removeEventListener('focus',tick);};
+  },[]);
+  const today=reportDay(clock);
+  const here=(item:{shopId?:string})=>!!shop&&item.shopId===shop;
+  const products=props.products.filter(here),customers=props.customers.filter(here);
+  const transactions=props.transactions.filter(here), payments=props.customerCreditPayments.filter(here);
+  const sales=transactions.filter(t=>t.status!=='Refunded'&&reportDay(t.date)===today);
+  const income=sumMoney(sales.map(t=>t.total));
+  const credit=sumMoney(sales.filter(t=>t.paymentMethod==='Credit Account').map(t=>
+    readCheckoutPaymentSummary(t.wholesaleMeta?.checkoutPaymentSummary,t.total)?.outstandingAtIssue??t.total));
+  const {rows,loading}=useReceipts(canNavigate('accounting')?props.authToken:undefined,shop,props.transactions,props.customerCreditPayments);
+  const daily=summarizeCollections(rows.filter(p=>reportDay(p.date)===today));
+  const all=summarizeCollections(rows);
+  const received=(v:typeof daily)=>loading?'Checking…':v.reviewCount?'Review '+v.reviewCount+' receipts':rupees(v.received);
+  const owing=customers.filter(c=>c.id!=='cust-walkin'&&Number(c.creditBalance)>0);
+  const low=products.filter(p=>p.quantity<=0||p.quantity<=p.reorderLevel);
+  const orders=props.orders.filter(here).filter(awaitingDelivery);
+  const [priority,setPriority]=useState<{shop:string;day:string;overdue:number;pending:number}>();
+  const manager=canNavigate('accounting');
+  useEffect(()=>{
+    if(!manager||!props.authToken||!shop)return;
+    const c=new AbortController();
+    const load=async()=>{
+      try{
+        const get=async(url:string)=>{
+          const r=await fetch(url,{signal:c.signal,headers:{Authorization:'Bearer '+props.authToken,'X-Shop-Id':shop},cache:'no-store'});
+          if(!r.ok)throw Error();return r.json();
+        };
+        const [aging,cash]=await Promise.all([get('/api/receivable-aging'),get('/api/cash-handovers').catch(()=>null)]);
+        if(!Array.isArray(aging.invoices)||c.signal.aborted||aging.asOf!==today)return;
+        const overdue=new Set(aging.invoices.filter((b:any)=>b.bucket!=='Review'&&Number(b.overdue_days)>0).map((b:any)=>b.customer_id)).size;
+        setPriority({shop,day:today,overdue,pending:cash?.handovers?.filter((r:any)=>r.status==='Pending').length||0});
+      }catch{if(!c.signal.aborted)setPriority(undefined);}
+    };
+    void load();const timer=setInterval(load,60000);return()=>{c.abort();clearInterval(timer);};
+  },[manager,props.authToken,shop,today]);
+  const current=priority?.shop===shop&&priority.day===today?priority:undefined;
+  const alerts=[
+    {tab:'accounting',count:current?.pending||0,title:'Pending cash handovers',note:'Review representative transfers',icon:Wallet},
+    {tab:'outstandings',count:!loading&&manager?all.reviewCount:0,title:'Receipts to review',note:'Check settlement and refund evidence',icon:ReceiptText},
+    {tab:'customer-outstandings',overdue:true,count:current?.overdue||0,title:'Overdue accounts',note:'Open customers with overdue bills',icon:Wallet},
+    {tab:'customer-outstandings',count:owing.length,title:'Customers with outstandings',note:rupees(sumMoney(owing.map(c=>c.creditBalance!)))+' due',icon:Wallet},
+    {tab:'purchases',count:orders.length,title:'Orders awaiting delivery',note:orders.length===1?orders[0].poNumber+' · '+orders[0].supplierName:'Review open deliveries',icon:Truck},
+    {tab:'inventory',count:low.length,title:'Low or out of stock',note:low.some(p=>p.quantity<=0)?low.filter(p=>p.quantity<=0).length+' out of stock':'At or below reorder level',icon:Boxes},
+    {tab:'my-collections',count:owing.length,title:'Shop accounts owing',note:'Open my collections and assignments',icon:Wallet},
+  ].filter(a=>canNavigate(a.tab)&&a.count);
+  const recent=transactions.slice().sort((a,b)=>String(b.date).localeCompare(String(a.date))).slice(0,4);
+  return <div className="ars-home space-y-3">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div><h2>Daily work</h2><p id="timestamp-tag" className="text-sm text-slate-600">{props.taxConfig?.storeName} · {new Intl.DateTimeFormat('en-LK',{timeZone:'Asia/Colombo',dateStyle:'full'}).format(clock)}</p></div>
+      {available.length>4&&<button type="button" className="ars-outline" aria-expanded={!!editing} onClick={()=>edit(editing?null:pins)}><SlidersHorizontal size={15}/> Edit shortcuts</button>}
+    </div>
+    {editing&&<section className="ars-sheet p-4 space-y-3">
+      <strong>Choose four shortcuts for this shop</strong>
+      <div className="flex flex-wrap gap-2">{available.map(a=><button className="ars-outline" key={a.tab} aria-pressed={editing.includes(a.tab)}
+        disabled={editing.length===4&&!editing.includes(a.tab)} onClick={()=>edit(editing.includes(a.tab)?editing.filter(t=>t!==a.tab):[...editing,a.tab])}>{a.label}</button>)}</div>
+      <button className="ars-primary" disabled={editing.length!==4} onClick={()=>{setPins(editing);edit(null);try{localStorage.setItem(key,JSON.stringify(editing));}catch{/* session only */}}}>Save shortcuts ({editing.length}/4)</button>
+      <button className="ml-3 underline text-sm" onClick={()=>edit(null)}>Cancel</button>
+    </section>}
+    <section aria-label="Daily work shortcuts" className="ars-jobs">{pins.map(tab=>{
+      const action=available.find(item=>item.tab===tab);
+      if(!action)return null;
+      const {icon:Icon,label,detail,mode}=action;
+      return <button type="button" key={tab} onClick={()=>mode&&find?find(mode):onNavigateToTab(tab)}>
+        <Icon size={22}/><strong>{label}</strong><small>{detail}</small><ChevronRight size={16}/>
+      </button>;
+    })}</section>
+    <div className="ars-home-pair">
+      <section className="ars-sheet"><h3>Needs attention</h3>
+        {alerts.map(({tab,title,note,count,icon:Icon,overdue})=><button key={title} className="ars-alert" onClick={()=>{
+          if(tab==='inventory'&&find)find('low');
+          else if(tab==='purchases'&&links)links.open('deliveries',orders.length===1?orders[0].id:undefined);
+          else if(tab==='customer-outstandings'&&links)links.open('balances',undefined,{overdue});
+          else if(tab==='accounting'&&links)links.open('handover',undefined,{pendingOnly:true});
+          else if(tab==='outstandings'&&links)links.open('history',undefined,{reviewOnly:true,period:{customerId:'',from:'',to:''}});
+          else if(tab==='my-collections')onNavigateToTab(tab);
+          else onNavigateToTab(tab);
+        }}><Icon size={19}/><span className="flex-1"><strong>{title}</strong><small>{note}</small></span><b>{count}</b><ChevronRight size={16}/></button>)}
+        {!alerts.length&&<p className="p-4 text-sm text-slate-600">No outstanding tasks in this view.</p>}
+      </section>
+      <section className="ars-sheet"><h3>{canNavigate('reports')?'Today':'Stock overview'}</h3>
+        {(canNavigate('reports')?[
+          ['Invoice sales',rupees(income)],...(canNavigate('accounting')?[["Retained receipts",received(daily)],...(daily.allocated?[["Advances applied",rupees(daily.allocated)]]:[]),...(daily.refunded?[["Refunded from receipts",rupees(daily.refunded)]]:[])]:[]),['Credit given today',rupees(credit)]
+        ]:[['Products',products.length],['Out of stock',products.filter(p=>p.quantity<=0).length],['Awaiting delivery',orders.length]]).map(([name,value])=>
+          <div key={name} className="ars-amount"><span>{name}</span><strong>{value}</strong></div>)}
+        {canNavigate('reports')&&<p className="px-4 pb-3 text-xs text-slate-600">Sales exclude refunded invoices. Partial returns are not deducted.</p>}
+      </section>
+    </div>
+    {canNavigate('reports')&&<section className="ars-sheet">
+      <h3>Recent invoices <button onClick={()=>onNavigateToTab('reports')} className="text-xs font-semibold underline">View reports</button></h3>
+      {recent.map(tx=><button key={tx.id} className="ars-recent" onClick={()=>find?.('invoices',tx.id)}>
+        <strong>{tx.invoiceNumber}</strong><span>{tx.customerName||'Walk-in'}</span><small>{tx.status==='Refunded'?'Refunded':reportDay(tx.date)}</small><b>{rupees(tx.total)}</b><ChevronRight size={16}/></button>)}
+      {!recent.length&&<p className="p-4 text-sm text-slate-600">Saved invoices will appear here.</p>}
+    </section>}
+    {canNavigate('accounting')&&<>
+      <button className="ars-outline" aria-expanded={detail} onClick={()=>show(!detail)}><TrendingUp size={16}/>{detail?'Hide':'Show'} business overview</button>
+      {detail&&<BusinessOverview {...props} todayReceipts={received(daily)} allReceipts={received(all)} products={products} customers={customers} transactions={transactions} customerCreditPayments={payments} clock={clock}/>}
+    </>}
+  </div>;
+}
+
+function BusinessOverview({todayReceipts,allReceipts,customerCreditPayments,products,transactions,customers,suppliers,employees,activityLogs,
+  taxConfig,allowedTabs,onNavigateToTab,clock}:DashboardViewProps&{clock:Date;todayReceipts:string;allReceipts:string}){
+  const canNavigate=(tab:string)=>allowedTabs.includes(tab);
+  const currencySymbol='Rs.';
   // Metric Calculations
   const completedSales = transactions.filter(t => t.status !== 'Refunded');
-  const totalRevenue = completedSales.reduce((sum, t) => sum + t.total, 0);
+  const totalRevenue = sumMoney(completedSales.map(t=>t.total));
 
   // Compute the current Sri Lanka business date rather than a demo date.
   const todayStr = reportDay(clock);
   const todayTransactions = completedSales.filter(t => reportDay(t.date) === todayStr);
-  const todayRevenue = todayTransactions.reduce((sum, t) => sum + t.total, 0);
+  const todayRevenue = sumMoney(todayTransactions.map(t=>t.total));
 
   const {inventoryValue,potentialProfit:stockPotentialProfit}=dashboardStockMetrics(products);
   const lowStockCount = products.filter((p) => p.quantity <= 0 || p.quantity <= p.reorderLevel).length;
@@ -131,32 +265,12 @@ export default function DashboardView({
 
   return (
     <div className="space-y-3 motion-safe:animate-fade-in">
-      {/* Title block */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-gradient-to-r from-[#152945] to-[#294664] text-white p-3 sm:px-4 rounded-xl border border-slate-800 shadow-sm">
-        <div>
-          <h2 className="text-lg font-heading font-bold tracking-tight text-white">
-            Business Overview
-          </h2>
-          <p className="text-xs text-slate-200 mt-0.5">
-            {taxConfig?.storeName || "Your business"} · Sales activity and inventory health
-          </p>
-        </div>
-        <div id="timestamp-tag" className="flex items-center gap-2 text-xs font-semibold bg-white/10 text-slate-100 px-3 py-2 rounded-xl border border-white/15">
-          <Calendar className="w-3.5 h-3.5 text-slate-400" />
-          <span>{new Intl.DateTimeFormat('en-LK', { timeZone: 'Asia/Colombo', dateStyle: 'medium', timeStyle: 'short' }).format(clock)}</span>
-        </div>
-      </div>
-
-      {quickActions.length>0&&<section aria-label="Daily work shortcuts" className="rounded-xl border border-slate-200 bg-white p-3">
-        <h3 className="mb-2 text-sm font-bold text-slate-900">Daily work</h3>
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-3 2xl:grid-cols-6">{quickActions.map(({tab,label,icon:Icon})=><button key={tab} type="button" onClick={()=>onNavigateToTab(tab)} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-indigo-300 hover:bg-indigo-50 focus-visible:outline-2 focus-visible:outline-indigo-500"><Icon className="h-4 w-4 shrink-0 text-indigo-700" aria-hidden="true"/><span className="flex-1">{label}</span><ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true"/></button>)}</div>
-      </section>}
       <section className="grid grid-cols-1 gap-2 sm:grid-cols-3" aria-label="Customer collections">
         {[
-          ['Today’s credit collections',customerCreditPayments.filter(p=>reportDay(p.date)===todayStr).reduce((s,p)=>s+Number(p.amount),0),'Recorded repayments only'],
-          ['All recorded credit collections',customerCreditPayments.reduce((s,p)=>s+Number(p.amount),0),'Not additional sales revenue'],
-          ['Current customer receivables',customers.reduce((s,c)=>s+Number(c.creditBalance||0),0),'Outstanding across customer accounts']
-        ].map(([label,value,description])=><div key={String(label)} className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-xs font-semibold text-slate-600">{label}</p><p className="mt-1 text-xl font-bold">Rs. {Number(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}</p><p className="mt-1 text-xs text-slate-500">{description}</p></div>)}
+          ['Today’s retained receipts',todayReceipts,'By original receipt date'],
+          ['All retained receipts',allReceipts,'Excludes refunds and advance allocations'],
+          ['Customers owe',customers.reduce((s,c)=>s+Number(c.creditBalance||0),0),'Across all customer accounts']
+        ].map(([label,value,description])=><div key={String(label)} className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-xs font-semibold text-slate-600">{label}</p><p className="mt-1 text-xl font-bold">{typeof value==='number'?rupees(value):value}</p><p className="mt-1 text-xs text-slate-500">{description}</p></div>)}
       </section>
       <p className="text-xs text-slate-600">Billing and profit indicators are operational estimates, not accounting statements. Partial returns are not deducted; missing historical costs may use catalogue estimates. Use Accounting reports for reconciled information.</p>
       {/* KPI Cards */}

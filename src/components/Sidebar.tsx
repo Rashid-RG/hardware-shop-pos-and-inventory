@@ -36,44 +36,47 @@ const STOCK_ROLES: Role[] = ['Super Admin', 'Store Manager', 'Inventory Staff'];
 const MANAGERS: Role[] = ['Super Admin', 'Store Manager'];
 
 const pinnedItems: NavItem[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ALL_ROLES },
+  { id: 'dashboard', label: 'Home', icon: LayoutDashboard, roles: ALL_ROLES },
   { id: 'pos', label: 'Billing & Invoices', icon: ShoppingCart, roles: SALES_ROLES },
   { id: 'customer-outstandings', label: 'Customer Outstandings', icon: Users2, roles: MANAGERS },
-  { id: 'register', label: 'Manual Entry Center', icon: ClipboardCheck, roles: MANAGERS },
-  { id: 'outstandings', label: 'Outstandings', icon: Landmark, roles: MANAGERS },
-  { id: 'my-collections', label: 'My Collections', icon: Landmark, roles: ['Cashier'] },
+  { id: 'outstandings', label: 'Bills & Payments', icon: Landmark, roles: MANAGERS },
+  { id: 'reports', label: 'Reports', icon: FileBarChart2, roles: SALES_ROLES },
 ];
 const groups: NavGroup[] = [
-  { id: 'sales', title: 'Sales & Billing', items: [
-    { id: 'quotations', label: 'Quotations', icon: FileText, roles: SALES_ROLES },
-    { id: 'shifts', label: 'Cash Shifts', icon: Timer, roles: SALES_ROLES },
+  { id: 'sales', title: 'Billing & Invoices', items: [
+  { id: 'quotations', label: 'Quotations', icon: FileText, roles: SALES_ROLES },
+  { id: 'shifts', label: 'Cash Shifts', icon: Timer, roles: SALES_ROLES },
   ] },
-  { id: 'inventory', title: 'Imports & Stock', items: [
-    { id: 'products', label: 'Products', icon: Package, roles: STOCK_ROLES },
-    { id: 'inventory', label: 'Stock Management', icon: Layers3, roles: STOCK_ROLES },
-    { id: 'purchases', label: 'Suppliers & Purchasing', icon: Truck, roles: STOCK_ROLES },
-    { id: 'imports', label: 'Import Landed Costs', icon: Ship, roles: MANAGERS },
-    { id: 'shipments', label: 'Import Shipments', icon: Ship, roles: MANAGERS },
-    { id: 'warehouse-receiving', label: 'Warehouse Receiving', icon: ClipboardCheck, roles: STOCK_ROLES },
+  { id: 'inventory', title: 'Stock & Purchases', items: [
+  { id: 'products', label: 'Products', icon: Package, roles: STOCK_ROLES },
+  { id: 'inventory', label: 'Stock Management', icon: Layers3, roles: STOCK_ROLES },
+  { id: 'purchases', label: 'Suppliers & Purchasing', icon: Truck, roles: STOCK_ROLES },
+  { id: 'imports', label: 'Import Landed Costs', icon: Ship, roles: MANAGERS },
+  { id: 'shipments', label: 'Import Shipments', icon: Ship, roles: MANAGERS },
+  { id: 'warehouse-receiving', label: 'Warehouse Receiving', icon: ClipboardCheck, roles: STOCK_ROLES },
   ] },
   { id: 'people', title: 'Customers & Staff', items: [
-    { id: 'customers', label: 'Customers', icon: Users2, roles: SALES_ROLES },
-    { id: 'staff', label: 'Staff', icon: UserRoundCog, roles: MANAGERS },
-    { id: 'payroll', label: 'Payroll', icon: Landmark, roles: ['Super Admin'] },
+  { id: 'customers', label: 'Customers', icon: Users2, roles: SALES_ROLES },
+  { id: 'staff', label: 'Staff', icon: UserRoundCog, roles: MANAGERS },
+  { id: 'payroll', label: 'Payroll', icon: Landmark, roles: ['Super Admin'] },
   ] },
-  { id: 'management', title: 'Reports & Management', items: [
-    { id: 'reports', label: 'Reports & Analytics', icon: FileBarChart2, roles: SALES_ROLES },
-    { id: 'accounting', label: 'Accounting', icon: Settings2, roles: MANAGERS },
-    { id: 'partners', label: 'Partner Capital', icon: Landmark, roles: ['Super Admin'] },
-    { id: 'calculators', label: 'Calculators', icon: Calculator, roles: ALL_ROLES },
+  { id: 'bills', title: 'Bills & Payments', items: [
+  { id: 'my-collections', label: 'My Collections', icon: Landmark, roles: ['Cashier'] },
+  { id: 'accounting', label: 'Accounting', icon: Settings2, roles: MANAGERS },
   ] },
-  { id: 'admin', title: 'Administration', items: [
-    { id: 'company-profile', label: 'Company Profile', icon: Building2, roles: MANAGERS },
-    { id: 'backup-recovery', label: 'Backup & Recovery', icon: DatabaseBackup, roles: ['Super Admin'] },
-    { id: 'software-update', label: 'Software Update', icon: RefreshCw, roles: ['Super Admin'] },
-    { id: 'db-admin', label: 'System Administration', icon: ShieldCheck, roles: ['Super Admin'] },
+  { id: 'tools', title: 'All tools', items: [
+  { id: 'register', label: 'Manual Entry Center', icon: ClipboardCheck, roles: MANAGERS },
+  { id: 'calculators', label: 'Calculators', icon: Calculator, roles: ALL_ROLES },
+  { id: 'partners', label: 'Partner Capital', icon: Landmark, roles: ['Super Admin'] },
+  { id: 'company-profile', label: 'Company Profile', icon: Building2, roles: MANAGERS },
+  { id: 'backup-recovery', label: 'Backup & Recovery', icon: DatabaseBackup, roles: ['Super Admin'] },
+  { id: 'software-update', label: 'Software Update', icon: RefreshCw, roles: ['Super Admin'] },
+  { id: 'db-admin', label: 'System Administration', icon: ShieldCheck, roles: ['Super Admin'] },
   ] },
 ];
+const groupIcons={sales:ShoppingCart,inventory:Package,people:Users2,bills:Landmark,tools:Layers3};
+const menu=['dashboard','sales','customer-outstandings','inventory','people','bills','reports','tools'];
+const primary:Record<string,Tab>={sales:'pos',bills:'outstandings'};
 
 const getGroupForTab = (tab: Tab): string | null =>
   groups.find((group) => group.items.some((item) => item.id === tab))?.id || null;
@@ -90,14 +93,19 @@ export default function Sidebar({
   });
   useEffect(() => {
     const group = getGroupForTab(activeTab);
-    if (group) setExpandedGroups((previous) => previous.includes(group) ? previous : [...previous, group]);
+    setExpandedGroups(group?[group]:[]);
   }, [activeTab]);
 
   const [moduleSearch,setModuleSearch]=useState('');
   useEffect(()=>setModuleSearch(''),[currentRole,activeShopId]);
   const query=moduleSearch.trim().toLowerCase();
   const availableItems=[...pinnedItems,...groups.flatMap(group=>group.items)].filter(item=>item.roles.includes(currentRole)).filter(item=>item.id!=='backup-recovery'||canBackup);
-  const matchingItems=availableItems.filter(item=>item.label.toLowerCase().includes(query)||groups.some(group=>group.items.some(member=>member.id===item.id)&&group.title.toLowerCase().includes(query)));
+  const searchNames:Partial<Record<Tab,string>>={
+    'customer-outstandings':'customer balances customer outstandings amounts owed receive payment customer statements',
+    dashboard:'dashboard daily work',
+    outstandings:'outstandings outstanding balances unpaid bills supplier payments collections cheques overdue',
+  };
+  const matchingItems=availableItems.filter(item=>item.label.toLowerCase().includes(query)||searchNames[item.id]?.includes(query)||groups.some(group=>group.items.some(member=>member.id===item.id)&&group.title.toLowerCase().includes(query)));
   const navigate = (tab: Tab) => { if(!availableItems.some(item=>item.id===tab))return;setModuleSearch('');setActiveTab(tab);onClose?.(); };
   const renderItem = (item: NavItem) => {
     const Icon = item.icon;
@@ -105,7 +113,7 @@ export default function Sidebar({
     return (
       <button key={item.id} id={`nav-btn-${item.id}`} type="button" aria-current={selected ? 'page' : undefined}
         onClick={() => navigate(item.id)}
-        className={`group flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${selected ? 'bg-amber-400 text-slate-950 shadow-sm' : 'text-slate-300 hover:bg-white/[0.085] hover:text-white'}`}>
+        className={`group flex min-w-0 w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${selected ? 'bg-amber-400 text-slate-950 shadow-sm' : 'text-slate-300 hover:bg-white/[0.085] hover:text-white'}`}>
         <Icon className={`h-[17px] w-[17px] shrink-0 ${selected ? 'text-slate-900' : 'text-slate-400 group-hover:text-amber-300'}`} />
         <span className="min-w-0 flex-1 break-words">{item.label}</span>
         {selected && <span className="h-1.5 w-1.5 rounded-full bg-slate-900" />}
@@ -126,35 +134,34 @@ export default function Sidebar({
         </div>
       </div>
 
-      <div className="shrink-0 px-2 pt-2"><div className="flex items-center gap-2 rounded-lg border border-white/15 bg-white/[0.06] px-2 py-1.5"><Search className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true"/><input id="ars-module-search" type="search" aria-label="Find a module" placeholder="Find a module..." value={moduleSearch} onChange={e=>setModuleSearch(e.target.value)} onKeyDown={e=>{if(e.nativeEvent.isComposing)return;
+      <div className="shrink-0 px-2 pt-2 md:hidden"><div className="flex items-center gap-2 rounded-lg border border-white/15 bg-white/[0.06] px-2 py-1.5"><Search className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true"/><input id="ars-module-search" type="search" aria-label="Find a module" placeholder="Find a module..." value={moduleSearch} onChange={e=>setModuleSearch(e.target.value)} onKeyDown={e=>{if(e.nativeEvent.isComposing)return;
           if(e.key==='Escape'&&moduleSearch){e.stopPropagation();setModuleSearch('');}
           if(e.key==='Enter'&&query&&matchingItems.length===1){e.preventDefault();navigate(matchingItems[0].id);}}} className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder:text-slate-400 outline-none focus-visible:ring-1 focus-visible:ring-amber-300"/>{moduleSearch&&<button type="button" aria-label="Clear module search" onClick={()=>setModuleSearch('')} className="rounded p-1 hover:bg-white/10"><X className="h-3.5 w-3.5"/></button>}</div></div>
       <nav aria-label="Modules" className="min-h-0 flex-1 overflow-y-auto px-2 py-2 [scrollbar-width:thin] [scrollbar-color:#536078_transparent]">
         {query?<div className="space-y-1"><p role="status" className="px-2 py-1 text-xs text-slate-400">{matchingItems.length} matching modules</p>{matchingItems.map(renderItem)}{!matchingItems.length&&<p className="px-2 py-3 text-xs text-slate-300">No accessible modules match your search.</p>}</div>:<>
-        <div className="space-y-0.5 border-b border-white/10 pb-2">
-          {pinnedItems.filter((item) => item.roles.includes(currentRole)).map(renderItem)}
-        </div>
-        <div className="space-y-0.5 pt-1">
-          {groups.map((group) => {
-            const items = group.items.filter((item) => availableItems.includes(item));
-            if (!items.length) return null;
-            const expanded = expandedGroups.includes(group.id);
-            const hasActive = items.some((item) => item.id === activeTab);
-            return (
-              <section key={group.id} aria-label={group.title} className="rounded-xl">
-                <button type="button" aria-expanded={expanded} aria-controls={expanded?`ars-nav-group-${group.id}`:undefined}
-                  onClick={() => setExpandedGroups((previous) => expanded ? previous.filter((id) => id !== group.id) : [group.id])}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-bold uppercase tracking-[0.075em] transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-amber-400 ${hasActive ? 'text-amber-300' : 'text-slate-400'}`}>
-                  <span className="min-w-0 flex-1 truncate">{group.title}</span>
-                  <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+        <div className="ars-menu">
+          {menu.map(id=>{
+            const group=groups.find(g=>g.id===id);
+            const direct=availableItems.find(item=>item.id===(group?primary[id]:id));
+            if(!group)return direct?renderItem(direct):null;
+            const items=group.items.filter(item=>availableItems.includes(item));
+            if(!items.length)return direct?renderItem(direct):null;
+            if(!direct&&items.length===1)return renderItem(items[0]);
+            const expanded=expandedGroups.includes(group.id);
+            const hasActive=items.some(item=>item.id===activeTab);
+            const Icon=groupIcons[id as keyof typeof groupIcons];
+            return <section key={id} aria-label={group.title}>
+              <div className="flex gap-1">
+                {direct&&renderItem(direct)}
+                <button type="button" className={'ars-group '+(hasActive?'is-current':'')} aria-expanded={expanded}
+                  aria-label={direct?group.title+' options':group.title} aria-controls={expanded?'ars-nav-group-'+id:undefined}
+                  onClick={()=>setExpandedGroups(expanded?[]:[id])}>
+                  {!direct&&<><Icon className="size-[17px] shrink-0"/><span>{group.title}</span></>}
+                  <ChevronDown className={'size-4 shrink-0 '+(expanded?'rotate-180':'')}/>
                 </button>
-                {expanded && (
-                  <div id={`ars-nav-group-${group.id}`} className="space-y-0.5 pb-1 pl-1">
-                    {items.map(renderItem)}
-                  </div>
-                )}
-              </section>
-            );
+              </div>
+              {expanded&&<div id={'ars-nav-group-'+id} className="ars-submenu">{items.map(renderItem)}</div>}
+            </section>;
           })}
         </div>
         </>}

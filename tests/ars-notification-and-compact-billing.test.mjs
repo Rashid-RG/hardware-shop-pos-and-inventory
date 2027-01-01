@@ -50,7 +50,9 @@ test('product editor keeps original stock snapshots and directs shared pricing t
  const source=read('src/components/ProductManagementView.tsx'),server=read('server.ts'),db=read('backend/db.ts');
  assert.match(source,/expectedStockQuantity:editingProduct.quantity/);
  assert.match(source,/expectedVariantStock:\(editingProduct.variants\|\|\[\]\).map/);
- assert.match(source,/readOnly=\{!!editingProduct\?\.sharedStockUnits\}/);
+ assert.match(source,/unitRows\(editingProduct\.sharedStockUnits,costPrice,false\)/);
+ assert.match(source,/unitRows\(packaging,packagingProduct\.costPrice,canActivatePackaging\)/);
+ assert.match(source,/expected:JSON\.parse\(savedPackaging\),configuration:packaging/);
  assert.match(source,/disabled=\{newProductMultipleUnits\|\|!!editingProduct\?\.sharedStockUnits\}/);
  assert.match(source,/\.\.\.existingSynthetic/);
  assert.match(server,/expectedStockQuantity\?\?current.quantity/);

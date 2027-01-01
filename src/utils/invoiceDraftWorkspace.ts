@@ -86,12 +86,18 @@ export function restoreLocalInvoicePayment(value:unknown,manager:boolean):{metho
  return {method,accountId};
 }
 
-// A draft is editable work, not necessarily a sale with stock lines.
-// Ignore only the fresh editor defaults; preserve even incomplete metadata.
+// Customer details are read-only directory values. Mode, receipt format and
+// the automatic cash default are setup, even when changed together. Keep
+// independently entered notes, tender and payment details recoverable.
 export function invoiceDraftHasWork(draft:EditableInvoiceDraft):boolean{
- return draft.lines.length>0||!!(draft.customerId||draft.salesRepId||draft.customerName||draft.customerPhone||draft.customerAddress||
-  draft.discountMode!=='amount'||draft.discountInput!=='0'||draft.paymentMethod!=='Credit Account'||draft.invoiceAccountId||
-  draft.creditDueDate||draft.creditEvidence||draft.chequeSelected||draft.multipleChequeAmounts||draft.mixedSelected||
-  draft.mixedCash||draft.mixedBank||draft.mixedCashAccount||draft.mixedBankAccount)||
-  Object.values(draft.wholesaleMeta||{}).some(Boolean)||(draft.chequeRows||[]).some(row=>Object.values(row).some(Boolean));
+ const metadata=Object.entries(draft.wholesaleMeta||{}).some(([key,value])=>
+   key!=='billingMode'&&key!=='receiptFormat'&&!!value?.trim());
+ return draft.lines.length>0||metadata||!!(
+  (!draft.customerId&&(draft.customerName||draft.customerPhone||draft.customerAddress))||
+  (draft.discountInput&&draft.discountInput!=='0')||
+  (draft.paymentMethod!=='Credit Account'&&draft.paymentMethod!=='Cash')||
+  draft.invoiceAccountId||draft.creditDueDate||draft.creditEvidence||draft.chequeSelected||
+  draft.multipleChequeAmounts||draft.mixedSelected||draft.mixedCash||draft.mixedBank||
+  draft.mixedCashAccount||draft.mixedBankAccount)||
+  (draft.chequeRows||[]).some(row=>Object.values(row).some(Boolean));
 }

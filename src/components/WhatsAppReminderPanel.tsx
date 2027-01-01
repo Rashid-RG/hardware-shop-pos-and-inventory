@@ -8,7 +8,7 @@ export default function WhatsAppReminderPanel({authToken,shopId,customers,canMan
   const finishReminderDraft=useWorkCopy('Reminder',true,{customerId,reason},d=>{
     if(!canManage||!data)return false;
     setCustomerId(d.customerId);setReason(d.reason);
-  });
+  },false,!!(reason.trim()));
 
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
  useEffect(()=>{const c=new AbortController();fetch('/api/whatsapp-reminders',{headers,signal:c.signal,cache:'no-store'}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error);if(!c.signal.aborted){setData(d);if(onlyCustomer)setEnabled(d.consent.find((x:Queue["consent"][number])=>x.customer_id===onlyCustomer)?.enabled||false);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[authToken,shopId,revision]);

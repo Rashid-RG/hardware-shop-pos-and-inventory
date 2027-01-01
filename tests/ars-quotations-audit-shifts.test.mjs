@@ -33,7 +33,11 @@ test('cash drawer shifts use scoped SQL and transaction-level locks',()=>{
   assert.match(shift,/pg_advisory_xact_lock/);
   assert.match(shift,/INSERT INTO cash_shifts/);
   assert.match(shift,/UPDATE cash_shifts SET/);
-  assert.match(shift,/FROM sales_transactions/);
+  assert.match(shift,/shiftCash\(client,activeShopId,shift.opened_at/);
+  const helper=readFileSync(new URL('../backend/shiftCash.ts',import.meta.url),'utf8');
+  assert.match(helper,/FROM sales_transactions/);
+  assert.match(helper,/FROM ars_financial_movements/);
+  assert.match(helper,/a.kind='Office Cash'/);
   assert.match(shift,/WHERE id=\$1 AND shop_id=\$2 FOR UPDATE/);
   assert.doesNotMatch(shift,/await saveDb\(\)/);
 });
@@ -67,7 +71,10 @@ test('quotation tiers require manager authorization and locked saved quote and c
 test('quotation unit selection must finish before saving and single-unit products remain supported',()=>{
  const ui=readFileSync(new URL('../src/components/QuotationView.tsx',import.meta.url),'utf8');
  assert.match(ui,/if \(unitProduct\) return notify.warning/);
- assert.match(ui,/sellingPrice: product.sellingPrice, discount: 0/);
+ assert.match(ui,/appendLines\(product,\[\{quantity:1\}\]\)/);
+ assert.match(ui,/quoteRate\(product,quoteMode,canSelectPriceTier,id\)/);
+ assert.match(quotes,/catalogRate\(product,raw.priceTier\)!==unitPrice/);
+ assert.match(quotes,/catalogRate\(product,line.priceTier\)!==line.sellingPrice/);
 });
 
 test('quotation conversion explicitly posts matching funds or agreed credit terms with manager authorization',()=>{

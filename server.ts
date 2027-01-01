@@ -1,3 +1,6 @@
+import {shiftCash} from './backend/shiftCash';
+import {workspaceRecords} from './backend/workspaceAccess';
+import {arrangementLabel} from './src/utils/receiptMetrics';
 // Load the permanent configuration before any dependency snapshots process.env.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { runtimePaths } from './backend/runtimeConfiguration';
@@ -40,7 +43,7 @@ import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOu
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
 import {initCustomerAdvances} from './backend/customerAdvances';
-import {initInvoiceDraftStore,resolvePreparedInvoice,readInvoiceDraft,saveInvoiceDraft,discardInvoiceDraft,parseEditableInvoiceDraft,validInvoiceDraftRevision,invoiceDraftShopAllowed} from './backend/invoiceDraftStore.mjs';
+import {heldRevision,moveInvoiceDraft,initInvoiceDraftStore,resolvePreparedInvoice,readInvoiceDraft,saveInvoiceDraft,discardInvoiceDraft,parseEditableInvoiceDraft,validInvoiceDraftRevision,invoiceDraftShopAllowed} from './backend/invoiceDraftStore.mjs';
 import {normalizeCheckoutCheque,normalizeCheckoutCheques,planChequeAllocation,type CheckoutCheque,type CheckoutChequeAllocation} from './src/utils/checkoutCheque';
 import {normalizeImmediateCheckoutPayments,planMixedCheckout,type ImmediateCheckoutPayment} from './src/utils/mixedCheckout';
 import {postFifoCollection} from './backend/fifoCollections';
@@ -1463,7 +1466,7 @@ const buildInvoicePdfBuffer = async (
     return {...item, variantSku:sku || undefined};
   })};
   const logo=resolvePrintableLogoBuffer(logoUrl);
-  // Only explicit single-sheet Epson jobs override the standard ARS billing form.
+  // Explicit single-sheet previews and Epson jobs override the standard ARS form.
   if(useA4Sheet)return renderArsInvoicePdf(invoice, activeShopName, meta, logo, invoiceCompanyMeta, contact, 'A4');
   return renderArsInvoicePdf(invoice, activeShopName, meta, logo, invoiceCompanyMeta, contact, 'ARS-240x270');
 };
@@ -4303,7 +4306,11 @@ const runInvoiceDraftOperation=async(req:express.Request,res:express.Response,op
  }finally{client?.release();}
 };
 app.get('/api/invoice-draft',requireRole(['Super Admin','Store Manager','Cashier']),invoiceDraftAccess,async(req,res)=>{
- return runInvoiceDraftOperation(req,res,(client,scope)=>readInvoiceDraft(client,scope));
+ return runInvoiceDraftOperation(req,res,async(client,scope)=>{
+   const held=await heldRevision(client,scope);
+   if(held)res.setHeader('X-Held-Invoice',held);
+   return readInvoiceDraft(client,scope);
+ });
 });
 app.post('/api/invoice-draft/resolve',requireRole(['Super Admin','Store Manager','Cashier']),invoiceDraftAccess,async(req,res)=>{
  const id=req.body?.requestId;
@@ -4312,6 +4319,9 @@ app.post('/api/invoice-draft/resolve',requireRole(['Super Admin','Store Manager'
 });
 app.put('/api/invoice-draft',requireRole(['Super Admin','Store Manager','Cashier']),invoiceDraftAccess,async(req,res)=>{
  const body=req.body;
+ if(body&&['hold','resume'].includes(body.move)&&validInvoiceDraftRevision(body.expectedRevision)&&Object.keys(body).length===2){
+   return runInvoiceDraftOperation(req,res,(client,scope)=>moveInvoiceDraft(client,scope,body.expectedRevision,body.move));
+ }
  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['draft','expectedRevision','prepareCheckout'].includes(k))||(body.prepareCheckout!==undefined&&body.prepareCheckout!==true)||(body.expectedRevision!==null&&!validInvoiceDraftRevision(body.expectedRevision)))return res.status(400).json({error:'Expected draft revision and editable invoice required.'});
  let draft:ReturnType<typeof parseEditableInvoiceDraft>;
  try{draft=parseEditableInvoiceDraft(body.draft);}catch{return res.status(400).json({error:'Invalid editable invoice draft. Submitted transactions cannot be saved as drafts.'});}
@@ -6438,7 +6448,7 @@ app.get('/api/db', (req, res) => {
   // User credentials are only exposed through role-checked user-management APIs.
   // The hydration response must never include password hashes.
   const { users: _privateUsers, ...publicState } = db;
-  res.json({
+  const records=workspaceRecords((req as AppRequest).authUser!.role,{
     ...publicState,
     settings:visibleSettings(db.settings,activeShopId,(req as AppRequest).authUser!),
     products: byActiveShop(db.products),
@@ -6455,6 +6465,9 @@ app.get('/api/db', (req, res) => {
     cashShifts: db.cashShifts.filter((s) => s.shopId === activeShopId),
     customerCreditPayments: db.customerCreditPayments.filter((p) => p.shopId === activeShopId),
     invoicePrintLogs: db.invoicePrintLogs.filter((log) => log.shopId === activeShopId),
+  });
+  res.json({
+    ...records,
     _meta: { sourceOfTruth: 'normalized', activeShopId },
   });
 });
@@ -7877,7 +7890,7 @@ app.get('/api/transactions/:id/pdf', requireRole(['Super Admin', 'Store Manager'
     secondaryWatermarkText,
     printedBy,
     printedAt,
-  }, activeShopProfile?.logoUrl || '', activeShopProfile?.invoiceCompanyMeta, activeShopProfile || db.settings).then((pdfBuffer) => {
+  }, activeShopProfile?.logoUrl || '', activeShopProfile?.invoiceCompanyMeta, activeShopProfile || db.settings, req.query.paper==='A4').then((pdfBuffer) => {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
     res.send(pdfBuffer);
@@ -8895,7 +8908,7 @@ Do not wrap in markdown coding tags.`;
 
 // Serve static frontend assets in production and launch Vite middleware in dev
 // ── Supplier Payment Routes ──────────────────────────────────────────────────
-app.get('/api/supplier-payments', (_req, res) => {
+app.get('/api/supplier-payments', requireRole(['Super Admin','Store Manager']), (_req, res) => {
   const { activeShopId } = getActiveShopContext(db, _req);
   res.json(db.supplierPayments.filter((sp) => sp.shopId === activeShopId));
 });
@@ -8920,12 +8933,37 @@ app.get('/api/supplier-payments/:id/pdf',requireRole(['Super Admin','Store Manag
     res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition','attachment; filename="voucher-'+p.id.replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf"');return res.send(pdf);
   }catch(error){console.error('Disbursement voucher generation failed',error);return res.status(500).json({error:'Unable to generate payment voucher.'});}
 });
+// An error alone cannot distinguish rollback from a lost commit response.
+// Serialize the outcome check with the payment writer. Never release a saved
+// request if it already exists or if the database cannot confirm absence.
+async function paymentFailure(res:express.Response,id:string,kind:'customer'|'supplier',error:unknown){
+  const message=error instanceof Error?error.message:'Payment could not be confirmed.';
+  let rejected=false;
+  try{
+    const client=await pool.connect();
+    try{
+      await client.query('BEGIN');
+      await acquireTransactionFence(client);
+      await client.query("SET LOCAL lock_timeout='4s'");
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[id]);
+      const existing=await client.query(kind==='customer'
+        ?'SELECT 1 FROM customer_credit_payments WHERE id=$1'
+        :'SELECT 1 FROM supplier_payments WHERE id=$1',[id]);
+      await client.query('ROLLBACK');
+      rejected=existing.rowCount===0;
+    }catch(e){await client.query('ROLLBACK');throw e;}
+    finally{client.release();}
+  }catch{/* Outcome unknown. Keep the existing request ID. */}
+  return res.status(409).json({error:message,...(rejected?{rejectedPaymentId:id}:{})});
+}
+
 app.post('/api/supplier-payments', requireRole(['Super Admin', 'Store Manager']), async (req, res) => {
   if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery is required.'});
   const authUser = (req as AppRequest).authUser;
   const { activeShopId } = getActiveShopContext(db, req);
   const { supplierId, purchaseOrderId, amount, paymentMethod, date, note, sourceAccountId, requestId } = req.body || {};
   if(typeof paymentMethod==='string'&&paymentMethod.trim().toLowerCase()==='cheque')return res.status(400).json({error:'Supplier-issued cheques require a separate clearance workflow. Do not record an uncleared cheque as a supplier payment.'});
+  if(sourceAccountId===undefined)return res.status(400).json({error:'Select the account used for this payment.'});
   if(sourceAccountId!==undefined){
     const scope=chequeShopAccess(req);
     if(!scope||scope.shopId!==activeShopId)return res.status(403).json({error:'Financial source access denied.'});
@@ -8957,7 +8995,7 @@ app.post('/api/supplier-payments', requireRole(['Super Admin', 'Store Manager'])
   try {
     await insertSupplierPayment(sp,sourceAccountId,undefined,(client,event)=>enqueueBusinessOwnerEvent(client,event,getActiveShopContext(db,req).activeShopName));
   } catch (error) {
-    return res.status(409).json({ error: (error as Error).message });
+    return paymentFailure(res,sp.id,'supplier',error);
   }
   try {
     const refreshed = await loadStateFromNormalized();
@@ -9037,6 +9075,8 @@ app.post('/api/customers/:id/credit-payment', requireRole(['Super Admin', 'Store
   }
   if(invoiceId!==undefined && (typeof invoiceId!=='string'||!invoiceId.trim()||invoiceId.length>200))return res.status(400).json({error:'Invalid invoice reference.'});
   const method=paymentMethod ?? 'Cash';
+  if(['Cash','Bank Transfer'].includes(method)&&destinationAccountId===undefined)return res.status(400).json({error:'Choose a receiving account.'});
+  // Previously preserved card/QR requests can only replay an existing receipt.
   if(!['Cash','Bank Transfer','Credit Card','QR Code'].includes(method))return res.status(400).json({error:'Unsupported payment method.'});
   const today=reportDay(new Date());
   const paymentDay=date ?? today;
@@ -9057,7 +9097,7 @@ app.post('/api/customers/:id/credit-payment', requireRole(['Super Admin', 'Store
   try {
     payment.receiptSnapshot = await addCustomerCreditPayment(payment,Boolean(requestId),destinationAccountId,undefined,representative,(client,event)=>enqueueBusinessOwnerEvent(client,event,getActiveShopContext(db,req).activeShopName));
   } catch (error) {
-    return res.status(409).json({ error: (error as Error).message });
+    return paymentFailure(res,payment.id,'customer',error);
   }
   const result = { ...customer, creditBalance: Math.round(Math.max(0, customer.creditBalance - normalizedAmount) * 100) / 100 };
   try {
@@ -9071,7 +9111,7 @@ app.post('/api/customers/:id/credit-payment', requireRole(['Super Admin', 'Store
   res.json({ customer: db.customers.find(c=>c.id===customer.id&&c.shopId===activeShopId) || result, payment });
 });
 
-app.get('/api/customer-credit-payments', (_req, res) => {
+app.get('/api/customer-credit-payments', requireRole(['Super Admin','Store Manager','Cashier']), (_req, res) => {
   const { activeShopId } = getActiveShopContext(db, _req);
   res.json(db.customerCreditPayments.filter((p) => p.shopId === activeShopId));
 });
@@ -10495,7 +10535,7 @@ app.get('/api/financial-accounts/:id/statement',requireRole(['Super Admin','Stor
 });
 
 // ── Quotation Routes ─────────────────────────────────────────────────────────
-app.get('/api/quotations', (_req, res) => {
+app.get('/api/quotations', requireRole(['Super Admin','Store Manager','Cashier']), (_req, res) => {
   const { activeShopId } = getActiveShopContext(db, _req);
   res.json(db.quotations.filter((q) => q.shopId === activeShopId));
 });
@@ -10537,17 +10577,21 @@ app.post('/api/quotations',requireRole(['Super Admin','Store Manager','Cashier']
     const unitPrice=Number(raw?.sellingPrice);
     const discount=Number(raw?.discount??0);
     const discountFixed=Number(raw?.discountAmount??0);
-    if(!product||!Number.isSafeInteger(quantity)||quantity<1||quantity>1_000_000_000||
+    if(!product||product.status==='Inactive'||product.variants?.length||!Number.isSafeInteger(quantity)||quantity<1||quantity>1_000_000_000||
        !validStoredMoney(unitPrice)||unitPrice>1_000_000_000||
        !Number.isFinite(discount)||discount<0||discount>100||roundMoney(discount)!==discount||
        !validStoredMoney(discountFixed)) {
       return res.status(400).json({error:'Invalid product or quantity, unit price, and discount.'});
     }
     const unit=product.sharedStockUnits?.units.find(u=>u.id===raw.sellingUnitId);
-    if(raw.priceTier!==undefined&&(!unit||!['wholesale','dealer'].includes(raw.priceTier)||!['Super Admin','Store Manager'].includes(auth?.role||'')))return res.status(403).json({error:'Manager authorization and a configured selling-unit price tier are required.'});
+    if(raw.priceTier!==undefined&&(!['wholesale','dealer'].includes(raw.priceTier)||!['Super Admin','Store Manager'].includes(auth?.role||'')))return res.status(403).json({error:'Manager authorization and a configured price tier are required.'});
     if (product.sharedStockUnits || raw.sellingUnitId) {
       try{if (!unit || product.variants?.length || sellingTierRate(unit,raw.priceTier)!==unitPrice)throw Error('Choose a current selling unit and price.');}catch(error){return res.status(400).json({error:(error as Error).message});}
       try {baseQuantity(quantity,unit.baseUnits);} catch {return res.status(400).json({error:'Invalid packaging quantity.'});}
+    } else if(raw.priceTier!==undefined){
+      try{
+        if(catalogRate(product,raw.priceTier)!==unitPrice)throw Error('Quotation price changed. Issue a new quotation.');
+      }catch(error){return res.status(400).json({error:(error as Error).message});}
     }
     const pricing=invoiceLinePricing(unitPrice,quantity,discount,discountFixed);
     if(!validStoredMoney(pricing.gross)||pricing.rupeeDiscount!==discountFixed)return res.status(400).json({error:'Line amount or discount exceeds the permitted quotation amount.'});
@@ -10659,10 +10703,14 @@ app.post('/api/quotations/:id/convert',requireRole(['Super Admin','Store Manager
        !Number.isFinite(line.sellingPrice)||line.sellingPrice<0)
       return res.status(409).json({error:'Quotation contains invalid line quantities or prices.'});
     const unit=product.sharedStockUnits?.units.find(u=>u.id===line.sellingUnitId);
-    if(line.priceTier!==undefined&&(!unit||!['wholesale','dealer'].includes(line.priceTier)||!['Super Admin','Store Manager'].includes(auth?.role||'')))return res.status(403).json({error:'A manager must convert a quotation with negotiated price tiers.'});
+    if(line.priceTier!==undefined&&(!['wholesale','dealer'].includes(line.priceTier)||!['Super Admin','Store Manager'].includes(auth?.role||'')))return res.status(403).json({error:'A manager must convert a quotation with negotiated price tiers.'});
     if (product.sharedStockUnits || line.sellingUnitId) {
       try{if(!unit||unit.baseUnits!==line.baseUnitsPerSaleUnit||unit.label!==line.sellingUnitLabel||sellingTierRate(unit,line.priceTier)!==line.sellingPrice)throw Error('Quotation packaging or price changed. Issue a new quotation.');}
       catch(error){return res.status(409).json({error:(error as Error).message});}
+    } else if(line.priceTier!==undefined){
+      try{
+        if(catalogRate(product,line.priceTier)!==line.sellingPrice)throw Error('Quotation price changed. Issue a new quotation.');
+      }catch(error){return res.status(409).json({error:(error as Error).message});}
     }
     items.push({...line,quotationPriceTier:line.priceTier,variantSku:product.sku,variantUnit:unit?.label,costPrice:moneyTimesQuantity(product.costPrice||0,unit?.baseUnits ?? 1)});
   }
@@ -10706,15 +10754,26 @@ app.delete('/api/quotations/:id',requireRole(['Super Admin','Store Manager']),as
 });
 
 // ── Cash Shift Routes ────────────────────────────────────────────────────────
-app.get('/api/shifts', (_req, res) => {
+app.get('/api/shifts', requireRole(['Super Admin','Store Manager','Cashier']), (_req, res) => {
   const { activeShopId } = getActiveShopContext(db, _req);
   res.json(db.cashShifts.filter((s) => s.shopId === activeShopId));
 });
 
-app.get('/api/shifts/current', (_req, res) => {
+app.get('/api/shifts/current', requireRole(['Super Admin','Store Manager','Cashier']), (_req, res) => {
   const { activeShopId } = getActiveShopContext(db, _req);
   const open = db.cashShifts.find((s) => s.shopId === activeShopId && s.status === 'Open');
   res.json(open || null);
+});
+
+app.get('/api/shifts/current/cash',requireRole(['Super Admin','Store Manager','Cashier']),async(req,res)=>{
+  const {activeShopId}=getActiveShopContext(db,req);
+  res.set('Cache-Control','no-store');
+  try{
+    const {rows}=await pool.query("SELECT id,opened_at,opening_float FROM cash_shifts WHERE shop_id=$1 AND status='Open'",[activeShopId]);
+    if(rows.length!==1)return res.status(409).json({error:'Check the current shift.'});
+    const shift=rows[0];
+    return res.json({id:shift.id,...await shiftCash(pool,activeShopId,shift.opened_at,Number(shift.opening_float))});
+  }catch{return res.status(503).json({error:'Cannot verify the current cash count.'});}
 });
 
 // Cash shift changes use short transactional SQL writes and serializable shop locks.
@@ -10785,11 +10844,11 @@ app.post('/api/shifts/:id/close',requireRole(['Super Admin','Store Manager','Cas
     if(!rows.rowCount) {await client.query('ROLLBACK');return res.status(404).json({error:'Shift not found in this branch.'});}
     const shift=rows.rows[0];
     if(shift.status!=='Open') {await client.query('ROLLBACK');return res.status(409).json({error:'Shift is already closed.'});}
-    const totals=await client.query(
-      `SELECT COALESCE(SUM(total),0) AS sales FROM sales_transactions
-       WHERE shop_id=$1 AND payment_method='Cash' AND COALESCE(status,'Completed')<>'Refunded'
-       AND date >= $2 AND date <= NOW()`,[activeShopId,shift.opened_at]);
-    const expectedCash=Math.round((Number(shift.opening_float)+Number(totals.rows[0].sales))*100)/100;
+    const {expected:expectedCash}=await shiftCash(client,activeShopId,shift.opened_at,Number(shift.opening_float));
+    if(req.body.expectedCash!==undefined&&req.body.expectedCash!==expectedCash){
+      await client.query('ROLLBACK');
+      return res.status(409).json({error:'Office cash changed during counting. Refresh and check the count again.'});
+    }
     const cashDifference=Math.round((closingCash-expectedCash)*100)/100;
     const closedAt=new Date().toISOString();
     await client.query(
@@ -10821,7 +10880,7 @@ app.post('/api/shifts/:id/close',requireRole(['Super Admin','Store Manager','Cas
 });
 
 // ── Reports Route ────────────────────────────────────────────────────────────
-app.get('/api/reports/sales', (req, res) => {
+app.get('/api/reports/sales', requireRole(['Super Admin','Store Manager']), (req, res) => {
   const { activeShopId } = getActiveShopContext(db, req);
   const { from, to } = req.query;
   const first = from ? String(from) : '1970-01-01';
@@ -10833,7 +10892,7 @@ app.get('/api/reports/sales', (req, res) => {
   const productCostMap = new Map(db.products.filter(p => p.shopId === activeShopId).map(p => [p.id, p.costPrice]));
   const rows = filtered.map((t) => {
     const profit = saleProfit(t, productCostMap);
-    return { invoiceNumber: t.invoiceNumber, date: reportDay(t.date), customer: t.customerName, salesRepresentative: t.salesRepName || 'Not recorded', items: t.items.length, subtotal: t.subtotal, tax: t.tax, discount: t.discountAmount, total: t.total, profit: Math.round(profit * 100) / 100, paymentMethod: t.paymentMethod, status: t.status || 'Completed' };
+    return { invoiceNumber: t.invoiceNumber, date: reportDay(t.date), customer: t.customerName, salesRepresentative: t.salesRepName || 'Not recorded', items: t.items.length, subtotal: t.subtotal, tax: t.tax, discount: t.discountAmount, total: t.total, profit: Math.round(profit * 100) / 100, paymentMethod: arrangementLabel(t), status: t.status || 'Completed' };
   });
   const totals = { revenue: rows.filter((r) => r.status !== 'Refunded').reduce((sum, r) => sum + r.total, 0), profit: rows.reduce((sum, r) => sum + r.profit, 0), transactions: rows.length, refunds: rows.filter((r) => r.status === 'Refunded').length };
   res.json({ rows, totals, from: fromDate, to: toDate });

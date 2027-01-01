@@ -46,7 +46,7 @@ test('confirmed purchase return refreshes without replay or full window reload',
 });
 test('unconfirmed supplier payment retry is not hidden by payment editor',()=>{
  const s=files.SupplierPurchaseView;
- assert.match(s,/\{paymentDraft && !pendingPayment && \(/);
+ assert.match(s,/\{financialEnabled && paymentDraft && !pendingPayment && \(/);
  assert.match(s,/onClose=\{closeSupplierPayment\}/);
  assert.match(s,/onClick=\{closeSupplierPayment\}/);
  assert.match(s,/if\(paymentLock.current\|\|isPaymentSubmitting\|\|pendingPayment\)return;/);

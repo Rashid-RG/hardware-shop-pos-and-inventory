@@ -1,3 +1,4 @@
+import {useTask} from './WorkflowLinks';
 import {useWorkCopy} from './WorkRecovery';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -18,6 +19,10 @@ const field='block min-w-0 w-full rounded-lg border border-slate-300 p-2 text-sm
 const btn='rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50';
 export default function SupplierChequePanel({authToken,shopId,owner,purchaseOrders,onRefresh,settings}:{authToken:string;shopId:string;owner?:string;purchaseOrders:PurchaseOrder[];settings?:StoreSettings;onRefresh?:()=>Promise<void>}){
  const [rows,setRows]=useState<Cheque[]>([]),[banks,setBanks]=useState<Bank[]>([]),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[version,setVersion]=useState(0),[filter,setFilter]=useState('All'),[search,setSearch]=useState(''),[mode,setMode]=useState(''),[selected,setSelected]=useState<Cheque|null>(null),[poId,setPoId]=useState(''),[bankId,setBankId]=useState(''),[number,setNumber]=useState(''),[amount,setAmount]=useState(''),[issued,setIssued]=useState(reportDay(new Date())),[due,setDue]=useState(reportDay(new Date())),[date,setDate]=useState(reportDay(new Date())),[note,setNote]=useState(''),[pending,setPending]=useState<Saved|null>(null),[ready,setReady]=useState(false);
+ const registerRequest=useTask();
+ useEffect(()=>{
+   if(registerRequest?.task==='outgoing'){setSearch(registerRequest.reference||'');setFilter(registerRequest.status||'All');}
+ },[registerRequest]);
  const [historical,setHistorical]=useState<HistoricalBill[]>([]);
  const historicalOptions=historical.filter(h=>h.status==='Active'&&h.outstanding>0),historicalBill=historicalOptions.find(h=>'historical:'+h.id===poId);
  const [historyId,setHistoryId]=useState(''),[history,setHistory]=useState<History|null>(null),[historyError,setHistoryError]=useState('');

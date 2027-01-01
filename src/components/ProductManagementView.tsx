@@ -1,3 +1,5 @@
+import {useListState,WorkflowContext} from './WorkflowLinks';
+import {SellingPriceTable,type PriceRow} from './SellingPriceTable';
 import {parseRules,measures,measuredLabel,type Measure,type SaleRules} from '../utils/hardwareSales';
 import {workSnapshot} from '../utils/workRecovery.mjs';
 import {useResumeForm} from './WorkspaceResume';
@@ -29,6 +31,7 @@ import { openingSharedQuantity, legacyTierIssues, validateSharedStock, type Shar
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 
 interface ProductManagementViewProps {
+  priceTarget?: {id:string;mode:string;shop:string};
   products: Product[];
   currentRole: Role;
   taxConfig?: { taxRate: number; storeName: string; currency: string; invoicePrefix: string; productCategories?: string[] };
@@ -41,6 +44,7 @@ interface ProductManagementViewProps {
 }
 
 export default function ProductManagementView({
+  priceTarget,
   products,
   currentRole,
   taxConfig,
@@ -202,13 +206,14 @@ export default function ProductManagementView({
   ];
 
   // Filters
-  const [searchTerm, setSearchTerm] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('All');
-  const [stockFilter, setStockFilter] = useState('All');
-  const [locationFilter,setLocationFilter]=useState('');
-  const [statusFilter,setStatusFilter]=useState('');
+  const [searchTerm, setSearchTerm] = useListState<string>('ProductManagementView/searchTerm','');
+  const [categoryFilter, setCategoryFilter] = useListState<string>('ProductManagementView/categoryFilter','All');
+  const [stockFilter, setStockFilter] = useListState<string>('ProductManagementView/stockFilter','All');
+  const [locationFilter,setLocationFilter]=useListState<string>('ProductManagementView/locationFilter','');
+  const [statusFilter,setStatusFilter]=useListState<string>('ProductManagementView/statusFilter','');
+  const links=React.useContext(WorkflowContext);
   const catalogLocations=Array.from(new Set(products.map(p=>p.location?.trim()||'').filter(Boolean))).sort();
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useListState<number>('ProductManagementView/pageSize',25);
   const [catalogPage, setCatalogPage] = useState(1);
   const [showCatalogMetrics, setShowCatalogMetrics] = useState(false);
   const [expandedProduct, setExpandedProduct] = useState<string | null>(null);
@@ -361,10 +366,19 @@ export default function ProductManagementView({
     catch(error){notify.error(String(error));}finally{setPackagingBusy(false);setPackagingEligibility(null);}
   };
 
+  const closePackaging=async()=>{
+    if(packagingBusy||confirmation.request)return;
+    if(packagingProduct?.sharedStockUnits&&savedPackaging!==JSON.stringify(packaging)&&
+      !await confirmation.ask({title:'Discard price changes?',message:'Saved selling prices will stay the same.',confirmLabel:'Discard changes',destructive:true}))return;
+    setPackagingProduct(null);
+  };
   const saveActivePrices=async()=>{
     if(!packagingProduct?.sharedStockUnits || !canActivatePackaging || packagingBusy)return;
     setPackagingBusy(true);
     try{
+      validateSharedStock(packaging);
+      if(packaging.units.some(u=>u.sellingPrice<=0||u.sellingPrice>1e9||Math.round(u.sellingPrice*100)/100!==u.sellingPrice))
+        throw Error('Check each retail price. Use positive amounts with up to two decimals.');
       const response=await authFetch('/api/products/'+encodeURIComponent(packagingProduct.id)+'/packaging-prices',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({expected:JSON.parse(savedPackaging),configuration:packaging})});
       const body=await response.json();if(!response.ok)throw Error(body.error||'Price update failed.');
       finishProductPackagingDraft();notify.success('Packaging prices updated. Reloading product data.');window.location.reload();
@@ -411,7 +425,7 @@ export default function ProductManagementView({
 
   const uniqueBrands = useMemo(() => {
     return Array.from(
-      new Set(products.map((p) => p.brand.trim()).filter(Boolean))
+      new Set(products.map((p) => (p.brand||'').trim()).filter(Boolean))
     ).sort((left, right) => left.localeCompare(right));
   }, [products]);
 
@@ -717,6 +731,10 @@ export default function ProductManagementView({
       }))
       .filter((variant) => variant.name && variant.sku && variant.barcode);
 
+    if(cleanedVariants.length!==variants.length){
+      setProductTab('variants');
+      notify.warning('Complete each variant name, SKU and barcode, or remove the unused row.');return;
+    }
     const hasVariants = cleanedVariants.length > 0;
     const cleanedSimpleAttributes=Object.fromEntries(Object.entries(simpleProductAttributes as Record<string,string>).filter(([,value])=>typeof value==='string'&&value.trim().length>0));
     const hasSimpleAttributes = Object.keys(cleanedSimpleAttributes).length > 0;
@@ -732,7 +750,7 @@ export default function ProductManagementView({
       if(!canActivatePackaging || variants.length || hasVariants || hasSimpleAttributes || status==='Inactive'){
         notify.warning('An authorized manager must register an active shared-stock product without independent variants.');return;
       }
-      if(newOpeningStock===null || newBoxPrice.trim()==='' || !Number.isFinite(Number(newBoxPrice)) || Number(newBoxPrice)<0){
+      if(newOpeningStock===null || newBoxPrice.trim()==='' || !Number.isFinite(Number(newBoxPrice)) || Number(newBoxPrice)<=0){
         notify.warning('Enter valid pieces per box, box selling price and opening quantities.');return;
       }
       newSharedStock={baseUnit:'Piece',units:[
@@ -908,6 +926,51 @@ export default function ProductManagementView({
     setNewBoxFactor(saved.newBoxFactor);setNewBoxPrice(saved.newBoxPrice);setNewTierPrices(saved.newTierPrices);setSaleRules(saved.saleRules||{});
     setNewBoxCount(saved.newBoxCount);setProductTab(saved.productTab);
   },isSubmitting||isUploadingImage);
+  // Consume a same-shop billing shortcut once. A resumed editor takes priority.
+  const handledPrice=React.useRef(false);
+  const focusPrice=React.useRef('');
+  useEffect(()=>{
+    if(!priceTarget||handledPrice.current||!canActivatePackaging)return;
+    handledPrice.current=true;
+    if(isFormOpen||packagingProduct||isCategoryModalOpen)return;
+    const item=products.find(p=>p.id===priceTarget.id&&p.shopId===priceTarget.shop);
+    if(!item){notify.warning('Product unavailable. Refresh the catalog.');return;}
+    focusPrice.current=priceTarget.mode;
+    if(item.sharedStockUnits)void openPackaging(item);
+    else {
+      handleOpenEdit(item);
+      if(item.variants?.length&&!hasSyntheticSingleVariant(item))setProductTab('variants');
+    }
+  },[priceTarget]);
+  useEffect(()=>{
+    if(!focusPrice.current||(!isFormOpen&&!packagingProduct))return;
+    const frame=requestAnimationFrame(()=>{
+      const fields=Array.from(document.querySelectorAll<HTMLInputElement>('.ars-price-table input[data-price]'))
+        .filter(el=>el.dataset.price===focusPrice.current&&el.getClientRects().length);
+      const target=fields.find(el=>!el.value)||fields[0];
+      target?.focus();target?.scrollIntoView({block:'center'});focusPrice.current='';
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[isFormOpen,packagingProduct,productTab]);
+
+  const newPrices:PriceRow[]=[{
+    id:'base',label:newProductMultipleUnits?'Piece':saleRules.measure?measures[saleRules.measure].base:'Unit',
+    cost:costPrice,prices:[sellingPrice||'',newTierPrices.pieceWholesale,newTierPrices.pieceDealer],
+    change:(i,value)=>i===0?setSellingPrice(Number(value)):setNewTierPrices(old=>({...old,[i===1?'pieceWholesale':'pieceDealer']:value}))
+  }];
+  if(newProductMultipleUnits)newPrices.push({
+    id:'box',label:'Box',baseUnits:Number(newBoxFactor),
+    cost:newOpeningStock===null?null:costPrice*Number(newBoxFactor),
+    prices:[newBoxPrice,newTierPrices.boxWholesale,newTierPrices.boxDealer],
+    change:(i,value)=>i===0?setNewBoxPrice(value):setNewTierPrices(old=>({...old,[i===1?'boxWholesale':'boxDealer']:value}))
+  });
+  const unitRows=(config:SharedStockUnits,baseCost:number,editable:boolean):PriceRow[]=>config.units.map((unit,index)=>({
+    id:unit.id,label:unit.label,baseUnits:unit.baseUnits,cost:baseCost*unit.baseUnits,
+    prices:[unit.sellingPrice||'',unit.wholesalePrice??'',unit.dealerPrice??''],
+    change:editable?(i,value)=>setPackaging(old=>({...old,units:old.units.map((u,j)=>j!==index?u:{
+      ...u,[['sellingPrice','wholesalePrice','dealerPrice'][i]]:i&&value===''?undefined:Number(value)
+    })})):undefined
+  }));
   const catalogModalOpen = isFormOpen || !!packagingProduct || !!confirmation.request || (isCategoryModalOpen && canManageCategories);
   useEffect(() => {
     if (!catalogModalOpen) return;
@@ -1027,7 +1090,9 @@ export default function ProductManagementView({
                         <button type="button" onClick={()=>setExpandedProduct(v=>v===p.id?null:p.id)} aria-expanded={expandedProduct===p.id} className="text-left font-semibold text-slate-900 text-xs max-w-[28rem] hover:underline" title={p.name}>
                           {p.name}
                         </button>
-                        {expandedProduct===p.id && <span className="text-[10px] text-slate-500 font-medium block mt-0.5">
+                        {links?.allowed.includes('inventory')&&<button type="button" onClick={()=>links.openStock(p.id)}
+                        aria-label={'Manage stock for '+p.name} className="mx-auto block rounded px-2 py-1 text-xs font-semibold text-sky-800 hover:underline">Manage stock</button>}
+                      {expandedProduct===p.id && <span className="text-[10px] text-slate-500 font-medium block mt-0.5">
                           Brand: {p.brand || 'Generic'} · Warranty: {p.warranty} · Location: {p.location || '-'} · Reorder: {p.reorderLevel}
                         </span>}
                         </div>
@@ -1246,20 +1311,6 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-sell">Retail price{!editingProduct&&newProductMultipleUnits?' per piece':editingProduct?.sharedStockUnits?' per '+editingProduct.sharedStockUnits.baseUnit.toLowerCase():''} ({currencySymbol})</label>
-                      <input
-                        id="input-prod-sell"
-                        readOnly={!!editingProduct?.sharedStockUnits}
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={sellingPrice}
-                        onChange={(e) => setSellingPrice(Number(e.target.value))}
-                        className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono"
-                      />
-                    </div>
-
-                    <div>
                       <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-qty">{editingProduct ? `Current stock quantity${editingProduct.sharedStockUnits?" ("+editingProduct.sharedStockUnits.baseUnit+")":""}` : newProductMultipleUnits ? "Opening loose pieces" : "Opening stock quantity"}</label>
                       <input
                         id="input-prod-qty"
@@ -1271,31 +1322,18 @@ export default function ProductManagementView({
                       />
                     </div>
 
-                    {!variants.length&&!newProductMultipleUnits&&!editingProduct?.sharedStockUnits&&<>
-                      {(['pieceWholesale','pieceDealer'] as const).map(key=><label key={key} className="text-xs font-semibold text-slate-700">
-                        {key==='pieceWholesale'?'Wholesale':'Dealer'} price ({currencySymbol})
-                        <input type="number" step="0.01" min="0.01" max="1000000000" placeholder="Optional"
-                          value={newTierPrices[key]} onChange={e=>setNewTierPrices({...newTierPrices,[key]:e.target.value})}
-                          className="mt-1 w-full rounded border bg-slate-50 p-2 font-mono"/>
-                      </label>)}
-                      <div className="col-span-2 rounded-lg bg-slate-50 p-2 text-xs">
-                        <p className="mb-1 font-semibold">Gross profit per unit · Margin</p>
-                        {[['Retail',sellingPrice],['Wholesale',Number(newTierPrices.pieceWholesale)],['Dealer',Number(newTierPrices.pieceDealer)]].map(([label,rate])=>{
-                          const price=Number(rate),profit=price-costPrice;
-                          return price>0?<div key={label} className={'flex justify-between '+(profit<0?'text-red-700':'text-slate-700')}>
-                            <span>{label}{profit<0?' · Below cost':''}</span><span>{currencySymbol}{moneyValue(profit)} · {(profit/price*100).toFixed(2)}%</span></div>:null;
-                        })}
-                      </div>
-                    </>}
-                    {editingProduct?.sharedStockUnits&&<div className="col-span-2 rounded-lg border bg-white p-3 text-xs"><p className="font-semibold">Active selling units</p>{editingProduct.sharedStockUnits.units.map(u=><div key={u.id} className="mt-1 flex justify-between"><span>{u.label} · {u.baseUnits} {editingProduct.sharedStockUnits?.baseUnit}</span><strong>{currencySymbol}{moneyValue(u.sellingPrice)}</strong></div>)}<p className="mt-2 text-slate-600">Use Edit selling unit prices below to change rates. Stock is stored in the base unit.</p></div>}
+                    {editingProduct?.sharedStockUnits&&<div className="col-span-2">
+                      <SellingPriceTable currency={currencySymbol} rows={unitRows(editingProduct.sharedStockUnits,costPrice,false)}/>
+                      <p className="mt-2 text-xs text-slate-600">Use Edit selling unit prices below to change rates. Stock is stored in the base unit.</p>
+                    </div>}
                     {!editingProduct&&newProductMultipleUnits&&<div className="col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3 grid grid-cols-2 gap-2">
                       <label className="text-xs font-semibold">Pieces per box<input type="number" min="2" step="1" required value={newBoxFactor} onChange={e=>setNewBoxFactor(e.target.value)} placeholder="e.g. 12" className="mt-1 w-full rounded border p-2"/><span className="mt-1 block font-normal text-slate-600">Number of loose pieces in one box.</span></label>
-                      <label className="text-xs font-semibold">Box retail price ({currencySymbol})<input type="number" min="0" step="0.01" required value={newBoxPrice} onChange={e=>setNewBoxPrice(e.target.value)} className="mt-1 w-full rounded border p-2"/></label>
                       <label className="text-xs font-semibold">Opening boxes<input type="number" min="0" step="1" value={newBoxCount} onChange={e=>setNewBoxCount(Number(e.target.value))} className="mt-1 w-full rounded border p-2"/></label>
                       <div className="text-xs text-slate-700 self-center">Buying cost per box <strong className="block">{currencySymbol}{(costPrice*(Number(newBoxFactor)||0)).toFixed(2)}</strong></div>
-                      <details className="col-span-2 rounded border bg-white p-2"><summary className="cursor-pointer text-xs font-semibold">Wholesale / dealer prices (optional)</summary><div className="mt-2 grid grid-cols-2 gap-2">{(['pieceWholesale','pieceDealer','boxWholesale','boxDealer'] as const).map(key=><label key={key} className="text-xs">{({pieceWholesale:'Piece wholesale',pieceDealer:'Piece dealer',boxWholesale:'Box wholesale',boxDealer:'Box dealer'})[key]}<input type="number" min="0.01" step="0.01" value={newTierPrices[key]} onChange={e=>setNewTierPrices(old=>({...old,[key]:e.target.value}))} className="mt-1 w-full rounded border p-2" placeholder="Not configured"/></label>)}</div></details>
                       {newOpeningStock===null?<p className="col-span-2 text-xs text-amber-800" role="status">Enter a valid box size and whole opening quantities.</p>:<div className="col-span-2 rounded-lg bg-white p-2 text-xs space-y-1" role="status"><p>Opening stock: <strong>{newOpeningStock} pieces</strong></p><p>Inventory value: <strong>{currencySymbol}{(newOpeningStock*costPrice).toFixed(2)}</strong></p></div>}
                     </div>}
+                    {!variants.length&&!editingProduct?.sharedStockUnits&&<SellingPriceTable id="input-prod-sell" currency={currencySymbol} rows={newPrices}/>}
+                    {!!variants.length&&<p className="col-span-full text-xs font-semibold">Edit the selling prices for each unit in Variants.</p>}
                   </>
 
                 <div className="col-span-2 rounded-xl border border-slate-200 bg-white p-3 flex flex-wrap items-center gap-3">
@@ -1499,33 +1537,11 @@ export default function ProductManagementView({
                           placeholder="Cost"
                           className="bg-slate-50 border border-slate-200 p-2 rounded"
                         />
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={variant.sellingPrice}
-                          onChange={(e) => updateVariant(variantIndex, { sellingPrice: Number(e.target.value) })}
-                          placeholder="Retail"
-                          className="bg-slate-50 border border-slate-200 p-2 rounded"
-                        />
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={variant.wholesalePrice || 0}
-                          onChange={(e) => updateVariant(variantIndex, { wholesalePrice: Number(e.target.value) })}
-                          placeholder="Wholesale"
-                          className="bg-slate-50 border border-slate-200 p-2 rounded"
-                        />
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={variant.dealerPrice || 0}
-                          onChange={(e) => updateVariant(variantIndex, { dealerPrice: Number(e.target.value) })}
-                          placeholder="Dealer"
-                          className="bg-slate-50 border border-slate-200 p-2 rounded"
-                        />
+                        <SellingPriceTable currency={currencySymbol} rows={[{
+                          id:variant.id,label:variant.name||variant.unit||'Variant',cost:variant.costPrice,
+                          prices:[variant.sellingPrice||'',variant.wholesalePrice||'',variant.dealerPrice||''],
+                          change:(i,value)=>updateVariant(variantIndex,{[['sellingPrice','wholesalePrice','dealerPrice'][i]]:Number(value)})
+                        }]}/>
                         <input
                           type="number"
                           min="0"
@@ -1666,11 +1682,13 @@ export default function ProductManagementView({
       )}
 
       {packagingProduct && createPortal(
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 p-4">
-          <section role="dialog" aria-modal="true" aria-label="Packaging units" className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl bg-white p-5 shadow-xl space-y-4">
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/45 p-3">
+          <section role="dialog" aria-modal="true" aria-label="Packaging units" onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();void closePackaging();}}}
+            className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-xl bg-white p-4 text-slate-900 sm:p-5 shadow-xl space-y-4">
             <h3 className="text-lg font-bold">Selling units · {packagingProduct.name}</h3>
-            <p className="text-xs text-amber-800 bg-amber-50 p-3 rounded">{packagingProduct.sharedStockUnits ? "Active configuration — packaging factors protected. Managers may edit prices." : "Save a draft, then check eligibility. A manager must confirm activation."}</p>
+            <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded">{packagingProduct.sharedStockUnits ? "Prices apply to each selling unit. Changing a price keeps the pack size and stock balance unchanged." : "Save a draft, then check eligibility. A manager must confirm activation."}</p>
             <fieldset disabled={packagingBusy || (!!packagingProduct.sharedStockUnits && !canActivatePackaging)} className="space-y-4">
+            {packagingProduct.sharedStockUnits?<SellingPriceTable currency={currencySymbol} rows={unitRows(packaging,packagingProduct.costPrice,canActivatePackaging)}/>:<>
             <label className="block text-sm">Base stock unit
               <input className="block w-full border rounded p-2" disabled={!!packagingProduct.sharedStockUnits} value={packaging.baseUnit} onChange={e=>setPackaging(old=>({...old,baseUnit:e.target.value}))}/>
             </label>
@@ -1686,6 +1704,7 @@ export default function ProductManagementView({
               ))}
             </div>
             <button type="button" disabled={packagingBusy || !!packagingProduct.sharedStockUnits || packaging.units.length>=30} className="border rounded p-2 text-sm" onClick={()=>setPackaging(old=>({...old,units:[...old.units,{id:crypto.randomUUID(),label:'Box',baseUnits:12,sellingPrice:0}]}))}>+ Add selling unit</button>
+            </>}
             </fieldset>
             {!packagingProduct.sharedStockUnits && (packagingProduct.quantity>0 || Number(packagingProduct.wholesalePrice||0)!==0 || Number(packagingProduct.dealerPrice||0)!==0 || (historyLines?.length || 0)>0) && <section className="rounded-lg border border-slate-300 p-3 space-y-2">
               <h4 className="font-semibold text-sm">Existing stock conversion preview</h4>
@@ -1719,10 +1738,10 @@ export default function ProductManagementView({
             </section>}
             {packagingEligibility && <div className="rounded border p-3 text-xs" role="status">{packagingEligibility.eligible?"Product meets eligibility checks.":packagingEligibility.reasons.join(" ")}{!packagingEligibility.pilotEnabled && " Selling-unit activation is disabled by system configuration."}</div>}
             <div className="flex flex-wrap justify-end gap-2">
-              <button type="button" disabled={packagingBusy} className="p-2" onClick={()=>setPackagingProduct(null)}>Close</button>
+              <button type="button" disabled={packagingBusy} className="p-2" onClick={()=>void closePackaging()}>Close</button>
               {!packagingProduct.sharedStockUnits && canActivatePackaging && <><button type="button" disabled={packagingBusy || savedPackaging!==JSON.stringify(packaging)} className="border rounded p-2" onClick={checkPackaging}>Check eligibility</button><button type="button" disabled={packagingBusy || !packagingEligibility?.eligible || !packagingEligibility?.pilotEnabled || savedPackaging!==JSON.stringify(packaging)} className="border rounded p-2 disabled:opacity-40" onClick={activateSavedPackaging}>Activate shared stock</button></>}
-              {packagingProduct.sharedStockUnits && canActivatePackaging && <button type="button" disabled={packagingBusy || savedPackaging===JSON.stringify(packaging)} className="bg-indigo-600 text-white rounded p-2 disabled:opacity-40" onClick={saveActivePrices}>Save prices</button>}
-              <button type="button" disabled={packagingBusy || !!packagingProduct.sharedStockUnits} className="bg-indigo-600 text-white rounded p-2 disabled:opacity-40" onClick={savePackaging}>{packagingBusy?'Saving…':'Save draft'}</button>
+              {packagingProduct.sharedStockUnits && canActivatePackaging && <button type="button" disabled={packagingBusy || savedPackaging===JSON.stringify(packaging)} className="rounded-lg bg-[#182a45] px-4 py-2 text-sm font-semibold text-white disabled:bg-slate-200 disabled:text-slate-600" onClick={saveActivePrices}>{packagingBusy?'Saving…':'Save prices'}</button>}
+              {!packagingProduct.sharedStockUnits&&<button type="button" disabled={packagingBusy} className="bg-indigo-600 text-white rounded p-2 disabled:opacity-40" onClick={savePackaging}>{packagingBusy?'Saving…':'Save draft'}</button>}
             </div>
           </section>
         </div>, document.body

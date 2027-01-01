@@ -66,6 +66,11 @@ test('operational scale: populated schema, index migration, receivable reconcili
   assert.equal(report.invoiceOutstanding,N*75);assert.equal(report.recordedReceivable,N*75);
   assert.equal(report.needsReview,0);assert.equal(report.invoices.length,N);
   assert.equal(report.customers.length,customers);assert.equal(report.pendingCheques,0);
+  for(const account of report.customers){
+   assert.equal(account.invoice_balance,(N/customers)*75);
+   assert.equal(account.historical_balance,0);
+   assert.equal(account.difference,0);
+  }
   const audit=await timed('relationshipAudit',()=>auditOperationalRelationships(pool,shop));
   assert.equal(audit.requiresReview,false);
   const catalog=await auditOperationalSchema(pool);

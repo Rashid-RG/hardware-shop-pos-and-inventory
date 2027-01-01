@@ -1,3 +1,4 @@
+import {TaskLink,useTask,useListState} from './WorkflowLinks';
 import {ItemReturns} from './ItemReturns';
 import React,{useEffect,useRef,useState} from 'react';
 import type {Product,SalesTransaction,StoreSettings} from '../types';
@@ -6,13 +7,14 @@ import {measures} from '../utils/hardwareSales';
 import {reportDay} from '../utils/reporting';
 import {ReportExportMenu} from './ReportExportMenu';
 import {useWorkCopy} from './WorkRecovery';
-import FinancialProfitPanel from './FinancialProfitPanel';
+
 
 const links=[
  ['pos','Paper bill'],['purchases','Supplier bill'],['accounting','Expenses & transfers'],
- ['outstandings','Opening balances'],['customers','Customer payment']
+ ['outstandings','Bills & payments']
 ] as const;
 type Props={
+ stockJob?:{productId:string;kind:'Stock count'|'Damage'};
  authToken:string;shopId:string;products:Product[];transactions:SalesTransaction[];settings:StoreSettings;
  onRefresh:()=>unknown;navigate:(tab:typeof links[number][0])=>void;
 };
@@ -24,16 +26,23 @@ const field='block w-full mt-1 rounded-md border border-slate-300 bg-white px-3 
 const button='rounded-md border px-3 py-2 text-sm font-medium hover:bg-slate-100 disabled:opacity-50';
 const primary='rounded-md bg-slate-900 px-4 py-2 font-medium text-white hover:bg-slate-700 disabled:opacity-50';
 
-export default function ShopRegister({authToken,shopId,products,transactions,settings,onRefresh,navigate}:Props){
- const [form,setForm]=useState(()=>blank()),[busy,setBusy]=useState(false),[review,setReview]=useState(false);
- const [records,setRecords]=useState<RegisterItem[]>([]),[search,setSearch]=useState(''),[filter,setFilter]=useState('');
+export default function ShopRegister({stockJob,authToken,shopId,products,transactions,settings,onRefresh,navigate}:Props){
+ const request=useTask();
+ const initialProduct=stockJob&&products.find(p=>p.shopId===shopId&&p.id===stockJob.productId&&p.status!=='Inactive');
+ const [form,setForm]=useState(()=>{
+  const fresh=blank(stockJob?.kind);
+  if(!initialProduct||initialProduct.variants?.length)return fresh;
+  return {...fresh,productId:initialProduct.id,expected:initialProduct.quantity};
+ }),[busy,setBusy]=useState(false),[review,setReview]=useState(false);
+ const [records,setRecords]=useState<RegisterItem[]>([]),[search,setSearch]=useListState<string>('ShopRegister/search',''),[filter,setFilter]=useListState<string>('ShopRegister/filter','');
  const [message,setMessage]=useState(''),[loadError,setLoadError]=useState(''),[page,setPage]=useState(0);
- const [revision,reload]=useState(0),[profit,setProfit]=useState(false),[find,setFind]=useState('');
+ const [revision,reload]=useState(0),[find,setFind]=useState(()=>initialProduct?.variants?.length?initialProduct.name:'');
  const [change,setChange]=useState({id:'',version:0,status:'',note:''});
  const lock=useRef(false);
  const {kind}=form,today=reportDay(new Date()),stock=kind==='Stock count'||kind==='Damage',linked=kind==='Delivery'||kind==='Warranty';
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'};
- const dirty=!!(form.reference||form.note||form.productId||form.invoiceId||form.due||form.serial||form.driver||form.vehicle||form.quantity);
+ const preselected=!!initialProduct&&initialProduct.id===form.productId&&!form.variantId&&stock;
+ const dirty=!!(form.reference||form.note||(form.productId&&!preselected)||form.invoiceId||form.due||form.serial||form.driver||form.vehicle||form.quantity);
  const finish=useWorkCopy('Shop record',true,{form,shopId},saved=>{
   if(saved.shopId!==shopId||!saved.form||!Object.hasOwn(workflows,saved.form.kind))return false;
   setForm(saved.form);setReview(false);
@@ -59,6 +68,17 @@ export default function ShopRegister({authToken,shopId,products,transactions,set
    [{productId:p.id,variantId:'',expected:p.quantity,label:p.name+' · '+p.sku+' ('+unit+')'}];
  }):(bill?.items||[]).map(i=>({productId:i.productId,variantId:i.variantId||'',expected:-1,label:i.productName+' '+(i.variantName||'')}));
  const selected=choices.findIndex(o=>o.productId===form.productId&&o.variantId===form.variantId);
+ const focused=!!stockJob&&stock;
+ function previewStock(){
+  if(!stock||selected<0||form.quantity==='')return null;
+  try{
+   const after=countedBalance(choices[selected].expected,form.expected,Number(form.quantity),kind);
+   return <div role="status" className="rounded-lg bg-amber-50 p-3 text-amber-950">
+    <strong>Stock will change today from {form.expected} to {after}.</strong>
+    <p className="mt-1 break-words">{choices[selected].label}</p><p className="mt-1">{review?'Check the item, unit and reason before confirming.':'Review before saving.'}</p>
+   </div>;
+  }catch(error){return <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-900">{(error as Error).message}</p>;}
+ }
  const matches=(text:string)=>text.toLowerCase().includes(find.trim().toLowerCase());
  const filtered=records.filter(r=>(!filter||r.kind===filter)&&JSON.stringify(r).toLowerCase().includes(search.trim().toLowerCase()));
  const active=records.find(r=>r.id===change.id);
@@ -95,27 +115,30 @@ export default function ShopRegister({authToken,shopId,products,transactions,set
   headers:['Day','Type','Reference','Status','Due','Invoice','Product','Serial','Driver','Vehicle','Before','After','Recorded by','Notes'],
   rows:filtered.map(r=>[r.day,r.kind,r.reference,r.status,r.due,r.invoice,r.product,r.serial,r.driver,r.vehicle,r.before??'',r.after??'',r.actor,r.history.map(h=>h.status+' · '+h.note).join(' / ')])});
  return <div className="space-y-4 p-4 text-sm text-slate-800">
-  <section className="rounded-xl bg-slate-900 p-4 text-white">
+  {focused&&request?.task!=='returns'?<section className="rounded-xl bg-[#152d4a] px-4 py-3 text-white">
+    <h2 className="text-lg font-semibold">{kind==='Damage'?'Record damage':'Count stock'}</h2>
+    <p className="text-sm text-slate-200">{kind==='Damage'?'Enter the number of damaged units to remove.':'Enter the total quantity you counted, including loose units.'}</p>
+  </section>:<section className="rounded-xl bg-slate-900 p-4 text-white">
    <h2 className="text-lg font-semibold">Manual Entry Center</h2>
    <p className="mb-3 text-slate-300">Enter each transaction once. For a handwritten sale, add the paper number and original date at bill review. Sales post today.</p>
    <div className="flex flex-wrap gap-2">{links.map(([tab,label])=><button key={tab} type="button" onClick={()=>navigate(tab)} className="rounded-md bg-white/10 px-3 py-2 hover:bg-white/20">{label} →</button>)}
-    <ItemReturns token={authToken} shopId={shopId} invoices={transactions} onRefresh={onRefresh}/>
-    <button type="button" className="rounded-md bg-amber-300 px-3 py-2 text-slate-900" onClick={()=>setProfit(!profit)}>{profit?'Hide profit report':'Profit by billing price'}</button>
+    <ItemReturns launch={request?.task==='returns'?request:undefined} token={authToken} shopId={shopId} invoices={transactions} onRefresh={onRefresh}/>
+    <TaskLink task="receive"/><TaskLink task="profit"/>
    </div>
-  </section>
-  {profit&&<FinancialProfitPanel {...{authToken,shopId,settings}} correctionRevision={revision}/>}
+  </section>}
+
   {(message||loadError)&&<div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3">{message} {loadError}</div>}
-  <div className="grid gap-4 xl:grid-cols-[23rem_1fr]">
+  <div className={focused?'grid gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]':'grid gap-4 xl:grid-cols-[23rem_1fr]'}>
    <form onSubmit={submit} className="self-start rounded-xl border bg-white p-4">
-    <fieldset disabled={busy} className="space-y-3">
-     <label className="block font-semibold">New record<select className={field} value={kind} disabled={dirty} onChange={e=>{setForm(blank(e.target.value as Kind));setFind('');setReview(false);}}>
+    <fieldset disabled={busy} className={focused?'ars-stock-job':'space-y-3'}>
+     <label className="block font-semibold">New record<select className={field} value={kind} disabled={dirty} onChange={e=>{setForm({...blank(e.target.value as Kind),...(preselected&&['Damage','Stock count'].includes(e.target.value)?{productId:form.productId,expected:form.expected}:{})});setFind('');setReview(false);}}>
       {Object.keys(workflows).map(k=><option key={k}>{k}</option>)}</select></label>
      <div className="grid grid-cols-2 gap-2">
       <label>Reference<input required maxLength={80} className={field} value={form.reference} onChange={e=>update({reference:e.target.value})}/></label>
       <label>Record date<input required type="date" max={today} className={field} value={form.day} onChange={e=>update({day:e.target.value})}/></label>
      </div>
      {stock&&<p className="text-xs text-slate-600">With accounting active, differences post today at stored cost against operating expenses. Use purchases for supplier receipts.</p>}
-     {(stock||linked)&&<input type="search" aria-label="Filter choices" className={field} placeholder={linked?'Find invoice or customer':'Find product or SKU'} value={find} onChange={e=>setFind(e.target.value)}/>}
+     {!preselected&&(stock||linked)&&<input type="search" aria-label="Filter choices" className={field} placeholder={linked?'Find invoice or customer':'Find product or SKU'} value={find} onChange={e=>setFind(e.target.value)}/>}
      {linked&&<label className="block">Completed invoice<select className={field} required value={form.invoiceId} onChange={e=>update({invoiceId:e.target.value,productId:'',variantId:''})}>
       <option value="">Select invoice</option>{bills.filter(b=>b===bill||matches(b.invoiceNumber+' '+b.customerName)).map(b=><option key={b.id} value={b.id}>{b.invoiceNumber} · {b.customerName}</option>)}</select></label>}
      {(stock||kind==='Warranty')&&<label className="block">Item<select className={field} required value={selected<0?'':selected} onChange={e=>{
@@ -123,12 +146,12 @@ export default function ShopRegister({authToken,shopId,products,transactions,set
       update(e.target.value===''?{productId:'',variantId:'',expected:-1}:{productId:item.productId,variantId:item.variantId,expected:item.expected});
      }}><option value="">Select item</option>{choices.map((o,i)=>(linked||i===selected||matches(o.label))&&<option key={i} value={i}>{o.label}</option>)}</select></label>}
      {stock&&<label className="block">{kind==='Damage'?'Damaged quantity':'Physical count'} {selected>=0&&' · On hand '+form.expected}
-      <input type="number" min={kind==='Damage'?1:0} step={1} max={2147483647} className={field} required value={form.quantity} onChange={e=>update({quantity:e.target.value})}/></label>}
+      <input type="number" min={kind==='Damage'?1:0} step={1} max={kind==='Damage'&&selected>=0?form.expected:2147483647} className={field} required value={form.quantity} onChange={e=>update({quantity:e.target.value})}/></label>}
      {linked&&<label className="block">{kind==='Warranty'?'Warranty expiry':'Delivery due'}<input type="date" min={form.day} required className={field} value={form.due} onChange={e=>update({due:e.target.value})}/></label>}
      {kind==='Warranty'&&<label className="block">Serial number<input required maxLength={120} className={field} value={form.serial} onChange={e=>update({serial:e.target.value})}/></label>}
      {kind==='Delivery'&&<div className="grid grid-cols-2 gap-2"><label>Driver<input required maxLength={100} className={field} value={form.driver} onChange={e=>update({driver:e.target.value})}/></label><label>Vehicle<input required maxLength={60} className={field} value={form.vehicle} onChange={e=>update({vehicle:e.target.value})}/></label></div>}
-     <label className="block">{kind==='Delivery'?'Address and instructions':'Reason or notes'}<textarea required maxLength={500} className={field} value={form.note} onChange={e=>update({note:e.target.value})}/></label>
-     {stock&&review&&<p role="status" className="rounded bg-amber-50 p-3">Stock will change today from {form.expected} to {kind==='Damage'?form.expected-Number(form.quantity):Number(form.quantity)}. Check the item and unit before confirming.</p>}
+     <label className="block col-span-full">{kind==='Delivery'?'Address and instructions':'Reason or notes'}<textarea required maxLength={500} className={field} value={form.note} onChange={e=>update({note:e.target.value})}/></label>
+     {previewStock()}
      <div className="flex gap-2"><button className={primary}>{stock?review?'Confirm stock':'Review stock':'Save record'}</button>
       {dirty&&<button type="button" className={button} onClick={()=>{setForm(blank(kind));setFind('');setReview(false);}}>Clear form</button>}</div>
     </fieldset>
@@ -137,7 +160,7 @@ export default function ShopRegister({authToken,shopId,products,transactions,set
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Shop records · {filtered.length}</h3>
      <button type="button" className={button} onClick={()=>{reload(n=>n+1);void onRefresh();}}>Refresh</button>
      {!!filtered.length&&<ReportExportMenu settings={{...settings,activeShopId:shopId}} report={report}/>}</div>
-    <div className="flex gap-2"><input type="search" className={field} value={search} placeholder="Search references, serials or notes" aria-label="Search register" onChange={e=>{setSearch(e.target.value);setPage(0);}}/>
+    <div className="flex flex-wrap gap-2"><input type="search" className={field+" min-w-0 flex-1 basis-40"} value={search} placeholder="Search references, serials or notes" aria-label="Search register" onChange={e=>{setSearch(e.target.value);setPage(0);}}/>
      <select className="mt-1 rounded border p-2" aria-label="Filter records" value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}><option value="">All types</option>{Object.keys(workflows).map(k=><option key={k}>{k}</option>)}</select></div>
     {change.id&&<form className="space-y-2 rounded border bg-slate-50 p-3" onSubmit={e=>{e.preventDefault();void save(true);}}>
      <strong>Update {active?.reference}</strong>

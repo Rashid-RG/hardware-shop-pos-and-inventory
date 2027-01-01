@@ -121,3 +121,26 @@ export async function resolvePreparedInvoice(client,scope,id){
  if(!next||next.revision===id||next.checkout_revision!==id)throw Error('Invoice revision changed.');
  return {state:'not-saved',...readRow(next)};
 }
+
+// A single held bill per cashier and shop. The text key for an active owner
+// is always an ISO timestamp from the database. Prefixing that server value
+// gives the held copy a separate namespace that checkout can never consume.
+const heldScope=scope=>({...scope,ownerCreatedAt:'held:'+scope.ownerCreatedAt});
+export async function heldRevision(client,scope){
+ const result=await client.query('SELECT revision FROM ars_editable_invoice_drafts WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3',scoped(heldScope(scope)));
+ return result.rows[0]?.revision??null;
+}
+export async function moveInvoiceDraft(client,scope,revision,direction){
+ if(!uuid(revision)||!['hold','resume'].includes(direction))throw Error('Invalid draft move.');
+ const held=heldScope(scope);
+ const from=direction==='hold'?scope:held,to=direction==='hold'?held:scope;
+ // Compare and move in a single statement. A concurrent insert is also
+ // protected by the primary key and rolls the enclosing transaction back.
+ const result=await client.query(`UPDATE ars_editable_invoice_drafts d
+    SET owner_created_at=$4,revision=$6,updated_at=NOW()
+    WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3 AND revision=$5 AND checkout_revision IS NULL
+    AND NOT EXISTS (SELECT 1 FROM ars_editable_invoice_drafts WHERE owner_id=$1 AND owner_created_at=$4 AND shop_id=$3)
+    RETURNING revision,payload,updated_at,checkout_revision`,
+    [...scoped(from),to.ownerCreatedAt,revision,randomUUID()]);
+ return result.rows.length?{state:'saved',...readRow(result.rows[0])}:{state:'conflict'};
+}

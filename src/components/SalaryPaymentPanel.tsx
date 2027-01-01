@@ -40,7 +40,7 @@ export default function SalaryPaymentPanel({shopId,authToken}:Props){
  const monthly=(rows||[]).filter(b=>!period||b.period_key===period),verified=monthly.filter(b=>!b.reconciliation_required),reviewCount=monthly.length-verified.length;
  const filtered=monthly.filter(b=>b.employee_name.toLowerCase().includes(search.trim().toLowerCase())&&(filter==='all'||status(b)===filter));
  const total=(k:'net_salary'|'paid'|'outstanding')=>verified.reduce((n,b)=>n+Number(b[k]),0);
- const cards=[['Net salary','Rs. '+money(total('net_salary'))],['Paid','Rs. '+money(total('paid'))],['Outstanding','Rs. '+money(total('outstanding'))],['Unsettled payrolls',String(verified.filter(b=>Number(b.outstanding)>0).length)]];
+ const cards=[['Approved net salary','Rs. '+money(total('net_salary'))],['Paid','Rs. '+money(total('paid'))],['Outstanding','Rs. '+money(total('outstanding'))],['Unsettled payrolls',String(verified.filter(b=>Number(b.outstanding)>0).length)]];
  return <section aria-label="Salary payments" className="rounded-xl border bg-white p-3 space-y-3">
   <header className="flex flex-wrap justify-between items-center gap-2"><div><h3 className="font-bold">Salary payments</h3><p className="text-xs text-slate-500">Accrued payroll balances and settlements · confidential</p></div><button className={button} onClick={()=>setVersion(v=>v+1)}>Refresh</button></header>
   <p className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900">Record completed payments against posted payroll. Approved but unposted payroll does not appear here.</p>

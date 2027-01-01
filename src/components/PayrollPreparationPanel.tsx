@@ -1,3 +1,4 @@
+import {useTask,useListState} from './WorkflowLinks';
 import {PostingScope,PayrollAction} from './PayrollPosting';
 import {useResumeSection} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
@@ -28,10 +29,18 @@ export default function PayrollPreparationPanel(props:Props){
  return <PayrollSections key={JSON.stringify([props.shopId,props.owner,props.authToken])} {...props}/>;
 }
 function PayrollSections(props:Props){
- const [section,setSection]=useState<'monthly'|'policies'|'eligibility'|'advances'|'payments'|'statutory'|'reports'|'reconciliation'|'advanceReconciliation'|'salaryPayable'|'accountingOverview'|'statutoryControls'>('monthly');
+ const [section,setSection]=useListState<'monthly'|'policies'|'eligibility'|'advances'|'payments'|'statutory'|'reports'|'reconciliation'|'advanceReconciliation'|'salaryPayable'|'accountingOverview'|'statutoryControls'>('PayrollPreparationPanel/section','monthly');
  useResumeSection(section,['monthly','policies','eligibility','advances','payments','statutory','reports','reconciliation','advanceReconciliation','salaryPayable','accountingOverview','statutoryControls'] as const,setSection);
+ const request=useTask();
+ React.useEffect(()=>{
+  const target=request?.task;
+  if(target==='monthly'||target==='eligibility'||target==='payments'||target==='statutory'||target==='reports')setSection(target);
+ },[request]);
  return <PostingScope shopId={props.shopId} authToken={props.authToken}><div className="space-y-3">
-  <nav aria-label="Payroll sections" className="flex flex-wrap gap-2 rounded-xl border bg-white p-2">
+  <p className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
+    <strong>Monthly checklist</strong> · Check eligibility, prepare and approve payroll, then record salary payments and reconcile balances.
+  </p>
+  <nav aria-label="Payroll sections"  className="flex flex-wrap gap-2 rounded-xl border bg-white p-2">
    <button type="button" aria-pressed={section==='monthly'} className={'ars-pay-shortcut '+button+' '+(section==='monthly'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('monthly')}>Monthly payroll</button>
    <button type="button" aria-pressed={section==='advances'} className={'ars-pay-shortcut '+button+' '+(section==='advances'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('advances')}>Salary advances</button>
    <button type="button" aria-pressed={section==='payments'} className={'ars-pay-shortcut '+button+' '+(section==='payments'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('payments')}>Salary payments</button>

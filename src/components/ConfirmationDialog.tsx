@@ -6,6 +6,7 @@ export type ConfirmationRequest = {
  title:string;
  message:string;
  confirmLabel:string;
+ cancelLabel?:string;
  facts?:readonly {label:string;value:string}[];
  destructive?:boolean;
 };
@@ -52,7 +53,7 @@ export function ConfirmationDialog({request,onDecision}:{request:ConfirmationReq
    {request.facts?.length?<dl className="rounded-xl bg-slate-50 p-3 text-sm">{request.facts.map(fact=><div key={fact.label} className="flex justify-between gap-3 py-1"><dt className="text-slate-600">{fact.label}</dt><dd className="text-right font-semibold text-slate-900">{fact.value}</dd></div>)}</dl>:null}
   </div>
   <footer className="flex flex-wrap justify-end gap-2 border-t border-slate-200 p-4">
-   <button autoFocus type="button" className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold" onClick={()=>onDecision(false)}>Cancel</button>
+   <button autoFocus type="button" className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold" onClick={()=>onDecision(false)}>{request.cancelLabel||'Cancel'}</button>
    <button type="button" className={'rounded-lg px-4 py-2 text-sm font-bold '+(request.destructive?'bg-rose-700 text-white':'bg-amber-400 text-slate-900')} onClick={()=>onDecision(true)}>{request.confirmLabel}</button>
   </footer>
  </dialog>,document.body);

@@ -59,7 +59,7 @@ test('purchase order filters apply to every exported record, not only the visibl
   assert.match(purchases,/aria-label="Filter purchase orders by status"/);
   assert.match(purchases,/aria-label="Purchase order date from"/);
   assert.match(purchases,/aria-label="Purchase order date to"/);
-  assert.match(purchases,/\(!orderSupplier\|\|po.supplierId===orderSupplier\)&&\(!orderStatus\|\|po.status===orderStatus\)&&inReportPeriod\(po.date,orderFrom,orderTo\)/);
+  assert.match(purchases,/\(!orderSupplier\|\|po.supplierId===orderSupplier\)&&\(deliveryFilter\?awaitingDelivery\(po\):!orderStatus\|\|po.status===orderStatus\)&&inReportPeriod\(po.date,orderFrom,orderTo\)/);
   assert.match(purchases,/rows:visiblePurchaseOrders.map/);
   assert.match(purchases,/visiblePurchaseOrders\.slice\(0,visiblePurchaseCount\)/);
   assert.match(purchases,/setVisiblePurchaseCount\(12\),\[orderSupplier,orderStatus,orderFrom,orderTo,purchaseSearch\]/);

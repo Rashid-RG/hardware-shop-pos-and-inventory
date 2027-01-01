@@ -1,3 +1,5 @@
+import {awaitingDelivery} from '../utils/workflowTasks';
+import {TaskLink,useTask,useListState} from './WorkflowLinks';
 import {useResumeForm} from './WorkspaceResume';
 import {useDraftParent,useWorkCopy} from './WorkRecovery';
 import {useEntryDraft} from '../utils/useEntryDraft';
@@ -336,11 +338,11 @@ export default function SupplierPurchaseView({
 
   // Search parameters
   const [searchTerm, setSearchTerm] = useState('');
-  const [purchaseSearch, setPurchaseSearch] = useState('');
-  const [orderSupplier,setOrderSupplier]=useState('');
-  const [orderStatus,setOrderStatus]=useState('');
-  const [orderFrom,setOrderFrom]=useState('');
-  const [orderTo,setOrderTo]=useState('');
+  const [purchaseSearch, setPurchaseSearch] = useListState<string>('SupplierPurchaseView/purchaseSearch','');
+  const [orderSupplier,setOrderSupplier]=useListState<string>('SupplierPurchaseView/orderSupplier','');
+  const [orderStatus,setOrderStatus]=useListState<string>('SupplierPurchaseView/orderStatus','');
+  const [orderFrom,setOrderFrom]=useListState<string>('SupplierPurchaseView/orderFrom','');
+  const [orderTo,setOrderTo]=useListState<string>('SupplierPurchaseView/orderTo','');
   const [visiblePurchaseCount, setVisiblePurchaseCount] = useState(12);
   const [visibleSupplierCount, setVisibleSupplierCount] = useState(12);
   useDraftParent('Supplier contact',d=>{
@@ -371,7 +373,23 @@ export default function SupplierPurchaseView({
   },!!refundSaved);
 
   useEffect(()=>setVisiblePurchaseCount(12),[orderSupplier,orderStatus,orderFrom,orderTo,purchaseSearch]);
-  useEffect(()=>{setOrderSupplier('');setOrderStatus('');setOrderFrom('');setOrderTo('');setPurchaseSearch('');setSearchTerm('');setVisiblePurchaseCount(12);setVisibleSupplierCount(12);},[financialShopId,financialAuthToken]);
+  const [focusedOrder,setFocusedOrder]=useListState<string>('focusedOrder','');
+  const request=useTask();
+  useEffect(()=>{
+    if(request?.task!=='purchase'&&request?.task!=='deliveries')return;
+    setActiveTab('purchases');
+    const awaiting=request.task==='deliveries';
+    if(awaiting){
+      setOrderSupplier('');setOrderStatus('Awaiting delivery');setOrderFrom('');setOrderTo('');setFocusedOrder('');setPurchaseSearch('');
+    }
+    if(request.orderId){
+      const order=purchaseOrders.find(p=>p.shopId===financialShopId&&p.id===request.orderId);
+      if(order){
+        if(!awaiting){setOrderSupplier('');setOrderStatus('');setOrderFrom('');setOrderTo('');}
+        setFocusedOrder(order.id);setPurchaseSearch(order.poNumber);
+      }
+    }
+  },[request]);
 
   // Suppliers validation
   const canModify = ['Super Admin', 'Store Manager', 'Inventory Staff'].includes(currentRole);
@@ -570,7 +588,7 @@ export default function SupplierPurchaseView({
   const detailOrdered=detailOrders.filter(p=>p.status!=='Cancelled').reduce((sum,p)=>sum+p.total,0);
   const detailPaid=detailPayments.reduce((sum,p)=>sum+p.amount,0);
   const openPaymentModal = (supplierId: string, supplierName: string, purchaseOrderId?: string) => {
-    if(paymentDraft||pendingPayment||paymentLock.current||procurementOperationBlocked()){notify.warning('Finish or review the existing procurement operation first.');return;}
+    if(!financialEnabled||paymentDraft||pendingPayment||paymentLock.current||procurementOperationBlocked()){notify.warning('Finish or review the existing procurement operation first.');return;}
     paymentInitialDate.current=reportDay(new Date());
     setPaymentDraft({ supplierId, supplierName, purchaseOrderId });
     setPaymentAmount('');
@@ -580,18 +598,27 @@ export default function SupplierPurchaseView({
   };
 
   async function submitSavedSupplierPayment(request:SupplierPaymentRequest){
+    if(!financialEnabled)return;
     if(paymentLock.current)return;
     paymentLock.current=true;setIsPaymentSubmitting(true);setSourceError('');
     try{
       await onAddSupplierPayment(request);
       if(request.sourceAccountId)localStorage.removeItem(paymentStorageKey);
       setPendingPayment(null);setPaymentDraft(null);finishSupplierPaymentDraft();notify.success('Supplier payment recorded.');
-    }catch(err){setSourceError(err instanceof Error?err.message:'Unable to confirm payment.');notify.error('Payment not confirmed. Review the saved request before retrying.');}
+    }catch(err){
+      if(request.requestId&&err instanceof Error&&'rejectedRequestId' in err&&err.rejectedRequestId===request.requestId){
+        try{localStorage.removeItem(paymentStorageKey);}catch{notify.error('Cannot unlock this request. Check local storage.');return;}
+        setPendingPayment(null);
+        setPaymentDraft({supplierId:request.supplierId,supplierName:request.supplierName,purchaseOrderId:request.purchaseOrderId});
+        setPaymentAmount(String(request.amount));setPaymentDate(request.date);setPaymentMethod(request.paymentMethod);
+        setPaymentNote(request.note||'');setSourceId('');notify.error('Payment was not saved. '+err.message);return;
+      }
+      setSourceError(err instanceof Error?err.message:'Unable to confirm payment.');notify.error('Payment not confirmed. Review the saved request before retrying.');}
     finally{paymentLock.current=false;setIsPaymentSubmitting(false);}
   }
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!paymentDraft || paymentLock.current || pendingPayment) return;
+    if (!financialEnabled || !paymentDraft || paymentLock.current || pendingPayment) return;
     const amount = Number(paymentAmount);
     if (!supplierPaymentValid) {
       notify.warning('Enter a valid payment amount.');
@@ -620,9 +647,13 @@ export default function SupplierPurchaseView({
   };
 
   const orderSupplierOptions=Array.from(new Map(purchaseOrders.map(po=>[po.supplierId,po.supplierName])).entries()).sort((a,b)=>a[1].localeCompare(b[1]));
-  const visiblePurchaseOrders=purchaseOrders.filter(po=>(!orderSupplier||po.supplierId===orderSupplier)&&(!orderStatus||po.status===orderStatus)&&inReportPeriod(po.date,orderFrom,orderTo)&&[po.poNumber,po.supplierName,po.status]
+  const deliveryFilter=orderStatus==='Awaiting delivery';
+  const visiblePurchaseOrders=purchaseOrders.filter(po=>(!focusedOrder||po.id===focusedOrder)&&(!orderSupplier||po.supplierId===orderSupplier)&&(deliveryFilter?awaitingDelivery(po):!orderStatus||po.status===orderStatus)&&inReportPeriod(po.date,orderFrom,orderTo)&&[po.poNumber,po.supplierName,po.status]
     .some(value=>String(value||'').toLowerCase().includes(purchaseSearch.trim().toLowerCase())));
-  const procurementReport = ():BusinessReport => activeTab==='suppliers' ? {
+  const procurementReport = ():BusinessReport => activeTab==='suppliers'&&!financialEnabled?
+    {title:'Supplier directory',filename:'ars-suppliers',period:'Matching suppliers',headers:['Supplier','Company','Phone','Email','Address'],
+      rows:filteredSuppliers.map(s=>[s.name,s.companyName,s.phone,s.email,s.address]),summary:[{label:'Suppliers',value:filteredSuppliers.length}]}:
+    activeTab==='suppliers' ? {
  title:'Supplier directory',filename:'ars-suppliers',period:'Matching suppliers',headers:['Supplier','Company','Phone','Email','Address','Ordered excluding cancelled (LKR)','Payments (LKR)'],moneyColumns:[5,6],
  rows:filteredSuppliers.map(s=>[s.name,s.companyName,s.phone,s.email,s.address,purchaseOrders.filter(p=>p.supplierId===s.id&&p.status!=='Cancelled').reduce((a,p)=>a+p.total,0),supplierPayments.filter(p=>p.supplierId===s.id).reduce((a,p)=>a+p.amount,0)]),summary:[{label:'Matching suppliers',value:filteredSuppliers.length}]
  } : {title:'Purchase order register',filename:'ars-purchase-orders',period:(orderFrom||'All dates')+' to '+(orderTo||'Latest')+' | '+(orderSupplier?orderSupplierOptions.find(([id])=>id===orderSupplier)?.[1]||orderSupplier:'All suppliers')+' | '+(orderStatus||'All statuses'),headers:['Order','Date','Supplier','Lines','Amount (LKR)','Status'],moneyColumns:[4],rows:visiblePurchaseOrders.map(p=>[p.poNumber,reportDay(p.date),p.supplierName,p.items.length,p.total,p.status]),summary:[{label:'Orders',value:visiblePurchaseOrders.length},{label:'Non-cancelled order value (LKR)',value:visiblePurchaseOrders.filter(p=>p.status!=='Cancelled').reduce((a,p)=>a+p.total,0)}]};
@@ -719,14 +750,14 @@ export default function SupplierPurchaseView({
             <label className="flex-1 min-w-44 text-xs font-semibold text-slate-600">Search
               
               <input type="search" aria-label="Find purchase orders" value={purchaseSearch}
-                onChange={event=>{setPurchaseSearch(event.target.value);setVisiblePurchaseCount(12);}}
+                onChange={event=>{setFocusedOrder('');setPurchaseSearch(event.target.value);setVisiblePurchaseCount(12);}}
                 placeholder="Find PO, supplier or status..." className="block w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"/>
             </label>
             <label className="text-xs font-semibold text-slate-600">Supplier<select aria-label="Filter purchase orders by supplier" value={orderSupplier} onChange={e=>setOrderSupplier(e.target.value)} className="block max-w-[220px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All suppliers</option>{orderSupplierOptions.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
-            <label className="text-xs font-semibold text-slate-600">Status<select aria-label="Filter purchase orders by status" value={orderStatus} onChange={e=>setOrderStatus(e.target.value)} className="block rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All statuses</option>{['Pending','Ordered','Partially Received','Received','Cancelled'].map(status=><option key={status}>{status}</option>)}</select></label>
+            <label className="text-xs font-semibold text-slate-600">Status<select aria-label="Filter purchase orders by status" value={orderStatus} onChange={e=>setOrderStatus(e.target.value)} className="block rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All statuses</option><option>Awaiting delivery</option>{['Pending','Ordered','Partially Received','Received','Cancelled'].map(status=><option key={status}>{status}</option>)}</select></label>
             <label className="text-xs font-semibold text-slate-600">From<input aria-label="Purchase order date from" type="date" value={orderFrom} max={orderTo||undefined} onChange={e=>setOrderFrom(e.target.value)} className="block rounded-lg border border-slate-200 px-3 py-2 text-sm"/></label>
             <label className="text-xs font-semibold text-slate-600">To<input aria-label="Purchase order date to" type="date" value={orderTo} min={orderFrom||undefined} onChange={e=>setOrderTo(e.target.value)} className="block rounded-lg border border-slate-200 px-3 py-2 text-sm"/></label>
-            <button type="button" onClick={()=>{setPurchaseSearch('');setOrderSupplier('');setOrderStatus('');setOrderFrom('');setOrderTo('');setVisiblePurchaseCount(12);}} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">Clear filters</button>
+            <button type="button" onClick={()=>{setFocusedOrder('');setPurchaseSearch('');setOrderSupplier('');setOrderStatus('');setOrderFrom('');setOrderTo('');setVisiblePurchaseCount(12);}} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">Clear filters</button>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3"><div><strong className="text-sm text-slate-900">{visiblePurchaseOrders.length} matching orders</strong><p className="text-xs text-slate-600">Non-cancelled order value: {currencySymbol}{moneyValue(visiblePurchaseOrders.filter(po=>po.status!=='Cancelled').reduce((sum,po)=>sum+po.total,0))}</p></div>{taxConfig&&<ReportExportMenu report={procurementReport} settings={taxConfig}/>}</div>
           </div>
@@ -794,23 +825,28 @@ export default function SupplierPurchaseView({
 
                   {canPostReturn&&['Received','Partially Received'].includes(po.status)&&<button type="button" disabled={!!returnSaved||!returnStorageReady||returnBusy} className="self-start rounded-lg bg-slate-900 text-white px-3 py-2 text-xs disabled:opacity-50" onClick={()=>{if(procurementOperationBlocked()||returnSaved||refundSaved||paymentDraft||pendingPayment){notify.warning('Finish or review the existing procurement operation first.');return;}setReturnOrder(po);setReturnDate(reportDay(new Date()));setReturnReason('');setReturnEvidence('');setReturnDraft({});}}>Record purchase return</button>}
                   </div></details>}
+                  {po.shopId===financialShopId&&['Pending','Ordered','Partially Received'].includes(po.status)&&
+                    <div className="ars-work-links">
+                      <TaskLink task="shipment" orderId={po.id} label="Import shipment"/>
+                      <TaskLink task="receipt" orderId={po.id} label="Warehouse receipts"/>
+                    </div>}
                   {/* receipt trigger */}
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+                  <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-2 items-center justify-between text-xs">
                     <div className="font-mono">
                       <span className="text-slate-400 block text-[9px]">Order value</span>
                       <span className="font-bold text-slate-950 text-sm">{currencySymbol}{moneyValue(po.total)}</span>
-                      <span className="text-[10px] text-slate-500 block mt-1">
+                      {financialEnabled&&<span className="text-[10px] text-slate-500 block mt-1">
                         Paid: {currencySymbol}{moneyValue(paidForPo)} | Order gap: <strong className={outstandingForPo > 0 ? 'text-rose-600' : 'text-emerald-600'}>{currencySymbol}{moneyValue(outstandingForPo)}</strong>
-                      </span>
+                      </span>}
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <button
+                      {financialEnabled&&<button
                         onClick={() => openPaymentModal(po.supplierId, po.supplierName, po.id)}
                         className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold px-3 py-1.5 rounded-lg flex items-center gap-1 leading-none shadow-3xs transition"
                       >
                         <Wallet className="w-3.5 h-3.5" /> Record Payment
-                      </button>
+                      </button>}
                       {(['Pending', 'Ordered', 'Partially Received'].includes(po.status)) && canModify ? (
                         <span className="rounded-lg bg-amber-50 px-3 py-2 text-[10px] font-semibold text-amber-900">
                           Use Warehouse Receiving to record checked quantities
@@ -908,17 +944,17 @@ export default function SupplierPurchaseView({
                       <p className="text-slate-400 uppercase font-semibold">Ordered</p>
                       <p className="font-mono font-bold text-slate-900 mt-1">{currencySymbol}{moneyValue(stats.orderedTotal)}</p>
                     </div>
-                    <div className="rounded-lg bg-emerald-50 border border-emerald-100 p-2">
+                    {financialEnabled&&<><div className="rounded-lg bg-emerald-50 border border-emerald-100 p-2">
                       <p className="text-emerald-600 uppercase font-semibold">Paid</p>
                       <p className="font-mono font-bold text-emerald-700 mt-1">{currencySymbol}{moneyValue(stats.paidTotal)}</p>
                     </div>
                     <div className="rounded-lg bg-rose-50 border border-rose-100 p-2">
                       <p className="text-rose-500 font-semibold">Order gap (estimate)</p>
                       <p className="font-mono font-bold text-rose-600 mt-1">{currencySymbol}{moneyValue(stats.outstanding)}</p>
-                    </div>
+                    </div></>}
                   </div>
 
-                  <p className="mt-1 text-[10px] text-slate-500">Order gap compares non-cancelled orders with recorded payments; it is not a reconciled payable balance.</p>
+                  {financialEnabled&&<p className="mt-1 text-[10px] text-slate-500">Order gap compares non-cancelled orders with recorded payments; it is not a reconciled payable balance.</p>}
                   {recentPayments.length > 0 && (
                     <details className="mt-2 rounded-lg border border-slate-100 bg-slate-50/70 p-2">
                       <summary className="cursor-pointer text-[10px] uppercase font-semibold text-slate-500 mb-2">Recent Payments</summary>
@@ -938,12 +974,12 @@ export default function SupplierPurchaseView({
                 <div className="mt-2 pt-2 border-t border-slate-100/60 flex items-center justify-between text-[10px] font-mono text-slate-400">
                   <span>TAX REG ID: <strong className="text-slate-850 font-bold">{sup.taxNumber || 'N/A'}</strong></span>
                   <button type="button" onClick={()=>setSupplierDetailId(sup.id)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">View supplier</button>
-                  <button
+                  {financialEnabled&&<button
                     onClick={() => openPaymentModal(sup.id, sup.name)}
                     className="text-indigo-600 hover:text-indigo-700 font-semibold flex items-center gap-1"
                   >
                     <Wallet className="w-3.5 h-3.5" /> Pay
-                  </button>
+                  </button>}
                 </div>
                     </>
                   );
@@ -961,7 +997,7 @@ export default function SupplierPurchaseView({
       )}
 
       {pendingPayment&&<div className="rounded border border-amber-300 bg-amber-50 p-3 text-sm"><strong>Unconfirmed supplier payment</strong><p>{pendingPayment.supplierName} · Rs. {pendingPayment.amount.toFixed(2)} · {pendingPayment.date}</p><p>Retry the original request, not a new payment.</p>{sourceError&&<p role="alert">{sourceError}</p>}<button type="button" disabled={isPaymentSubmitting} className="rounded bg-slate-900 text-white px-3 py-2" onClick={()=>void submitSavedSupplierPayment(pendingPayment)}>Retry exact payment</button></div>}
-      {paymentDraft && !pendingPayment && (
+      {financialEnabled && paymentDraft && !pendingPayment && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
           <EditorDialogFrame compact title="Record supplier payment" subtitle="Confirm the completed payment and its source account." section="Supplier payments" closeLabel="Close supplier payment" busy={isPaymentSubmitting} onClose={closeSupplierPayment}>
             <form onSubmit={handleSubmitPayment} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
@@ -1022,15 +1058,15 @@ export default function SupplierPurchaseView({
                 {([['Contact person',supplierDetail.name],['Phone',supplierDetail.phone],['Email',supplierDetail.email],['Tax registration',supplierDetail.taxNumber],['Business address',supplierDetail.address]] as const).map(([label,value])=><div key={label}><dt className="text-xs font-semibold text-slate-500">{label}</dt><dd className="mt-1 break-words text-sm text-slate-900">{value||'Not provided'}</dd></div>)}
               </dl>
               <section aria-label="Supplier financial overview" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {([['Non-cancelled orders',detailOrdered],['Recorded payments',detailPaid],['Order gap (estimate)',Math.max(0,detailOrdered-detailPaid)]] as const).map(([label,value])=><div key={label} className="rounded-xl border border-slate-200 p-3"><p className="text-xs text-slate-500">{label}</p><strong className="mt-1 block break-words text-lg tabular-nums">{currencySymbol}{moneyValue(value)}</strong></div>)}
+                {([['Non-cancelled orders',detailOrdered],['Recorded payments',detailPaid],['Order gap (estimate)',Math.max(0,detailOrdered-detailPaid)]] as const).filter(([label])=>financialEnabled||label==='Non-cancelled orders').map(([label,value])=><div key={label} className="rounded-xl border border-slate-200 p-3"><p className="text-xs text-slate-500">{label}</p><strong className="mt-1 block break-words text-lg tabular-nums">{currencySymbol}{moneyValue(value)}</strong></div>)}
               </section>
               <p className="text-xs text-slate-600">Order gap is an estimate from the displayed shop records, not a reconciled payable balance. Use supplier order ledger reconciliation for posted amounts.</p>
               <section><h3 className="mb-2 text-sm font-bold">Recent purchase orders ({Math.min(5,detailOrders.length)} of {detailOrders.length})</h3>
                 {detailOrders.length?detailOrders.slice(0,5).map(p=><div key={p.id} className="flex flex-wrap justify-between gap-2 border-t border-slate-100 py-2 text-sm"><span>{p.poNumber} · {reportDay(p.date)} · {p.status}</span><strong>{currencySymbol}{moneyValue(p.total)}</strong></div>):<p className="text-sm text-slate-500">No purchase orders in the available records.</p>}
               </section>
-              <section><h3 className="mb-2 text-sm font-bold">Recent recorded payments ({Math.min(5,detailPayments.length)} of {detailPayments.length})</h3>
+              {financialEnabled&&<section><h3 className="mb-2 text-sm font-bold">Recent recorded payments ({Math.min(5,detailPayments.length)} of {detailPayments.length})</h3>
                 {detailPayments.length?detailPayments.slice(0,5).map(p=><div key={p.id} className="flex flex-wrap justify-between gap-2 border-t border-slate-100 py-2 text-sm"><span>{reportDay(p.date)} · {p.paymentMethod}</span><strong>{currencySymbol}{moneyValue(p.amount)}</strong></div>):<p className="text-sm text-slate-500">No recorded payments in the available records.</p>}
-              </section>
+              </section>}
             </div>
             <footer className="shrink-0 flex flex-wrap justify-end gap-2 border-t border-slate-200 p-4">{canEditSupplier&&supplierDetail.shopId===financialShopId&&<button type="button" onClick={()=>setSupplierContactId(supplierDetail.id)} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold">Edit contact details</button>}<button type="button" onClick={()=>setSupplierDetailId(null)} className="rounded-lg bg-[#182a45] px-5 py-2.5 text-sm font-semibold text-white">Close profile</button></footer>
           </EditorDialogFrame>

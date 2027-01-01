@@ -11,14 +11,25 @@ const source=helper.slice(helper.indexOf('export function invoiceDraftHasWork'))
 const hasWork=new Function(source.replace('export function invoiceDraftHasWork(draft:EditableInvoiceDraft):boolean','function invoiceDraftHasWork(draft)')+'return invoiceDraftHasWork;')();
 const blank={schema:1,lines:[],customerId:'',salesRepId:'',customerName:'',customerPhone:'',customerAddress:'',discountMode:'amount',discountInput:'0',paymentMethod:'Credit Account',invoiceAccountId:'',creditDueDate:'',creditEvidence:'',wholesaleMeta:{transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''},chequeSelected:false,chequeRows:[{chequeNumber:'',issuingBank:'',drawerName:'',dueDate:'',note:'',amount:''}],multipleChequeAmounts:false,mixedSelected:false,mixedCash:'',mixedBank:'',mixedCashAccount:'',mixedBankAccount:''};
 test('fresh invoice defaults are clean',()=>{assert.equal(hasWork(blank),false);});
-test('every metadata-only invoice field counts as work',()=>{
- for(const key of ['customerId','salesRepId','customerName','customerPhone','customerAddress','invoiceAccountId','creditDueDate','creditEvidence','mixedCash','mixedBank','mixedCashAccount','mixedBankAccount'])assert.equal(hasWork({...blank,[key]:'value'}),true,key);
+test('directory selections, modes, format and automatic cash never start a bill',()=>{
+ for(const billingMode of ['retail','wholesale','dealer']){
+  for(const receiptFormat of ['a4','thermal','thermal58']){
+   const setup={...blank,customerId:'c',salesRepId:'rep',customerName:'Shop',customerPhone:'123',customerAddress:'Road',
+    paymentMethod:'Cash',wholesaleMeta:{...blank.wholesaleMeta,billingMode,receiptFormat,cashTendered:''}};
+   assert.equal(hasWork(setup),false);
+   assert.equal(hasWork({...setup,lines:[{quantity:1}]}),true);
+   assert.equal(hasWork({...setup,wholesaleMeta:{...setup.wholesaleMeta,cashTendered:'500'}}),true);
+  }
+ }
+});
+test('unsaved financial and manually entered details stay protected before adding items',()=>{
+ for(const key of ['customerName','customerPhone','customerAddress','invoiceAccountId','creditDueDate','creditEvidence','mixedCash','mixedBank','mixedCashAccount','mixedBankAccount'])assert.equal(hasWork({...blank,[key]:'value'}),true,key);
  for(const key of ['chequeSelected','multipleChequeAmounts','mixedSelected'])assert.equal(hasWork({...blank,[key]:true}),true,key);
  for(const key of Object.keys(blank.wholesaleMeta))assert.equal(hasWork({...blank,wholesaleMeta:{...blank.wholesaleMeta,[key]:'value'}}),true,key);
  for(const key of Object.keys(blank.chequeRows[0]))assert.equal(hasWork({...blank,chequeRows:[{...blank.chequeRows[0],[key]:'value'}]}),true,key);
  assert.equal(hasWork({...blank,discountInput:'10'}),true);
- assert.equal(hasWork({...blank,discountMode:'percent'}),true);
- assert.equal(hasWork({...blank,paymentMethod:'Cash'}),true);
+ assert.equal(hasWork({...blank,discountMode:'percent'}),false);
+ assert.equal(hasWork({...blank,paymentMethod:'Cash'}),false);
  assert.equal(hasWork({...blank,lines:[{}]}),true);
 });
 test('session protection, save admission and navigation use the same work detector',()=>{

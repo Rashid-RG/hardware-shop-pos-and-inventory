@@ -151,5 +151,15 @@ export function IncomingTotal({token,shop,revision}:{token:string;shop:string;re
 
 export function CreditWarning({token,shop,customer}:{token:string;shop:string;customer:string}){
   const result=useChequeRegister(token,shop,customer);
-  return result?.data?<BouncedWarning rows={result.data.rows}/>:<p className="text-xs text-amber-900">{result?'Cheque history unavailable. Check before extending credit.':'Checking cheque history…'}</p>;
+  if(!result?.data)return <p className="text-xs text-amber-900">{result?'Cheque history unavailable. Check before extending credit.':'Checking cheque history…'}</p>;
+  // Informational only. The invoice uses the actual outstanding balance and credit policy.
+  const bounced=result.data.rows.filter(q=>q.status==='Bounced');
+  if(!bounced.length)return null;
+  return <details className="review-history">
+    <summary>{bounced.length} bounced {bounced.length===1?'cheque':'cheques'} · {money(sumMoney(bounced.map(q=>q.amount)))}
+      <span>History only</span>
+    </summary>
+    <p>Past cheques do not block billing. Unpaid balances still count toward the credit limit.</p>
+    {bounced.map(q=><p key={q.id}><strong>#{q.chequeNumber}</strong> · {q.issuingBank} · {money(q.amount)} · {q.bounceReason||'See cheque history'}</p>)}
+  </details>;
 }

@@ -107,7 +107,8 @@ async function fixture(){
  await submit('Send verification code');
  check(calls.join()==='prepare,request'&&!document.querySelector('[autocomplete=current-password]'),'single signup request');
  fill('[autocomplete=one-time-code]','123456');await wait();
- button('Verify email').click();await wait();
+ button('Verify email').click();
+ for(let i=0;i<100&&!has('Verified in TEST');i++)await wait();
  check(calls.join()==='prepare,request,confirm'&&has('Verified in TEST')&&button('Enable verified owner').disabled,'verify with OTP alone, activation requires consent');
  status={...base,transportConfigured:true,verified:true,deliveryProtected:true};
  await mount('local');

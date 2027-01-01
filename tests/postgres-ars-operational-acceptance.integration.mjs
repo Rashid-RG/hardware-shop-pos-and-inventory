@@ -122,6 +122,21 @@ test('ARS quotation-to-invoice: registered customer, rep snapshot, shop isolatio
       [expiredQuote,shortageQuote]);
     assert.equal(unconverted.rowCount,2);
     assert.ok(unconverted.rows.every(q=>q.status==='Accepted'&&!q.converted_to_tx_id));
+
+    // Standard products use the same role and locked catalog checks as packaged goods.
+    const tradeQuote='ci-trade-'+id;
+    await insertQuote(tradeQuote,1);
+    const trade=sale('ci-trade-sale-'+id,1);
+    trade.items[0].quotationPriceTier='wholesale';
+    await pool.query(`UPDATE quotations SET items=jsonb_set(items,'{0,priceTier}','"wholesale"') WHERE id=$1`,[tradeQuote]);
+    await pool.query('UPDATE products SET selling_price=120,wholesale_price=95 WHERE id=$1',[productId]);
+    await assert.rejects(checkoutTransaction(trade,'Cashier','ARS CI shop',tradeQuote),/Unauthorized quotation price tier/);
+    await assert.rejects(checkoutTransaction(trade,'Store Manager','ARS CI shop',tradeQuote),/Quotation price tier changed/);
+    await pool.query('UPDATE products SET wholesale_price=100 WHERE id=$1',[productId]);
+    await checkoutTransaction(trade,'Store Manager','ARS CI shop',tradeQuote);
+    const tradeResult=await pool.query('SELECT quantity FROM products WHERE id=$1',[productId]);
+    assert.equal(Number(tradeResult.rows[0].quantity),7);
+    assert.equal((await pool.query('SELECT total FROM sales_transactions WHERE id=$1',[trade.id])).rows[0].total*1,100);
   } finally {
     await pool.end();
   }

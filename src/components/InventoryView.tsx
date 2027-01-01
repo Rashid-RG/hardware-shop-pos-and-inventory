@@ -1,3 +1,4 @@
+import {useListState} from './WorkflowLinks';
 import {useResumeForm} from './WorkspaceResume';
 import {ReturnLabel} from './WorkspaceNavigation';
 import {useWorkCopy} from './WorkRecovery';
@@ -25,6 +26,8 @@ import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
 
 interface InventoryViewProps {
+  recordStock?:(productId:string,kind:'Stock count'|'Damage')=>void;
+  focusProduct?:{id:string};
   taxConfig: StoreSettings;
   products: Product[];
   stockLogs: StockLog[];
@@ -34,6 +37,7 @@ interface InventoryViewProps {
 }
 
 export default function InventoryView({
+  focusProduct,recordStock,
   taxConfig,
   products,
   stockLogs,
@@ -42,21 +46,35 @@ export default function InventoryView({
   onEditProduct,
 }: InventoryViewProps) {
   // Filters
-  const [searchTerm, setSearchTerm] = useState('');
-  const [logTypeFilter, setLogTypeFilter] = useState('All');
-  const [productSearch, setProductSearch] = useState('');
+  const [searchTerm, setSearchTerm] = useListState<string>('InventoryView/searchTerm','');
+  const [logTypeFilter, setLogTypeFilter] = useListState<string>('InventoryView/logTypeFilter','All');
+  const [productSearch, setProductSearch] = useListState<string>('InventoryView/productSearch','');
+  const [onlyProduct,setOnlyProduct]=useListState<string>('InventoryView/onlyProduct','');
   const [productLimit, setProductLimit] = useState(12);
-  const [stockFilter, setStockFilter] = useState<'All' | 'Low' | 'Out' | 'Available'>('All');
+  const [stockFilter, setStockFilter] = useListState<'All' | 'Low' | 'Out' | 'Available'>('InventoryView/stockFilter','All');
   const [logLimit, setLogLimit] = useState(25);
-  const [logDateFrom, setLogDateFrom] = useState('');
-  const [logDateTo, setLogDateTo] = useState('');
+  const [logDateFrom, setLogDateFrom] = useListState<string>('InventoryView/logDateFrom','');
+  const [logDateTo, setLogDateTo] = useListState<string>('InventoryView/logDateTo','');
   const [isLedgerFocused, setIsLedgerFocused] = useState(false);
-  const [stockCategory,setStockCategory]=useState('');
-  const [stockLocation,setStockLocation]=useState('');
-  const [ledgerProduct,setLedgerProduct]=useState('');
+  const [stockCategory,setStockCategory]=useListState<string>('InventoryView/stockCategory','');
+  const [stockLocation,setStockLocation]=useListState<string>('InventoryView/stockLocation','');
+  const [ledgerProduct,setLedgerProduct]=useListState<string>('InventoryView/ledgerProduct','');
   useEffect(()=>setProductLimit(12),[productSearch,stockFilter,stockCategory,stockLocation]);
   useEffect(()=>setLogLimit(25),[searchTerm,logTypeFilter,logDateFrom,logDateTo,ledgerProduct]);
-  useEffect(()=>{setProductSearch('');setStockFilter('All');setStockCategory('');setStockLocation('');setSearchTerm('');setLogTypeFilter('All');setLogDateFrom('');setLogDateTo('');setLedgerProduct('');setProductLimit(12);setLogLimit(25);},[taxConfig.activeShopId]);
+  const previousShop=React.useRef(taxConfig.activeShopId);
+  useEffect(()=>{
+    if(previousShop.current===taxConfig.activeShopId)return;
+    previousShop.current=taxConfig.activeShopId;
+    setOnlyProduct('');setProductSearch('');setStockFilter('All');setStockCategory('');setStockLocation('');setSearchTerm('');setLogTypeFilter('All');setLogDateFrom('');setLogDateTo('');setLedgerProduct('');setProductLimit(12);setLogLimit(25);},[taxConfig.activeShopId]);
+
+  useEffect(()=>{
+    if(!focusProduct)return;
+    const p=products.find(item=>item.id===focusProduct.id&&item.shopId===taxConfig.activeShopId);
+    if(!p)return;
+    setProductSearch('');setStockFilter('All');setStockCategory('');setStockLocation('');
+    setOnlyProduct(p.id);setIsLedgerFocused(false);
+    document.querySelector('[aria-label="Find shelf stock product"]')?.scrollIntoView({block:'center'});
+  },[focusProduct]);
 
   // Manual Adjust Modal
   const [isAdjustOpen, setIsAdjustOpen] = useState(false);
@@ -64,6 +82,12 @@ export default function InventoryView({
   const [qtyDifference, setQtyDifference] = useState<number>(0);
   const [adjustUnitId, setAdjustUnitId] = useState('');
   const adjustmentProduct = products.find(p=>p.id===selectedProductId);
+  const stockPacks=(p:Product,units:number)=>{
+    if(!Number.isSafeInteger(units)||units<0||units>2147483647)return null;
+    return p.sharedStockUnits?.units.filter(u=>Number.isSafeInteger(u.baseUnits)&&u.baseUnits>1).map(u=>(
+      <small key={u.id} className="block text-xs text-slate-600 tabular-nums">{Math.floor(units/u.baseUnits)} {u.label} + {units%u.baseUnits} {p.sharedStockUnits?.baseUnit}</small>
+    ));
+  };
   const adjustmentUnit = adjustmentProduct?.sharedStockUnits?.units.find(u=>u.id===adjustUnitId);
   const baseDifference = qtyDifference * (adjustmentUnit?.baseUnits ?? 1);
   const [adjustType, setAdjustType] = useState<'Stock In' | 'Stock Out' | 'Stock Adjust' | 'Return'>('Stock Adjust');
@@ -73,7 +97,7 @@ export default function InventoryView({
   const discard=useConfirmationDialog();
   const [reviewRequired,setReviewRequired]=useState(false);
   const [originalStock,setOriginalStock]=useState<{id:string;shopId:string|undefined;quantity:number;packaging:string}|null>(null);
-  const finishStockAdjustmentDraft=useWorkCopy('Stock adjustment',isAdjustOpen,{selectedProductId,qtyDifference,adjustUnitId,adjustType,reason});
+
 
   const packagingSignature=(p:Product)=>JSON.stringify({shared:p.sharedStockUnits??null,variants:(p.variants||[]).map(v=>({id:v.id,quantity:v.quantity}))});
   const selectAdjustmentProduct=(id:string)=>{
@@ -82,6 +106,7 @@ export default function InventoryView({
     setSelectedProductId(id);setAdjustUnitId('');setQtyDifference(0);setReason('');
   };
   const adjustmentDirty=!!(adjustUnitId||qtyDifference!==0||adjustType!=='Stock Adjust'||reason);
+  const finishStockAdjustmentDraft=useWorkCopy('Stock adjustment',isAdjustOpen,{selectedProductId,qtyDifference,adjustUnitId,adjustType,reason},undefined,false,adjustmentDirty);
   const stockChanged=!!adjustmentProduct&&(!originalStock||originalStock.id!==adjustmentProduct.id||originalStock.shopId!==taxConfig.activeShopId||originalStock.quantity!==adjustmentProduct.quantity||originalStock.packaging!==packagingSignature(adjustmentProduct));
 
   // Validate Operator Role for Adjustments
@@ -196,7 +221,7 @@ export default function InventoryView({
     summary:[{label:'Matching movements',value:filteredLogs.length},{label:'Distinct products',value:new Set(filteredLogs.map(log=>log.productId)).size}]
   });
 
-  const matchingProducts = products.filter(p => (!stockCategory||p.category===stockCategory)&&(!stockLocation||(p.location?.trim()||'')===stockLocation)&&[p.name,p.sku,p.barcode,p.internalCode,p.location,p.category,...(p.variants||[]).flatMap(v=>[v.name,v.sku,v.barcode])].some(v=>String(v||'').toLowerCase().includes(productSearch.trim().toLowerCase())) && (stockFilter==='All' || (stockFilter==='Out' ? p.quantity<=0 : stockFilter==='Low' ? p.quantity>0 && p.quantity<=p.reorderLevel : p.quantity>0 && p.quantity>p.reorderLevel)));
+  const matchingProducts = products.filter(p => (!onlyProduct||p.id===onlyProduct)&&(!stockCategory||p.category===stockCategory)&&(!stockLocation||(p.location?.trim()||'')===stockLocation)&&[p.name,p.sku,p.barcode,p.internalCode,p.location,p.category,...(p.variants||[]).flatMap(v=>[v.name,v.sku,v.barcode])].some(v=>String(v||'').toLowerCase().includes(productSearch.trim().toLowerCase())) && (stockFilter==='All' || (stockFilter==='Out' ? p.quantity<=0 : stockFilter==='Low' ? p.quantity>0 && p.quantity<=p.reorderLevel : p.quantity>0 && p.quantity>p.reorderLevel)));
   const stockCounts = { All: products.length, Low: products.filter(p=>p.quantity>0 && p.quantity<=p.reorderLevel).length, Out: products.filter(p=>p.quantity<=0).length, Available: products.filter(p=>p.quantity>0 && p.quantity>p.reorderLevel).length };
   const stockReport=():BusinessReport=>({
     title:'Stock overview',filename:'ars-stock-overview',period:'Current stock | '+stockFilter+' | '+(stockCategory||'All categories')+' | '+(stockLocation||'All shelves')+(productSearch.trim()?' | Search: '+productSearch.trim():''),
@@ -217,15 +242,16 @@ export default function InventoryView({
             Search products, check available stock and record authorized adjustments.
           </p>
 
+          {onlyProduct&&<button className="ars-outline mb-2" onClick={()=>setOnlyProduct('')}>Selected item · Show all stock ×</button>}
           <div className="mb-2 flex flex-wrap gap-2" aria-label="Filter by stock status">
-            {(["All","Available","Low","Out"] as const).map(status=><button key={status} type="button" aria-pressed={stockFilter===status} onClick={()=>{setStockFilter(status);setProductLimit(12);}} className={"rounded-lg border px-3 py-2 text-xs font-semibold "+(stockFilter===status?"border-indigo-600 bg-indigo-50 text-indigo-800":"border-slate-200 text-slate-600")}>{status==="Low"?"Low stock":status==="Out"?"Out of stock":status==="Available"?"Healthy stock":"All products"} ({stockCounts[status]})</button>)}
+            {(["All","Available","Low","Out"] as const).map(status=><button key={status} type="button" aria-pressed={stockFilter===status} onClick={()=>{setOnlyProduct('');setStockFilter(status);setProductLimit(12);}} className={"rounded-lg border px-3 py-2 text-xs font-semibold "+(stockFilter===status?"border-indigo-600 bg-indigo-50 text-indigo-800":"border-slate-200 text-slate-600")}>{status==="Low"?"Low stock":status==="Out"?"Out of stock":status==="Available"?"Healthy stock":"All products"} ({stockCounts[status]})</button>)}
           </div>
           <div className="flex flex-wrap items-end gap-2 mb-2"><label className="min-w-[180px] flex-1 text-xs font-semibold text-slate-600">Search<input type="search" aria-label="Find shelf stock product" value={productSearch}
-            onChange={event=>{setProductSearch(event.target.value);setProductLimit(12);}}
+            onChange={event=>{setOnlyProduct('');setProductSearch(event.target.value);setProductLimit(12);}}
             placeholder="Find product, SKU, barcode or shelf..." className="block w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"/></label>
           <label className="text-xs font-semibold text-slate-600">Category<select aria-label="Stock category" value={stockCategory} onChange={e=>setStockCategory(e.target.value)} className="block max-w-[220px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All categories</option>{categories.map(c=><option key={c}>{c}</option>)}</select></label>
           <label className="text-xs font-semibold text-slate-600">Shelf<select aria-label="Stock shelf" value={stockLocation} onChange={e=>setStockLocation(e.target.value)} className="block max-w-[180px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All shelves</option>{locations.map(c=><option key={c}>{c}</option>)}</select></label>
-          <button type="button" onClick={()=>{setProductSearch('');setStockFilter('All');setStockCategory('');setStockLocation('');setProductLimit(12);}} className="rounded-lg border px-3 py-2 text-xs font-semibold">Clear filters</button></div>
+          <button type="button" onClick={()=>{setOnlyProduct('');setProductSearch('');setStockFilter('All');setStockCategory('');setStockLocation('');setProductLimit(12);}} className="rounded-lg border px-3 py-2 text-xs font-semibold">Clear filters</button></div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 py-2"><span className="text-xs text-slate-600">Showing {Math.min(productLimit,matchingProducts.length)} of {matchingProducts.length} matching {matchingProducts.length===1?'product':'products'}</span><ReportExportMenu report={stockReport} settings={taxConfig}/></div>
           <div className="ars-stock-list">
             {matchingProducts.slice(0,productLimit).map((p) => {
@@ -264,6 +290,10 @@ export default function InventoryView({
                   </div>
                   <div className="ars-stock-actions">
                     <button type="button" aria-label={`View stock history for ${p.name}`} onClick={()=>{setLedgerProduct(p.id);setSearchTerm('');setLogTypeFilter('All');setLogDateFrom('');setLogDateTo('');setLogLimit(25);setIsLedgerFocused(true);}} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100">History</button>
+                    {recordStock&&p.status!=='Inactive'&&p.shopId===taxConfig.activeShopId&&<>
+                      <button type="button" className="ars-outline" aria-label={'Count stock for '+p.name} onClick={()=>recordStock(p.id,'Stock count')}>Count</button>
+                      <button type="button" className="ars-outline" aria-label={'Record damage for '+p.name} onClick={()=>recordStock(p.id,'Damage')}>Damage</button>
+                    </>}
                     {canAdjust && (
                       <button
                         type="button" aria-label={`Adjust stock for ${p.name}`}
@@ -278,7 +308,7 @@ export default function InventoryView({
                 </div>
               );
             })}
-            {matchingProducts.length===0 && <div className="col-span-full rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-600">No products match these filters. <button type="button" className="font-semibold text-indigo-700 underline" onClick={()=>{setProductSearch('');setStockFilter('All');setStockCategory('');setStockLocation('');setProductLimit(12);}}>Clear filters</button></div>}
+            {matchingProducts.length===0 && <div className="col-span-full rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-600">No products match these filters. <button type="button" className="font-semibold text-indigo-700 underline" onClick={()=>{setOnlyProduct('');setProductSearch('');setStockFilter('All');setStockCategory('');setStockLocation('');setProductLimit(12);}}>Clear filters</button></div>}
             {matchingProducts.length>productLimit&&<button type="button"
               onClick={()=>setProductLimit(v=>v+12)}
               className="col-span-full w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold">
@@ -464,7 +494,7 @@ export default function InventoryView({
               </div>
 
               {adjustmentDirty&&<p className="text-xs text-slate-600">To change product, discard this draft and open a new adjustment.</p>}
-              {adjustmentProduct&&<div className="grid grid-cols-1 gap-2 sm:grid-cols-2"><div className="rounded-xl border border-slate-200 bg-slate-50 p-3"><p className="text-xs text-slate-500">Current recorded stock</p><strong className="text-lg tabular-nums">{adjustmentProduct.quantity} {adjustmentProduct.sharedStockUnits?.baseUnit||'units'}</strong></div><div className="rounded-xl border border-slate-200 p-3"><p className="text-xs text-slate-500">Proposed stock</p><strong className="text-lg tabular-nums">{!stockChanged&&!reviewRequired&&Number.isSafeInteger(baseDifference)&&(!adjustmentProduct.sharedStockUnits||!!adjustmentUnit)&&adjustmentProduct.quantity+baseDifference>=0&&adjustmentProduct.quantity+baseDifference<=2147483647?adjustmentProduct.quantity+baseDifference:'—'} {adjustmentProduct.sharedStockUnits?.baseUnit||'units'}</strong></div></div>}
+              {adjustmentProduct&&<div className="grid grid-cols-1 gap-2 sm:grid-cols-2"><div className="rounded-xl border border-slate-200 bg-slate-50 p-3"><p className="text-xs text-slate-500">Current recorded stock</p><strong className="text-lg tabular-nums">{adjustmentProduct.quantity} {adjustmentProduct.sharedStockUnits?.baseUnit||'units'}</strong>{stockPacks(adjustmentProduct,adjustmentProduct.quantity)}</div><div className="rounded-xl border border-slate-200 p-3"><p className="text-xs text-slate-500">Proposed stock</p><strong className="text-lg tabular-nums">{!stockChanged&&!reviewRequired&&Number.isSafeInteger(baseDifference)&&(!adjustmentProduct.sharedStockUnits||!!adjustmentUnit)&&adjustmentProduct.quantity+baseDifference>=0&&adjustmentProduct.quantity+baseDifference<=2147483647?adjustmentProduct.quantity+baseDifference:'—'} {adjustmentProduct.sharedStockUnits?.baseUnit||'units'}</strong>{!stockChanged&&!reviewRequired&&adjustmentUnit&&stockPacks(adjustmentProduct,adjustmentProduct.quantity+baseDifference)}</div></div>}
               {adjustmentProduct?.sharedStockUnits && <label className="block text-slate-500 font-semibold">Adjustment U/M
                 <select required value={adjustUnitId} onChange={e=>setAdjustUnitId(e.target.value)} className="w-full border rounded p-2">
                   <option value="">Select U/M</option>
@@ -473,7 +503,7 @@ export default function InventoryView({
               </label>}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label htmlFor="adjust-qty-diff" className="block text-slate-700 font-semibold mb-1">Difference amount ({adjustmentUnit?.label || 'base stock units'}) *</label>
+                  <label htmlFor="adjust-qty-diff" className="block text-slate-700 font-semibold mb-1">Quantity change ({adjustmentUnit?.label || 'base stock units'}) *</label>
                   <input
                     id="adjust-qty-diff"
                     type="number"
@@ -482,7 +512,7 @@ export default function InventoryView({
                     placeholder="e.g. +11 or -4"
                     className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 font-mono"
                   />
-                  <span className="text-[10px] text-slate-400 block mt-1">Use negative values to subtract. {adjustmentUnit && `Converted change: ${baseDifference} base units.`}</span>
+                  <span className="text-xs text-slate-600 block mt-1">Subtract with a minus sign, for example −4. {adjustmentUnit && `Converted change: ${baseDifference} base units.`}</span>
                 </div>
 
                 <div>
@@ -493,7 +523,7 @@ export default function InventoryView({
                     onChange={(e) => setAdjustType(e.target.value as typeof adjustType)}
                     className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 text-xs"
                   >
-                    <option value="Stock Adjust">Stock Adjust (*)</option>
+                    <option value="Stock Adjust">Adjust by difference</option>
                     <option value="Stock In">Stock In (+)</option>
                     <option value="Stock Out">Stock Out (-)</option>
                     <option value="Return">Return (stock only)</option>
@@ -502,7 +532,7 @@ export default function InventoryView({
               </div>
 
               <div>
-                <label htmlFor="adjust-reason-input" className="block text-slate-700 font-semibold mb-1">Audit Log Reason *</label>
+                <label htmlFor="adjust-reason-input" className="block text-slate-700 font-semibold mb-1">Reason for adjustment *</label>
                 <input
                   id="adjust-reason-input"
                   type="text"
@@ -519,7 +549,7 @@ export default function InventoryView({
               {adjustmentProduct && !adjustmentIssue && (
                 <div className="bg-amber-50/50 border border-amber-200 p-2.5 rounded text-[10px] text-slate-600 font-sans leading-relaxed">
                   <strong>Stock after adjustment:</strong> <br />
-                  Product original base stock will transition from{' '}
+                  Quantity changes from{' '}
                   <strong className="font-mono">
                     {products.find((p) => p.id === selectedProductId)?.quantity || 0}
                   </strong>{' '}

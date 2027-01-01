@@ -146,4 +146,5 @@ async function main(){
  }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void main();
+// The CommonJS server imports the library and drops this standalone entry point.
+CLI_ONLY: if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void main();

@@ -1,3 +1,4 @@
+import {useTask,useListState,WorkflowContext} from './WorkflowLinks';
 import {useResumeSection} from './WorkspaceResume';
 import {PhoneFields} from './BusinessContacts';
 import {businessPhones,businessEmail} from '../utils/billContacts';
@@ -63,6 +64,7 @@ import type { Customer } from '../types';
 type ExpenseRequest=Omit<ManualExpense,'id'|'date'> & {sourceAccountId?:string;requestId?:string;paymentMethod?:string};
 type ExpenseAccount={id:string;name:string;kind:string;active:boolean;balance:number};
 interface AccountingSettingsViewProps {
+  onSwitchView?:(view:'accounting'|'settings')=>void;
   initialView?: 'accounting' | 'settings';
   transactions: SalesTransaction[];
   purchaseOrders: PurchaseOrder[];
@@ -80,7 +82,7 @@ interface AccountingSettingsViewProps {
 }
 
 export default function AccountingSettingsView({
-  initialView = 'accounting',
+  initialView = 'accounting',onSwitchView,
   transactions,
   purchaseOrders,
   currentRole,
@@ -110,11 +112,16 @@ export default function AccountingSettingsView({
   const currencySymbol = 'Rs. ';
   const [costCorrectionRevision,setCostCorrectionRevision]=useState(0);
   const [activeTab, setActiveTab] = useState<'accounting' | 'settings'>(initialView);
-  const [requestedFinanceWorkspace,setFinanceWorkspace] = useState('overview');
+  const [requestedFinanceWorkspace,setFinanceWorkspace] = useListState<string>('AccountingSettingsView/requestedFinanceWorkspace','overview');
   const {available:financeGroups,group:financeGroup,item:financeItem}=activeFinanceNavigation(currentRole,Boolean(financialOwner),requestedFinanceWorkspace);
   const financeWorkspace=financeItem.id;
+  const links=React.useContext(WorkflowContext);
+  const request=useTask();
+  React.useEffect(()=>{
+    if(request&&financeGroups.some(group=>group.items.some(item=>item.id===request.task)))setFinanceWorkspace(request.task);
+  },[request]);
   const financeIcons={overview:LayoutDashboard,money:Wallet,credit:Receipt,team:Users,ledger:BookOpen,costs:Boxes,reports:ChartNoAxesCombined};
-  const [settingsWorkspace,setSettingsWorkspace]=useState<'profile'|'legal'|'support'>('profile');
+  const [settingsWorkspace,setSettingsWorkspace]=useListState<'profile'|'legal'|'support'>('AccountingSettingsView/settingsWorkspace','profile');
 
   // Expense Logger form states
   useResumeSection(financeWorkspace,financeGroups.flatMap(group=>group.items.map(item=>item.id)),setFinanceWorkspace);
@@ -250,11 +257,16 @@ export default function AccountingSettingsView({
   const switchFinanceTab=(tab:'accounting'|'settings')=>{
     if(tab===activeTab||!settingsCanSwitch()||!financialNavigationReady())return;
     if(document.querySelector('[aria-modal="true"],dialog[open]')){notify.warning('Close the current editor before switching.');return;}
-    setActiveTab(tab);
+    if(onSwitchView)onSwitchView(tab);else setActiveTab(tab);
   };
   const switchFinancialWorkspace=(id:string)=>{
     if(id===financeWorkspace||!financialNavigationReady())return;
     if(document.querySelector('[aria-modal="true"],dialog[open]')){notify.warning('Close the current editor before switching.');return;}
+    // Route new cheque work to the shared queue. The original panels remain
+    // available for resuming an older unfinished accounting entry.
+    if(links?.allowed.includes('outstandings')&&(id==='cheques'||id==='suppliercheques')){
+      links.open(id==='cheques'?'incoming':'outgoing');return;
+    }
     setFinanceWorkspace(id);
   };
 

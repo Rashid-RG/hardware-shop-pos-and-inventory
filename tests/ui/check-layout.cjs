@@ -29,7 +29,7 @@ await es.build({plugins:[{name:'fixtures',setup(build){
  build.onLoad({filter:/components\/.*\.tsx$/},({path})=>{
  const contents=fs.readFileSync(path,'utf8')
  .replace('const [data,setData]=useState<Snapshot|null>(null);','const [data,setData]=useState<Snapshot|null>(globalThis.page==="customer-outstandings"?globalThis.aging:null);')
- .replace("[selected,setSelected]=useState(''),[section,setSection]", "[selected,setSelected]=useState(globalThis.scenario==='bill-register'?globalThis.billSample.customers[0].id:''),[section,setSection]")
+ .replace("[selected,setSelected]=useListState<string>('CustomerBalances/selected',''),[section,setSection]", "[selected,setSelected]=useState(globalThis.scenario==='bill-register'?globalThis.billSample.customers[0].id:''),[section,setSection]")
  .replace("useState<Snapshot|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true)","useState(globalThis.scenario==='bill-register'?globalThis.billSample:null),[error,setError]=useState(''),[loading,setLoading]=useState(globalThis.scenario!=='bill-register')")
  .replace(/const \[(isCustOpen|isEmpOpen|isFormOpen|isCategoryModalOpen|isAdjustOpen|isSupOpen|isPOOpen|isReviewOpen|registerOpen|isExpOpen|isLedgerFocused),([^\]]+)\]\s*=\s*useState\(false\)/g,(_,state,setter)=>'const ['+state+','+setter+']=useState(globalThis.scenario==="'+state+'")')
  .replace('const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)',"const [selectedCustomerId, setSelectedCustomerId]=useState(globalThis.scenario==='file'?'DEMO-001':null)");

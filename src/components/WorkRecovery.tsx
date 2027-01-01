@@ -311,9 +311,9 @@ export function WorkRecovery({token,shop,children,drive,navigation,billingPaused
     {children}
    </ResumeContext.Provider>}
   {items&&<div className="fixed inset-0 z-[9999] grid place-items-center bg-slate-950/50 p-4" onKeyDown={e=>{if(e.key==='Escape')setItems(null);}}>
-   <section role="dialog" aria-modal="true" aria-labelledby="draft-list-title" className="w-full max-w-xl max-h-[85vh] overflow-auto rounded-xl bg-white p-5 text-slate-900 shadow-xl">
-    <header className="flex justify-between"><h2 id="draft-list-title" className="font-bold">{showOlder?'Older copies':'Unfinished entries'}</h2><button autoFocus type="button" onClick={()=>setItems(null)}>Close</button></header>
-    <p className="my-3 text-sm">{showOlder?'These older copies may already be saved or discarded.':'These drafts are kept on this device for seven days.'} Check your records before re-entering details if a save was interrupted. Viewing a copy never submits it.</p>
+   <section role="dialog" aria-modal="true" aria-labelledby="draft-list-title" className="w-full max-w-xl max-h-[85dvh] overflow-auto rounded-xl bg-white px-5 pb-4 text-slate-900 shadow-xl">
+    <header className="sticky top-0 flex items-center justify-between gap-3 border-b bg-white py-3"><h2 id="draft-list-title" className="font-bold">{showOlder?'Older copies':'Unfinished entries'}</h2><button autoFocus type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold" onClick={()=>setItems(null)}>Close</button></header>
+    <p className="my-3 text-sm">{showOlder?'These older copies may already be saved or discarded.':'These drafts stay on this device for seven days. Expand an entry to review it.'} Check your records before re-entering details if a save was interrupted. Viewing a copy never submits it.</p>
     {!items.length&&<p>No recovery copies for this account and shop.</p>}
     {items.map(item=><details key={item.slot} className="border-t py-3 text-sm"><summary className="cursor-pointer font-semibold">{item.title}{item.at?' · '+new Date(item.at).toLocaleString():''}</summary>
      {item.at>0&&<><ReadValues data={item.fields}/>

@@ -110,7 +110,8 @@ export async function waitForInstalledRelease(version,pid,{port=3000,timeoutMs=6
  }
 }
 
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+// The CommonJS server imports the library and drops this standalone entry point.
+CLI_ONLY: if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  void (async()=>{
  try{
   const [version, pid, port = '3000', ...extra] = process.argv.slice(2);

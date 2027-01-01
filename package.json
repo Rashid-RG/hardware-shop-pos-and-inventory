@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs && esbuild backend/recoveryAdvancedControls.ts --bundle --platform=node --format=esm --outfile=dist/recovery-advanced-controls.mjs",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --define:import.meta.url=undefined --drop-labels=CLI_ONLY --sourcemap --outfile=dist/server.cjs && esbuild backend/recoveryAdvancedControls.ts --bundle --platform=node --format=esm --outfile=dist/recovery-advanced-controls.mjs",
     "start": "node dist/server.cjs",
     "clean": "powershell -NoProfile -Command \"Remove-Item -Recurse -Force dist, server.js -ErrorAction SilentlyContinue\"",
     "lint": "node --stack-size=4096 node_modules/typescript/bin/tsc --noEmit",

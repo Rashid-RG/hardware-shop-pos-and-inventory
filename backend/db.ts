@@ -1474,6 +1474,8 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
         return row.receipt_snapshot as NonNullable<CustomerCreditPayment['receiptSnapshot']>;
       }
     }
+    // Legacy receipts remain replayable, but new collections require a supported rail.
+    if(!['Cash','Bank Transfer','Cheque'].includes(p.paymentMethod))throw Error('Choose cash or bank transfer, or register a cheque.');
     if(alreadyCleared)throw Error('Cleared cheque payment evidence requires reconciliation.');
     const historical=historicalBillId?(await client.query(`SELECT a.opening_amount,d.bill_number,d.original_amount,d.previously_paid FROM ars_historical_receivable_activations a JOIN ars_historical_receivable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id WHERE a.shop_id=$1 AND a.id=$2 AND a.customer_id=$3 FOR UPDATE OF a`,[p.shopId,historicalBillId,p.customerId])).rows[0]:null;
     if(historicalBillId&&!historical)throw Error('Historical customer bill is not active.');
@@ -1935,7 +1937,8 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       }
       let quoteTierPrice:number|undefined;
       if(item.quotationPriceTier!==undefined){
-        const unit=dbProduct.shared_stock_units?.units?.find((u:any)=>u.id===item.sellingUnitId);
+        const standard=!dbProduct.shared_stock_units&&!variantsList.length&&!item.sellingUnitId&&!item.variantId;
+        const unit=lockedUnit??(standard?rates:undefined);
         if(!quotationId||item.priceOverride||!unit||!['Super Admin','Store Manager'].includes(cashierRole)||!['wholesale','dealer'].includes(item.quotationPriceTier))throw Error('Unauthorized quotation price tier.');
         quoteTierPrice=sellingTierRate(unit,item.quotationPriceTier);
         if(quoteTierPrice!==item.sellingPrice)throw Error('Quotation price tier changed. Issue a new quotation.');

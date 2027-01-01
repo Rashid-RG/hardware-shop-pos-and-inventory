@@ -1,3 +1,4 @@
+import {TaskLink,useTask,useListState} from './WorkflowLinks';
 import {useResumeForm} from './WorkspaceResume';
 import {useDraftParent,useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -31,14 +32,23 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
  const [shipmentStep,setShipmentStep]=useState(0);
  const [error,setError]=useState('');
  const [notice,setNotice]=useState('');
- const [search,setSearch]=useState('');
+ const [search,setSearch]=useListState<string>('ImportShipmentView/search','');
  const [showAll,setShowAll]=useState(false);
- const [statusFilter,setStatusFilter]=useState('');
- const [etaFrom,setEtaFrom]=useState('');
- const [etaTo,setEtaTo]=useState('');
+ const [statusFilter,setStatusFilter]=useListState<string>('ImportShipmentView/statusFilter','');
+ const [etaFrom,setEtaFrom]=useListState<string>('ImportShipmentView/etaFrom','');
+ const [etaTo,setEtaTo]=useListState<string>('ImportShipmentView/etaTo','');
+ const request=useTask();
+ const [orderFocus,setOrderFocus]=useListState<string>('shipment-order','');
+ const focus=purchaseOrders.find(po=>po.shopId===shopId&&po.id===orderFocus);
+ const [loaded,setLoaded]=useState(false);
+ useEffect(()=>{
+   if(!request)return;
+   setOrderFocus(request.orderId||'');setSearch(request.reference||'');setStatusFilter('');setEtaFrom('');setEtaTo('');setShowAll(false);
+ },[request]);
  const [form,setForm]=useState({purchaseOrderId:'',shipmentReference:'',containerNumber:'',etaDate:'',
    currency:'CNY',exchangeRateLkr:'',freightLkr:'0',customsLkr:'0',clearanceLkr:'0',notes:''});
- useResumeForm(registerOpen?{form,shipmentStep}:null,saved=>{
+ const shipmentDirty=!!((form.purchaseOrderId&&form.purchaseOrderId!==focus?.id)||form.shipmentReference||form.containerNumber||form.etaDate||form.currency!=='CNY'||form.exchangeRateLkr||form.freightLkr!=='0'||form.customsLkr!=='0'||form.clearanceLkr!=='0'||form.notes);
+ useResumeForm(registerOpen&&shipmentDirty?{form,shipmentStep}:null,saved=>{
    if(mode!=='shipments'||!['Super Admin','Store Manager'].includes(currentRole))return;
    if(saved.form.purchaseOrderId&&!purchaseOrders.some(p=>p.shopId===shopId&&p.id===saved.form.purchaseOrderId&&['Pending','Ordered'].includes(p.status)))return;
    setForm(saved.form);setShipmentStep(saved.shipmentStep);setRegisterOpen(true);
@@ -53,9 +63,8 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
    if(!row||mode!=='shipments'||!['Super Admin','Store Manager'].includes(currentRole))return false;
    setCostReview({id:row.id,reference:row.shipment_reference,shopId});return true;
  });
-  const finishShipmentDraft=useWorkCopy('Shipment',registerOpen,{form});
+  const finishShipmentDraft=useWorkCopy('Shipment',registerOpen,{form},undefined,false,shipmentDirty);
 
- const shipmentDirty=!!(form.purchaseOrderId||form.shipmentReference||form.containerNumber||form.etaDate||form.currency!=='CNY'||form.exchangeRateLkr||form.freightLkr!=='0'||form.customsLkr!=='0'||form.clearanceLkr!=='0'||form.notes);
  useWorkspaceBlocker(()=>registrationLock.current||saving||registerOpen);
  const closeRegistration=()=>{
   if(registrationLock.current||saving)return;
@@ -67,9 +76,9 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
    ...options,headers:{Authorization:`Bearer ${authToken}`,'X-Shop-Id':shopId,'Content-Type':'application/json',...options.headers}
  });
  const refresh=async()=>{
-   setLoading(true);setError('');
+   setLoaded(false);setLoading(true);setError('');
    try {const response=await fetchWithAuth('/api/ars/import-shipments');const data=await response.json();
-     if(!response.ok)throw Error(data.error||'Failed to load shipments');setRows(data);
+     if(!response.ok||!Array.isArray(data))throw Error(data.error||'Failed to load shipments');setRows(data);setLoaded(true);
    }catch(e:any){setError(e.message||'Unable to load shipments');}
    finally{setLoading(false);}
  };
@@ -85,6 +94,7 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
    }catch(e:any){setError(e.message||'Unable to register shipment');}finally{registrationLock.current=false;setSaving(false);}
  };
  const openOrders=purchaseOrders.filter(po=>po.shopId===shopId&&['Pending','Ordered'].includes(po.status)&&!rows.some(row=>row.purchase_order_id===po.id));
+ const proposal=request?.task==='shipment'&&request.orderId===orderFocus?request.estimate:undefined;
  const selectedOrder=openOrders.find(po=>po.id===form.purchaseOrderId);
  const charges=[form.freightLkr,form.customsLkr,form.clearanceLkr];
  const validCharges=charges.every(v=>v.trim()!==''&&Number.isFinite(Number(v))&&Number(v)>=0&&Number.isSafeInteger(Math.round(Number(v)*100))&&Math.abs(Number(v)*100-Math.round(Number(v)*100))<1e-6);
@@ -94,8 +104,10 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
  const shipmentStepIssue=shipmentStep===0?(!selectedOrder?'Select an eligible purchase order.':!form.shipmentReference.trim()?'Enter a shipment reference.':''):registrationIssue;
  const advanceShipment=()=>{if(saving||loading||shipmentStepIssue)return;setShipmentStep(n=>Math.min(2,n+1));};
  const format=(value:any)=>Number(value||0).toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
- const hasActiveFilters=Boolean(search.trim()||statusFilter||etaFrom||etaTo);
+ const hasActiveFilters=Boolean(orderFocus||search.trim()||statusFilter||etaFrom||etaTo);
+ const linked=rows.find(row=>row.purchase_order_id===orderFocus);
  const visibleRows=rows.filter(row=>{
+   if(orderFocus&&row.purchase_order_id!==orderFocus)return false;
    const statusAllowed = !statusFilter
      ? mode==='shipments'||['In Transit','Partially Received'].includes(row.status)
      : statusFilter==='All'||row.status===statusFilter;
@@ -114,11 +126,27 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
  }):[];
 
  return <div className="space-y-3">
+   {proposal&&focus&&<section className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm">
+     <strong>Estimate for {focus.poNumber} · {focus.supplierName}</strong>
+     <p>{proposal.notes} · {proposal.currency} at Rs. {proposal.exchangeRateLkr}. Review charges before registering. No stock or payment has been posted.</p>
+     {loaded&&!openOrders.some(o=>o.id===orderFocus)&&<p role="alert">This order already has a shipment or is no longer open. No costs were added.</p>}
+   </section>}
    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2">
      <span className="flex-1 px-2 text-xs font-semibold text-slate-600">{mode==='shipments'?'Import shipment register':'Warehouse receiving queue'}</span>
      {taxConfig&&<ReportExportMenu report={shipmentReport} settings={taxConfig}/>}
-     {mode==='shipments'&&['Super Admin','Store Manager'].includes(currentRole)&&<button type="button" onClick={()=>{setError('');setShipmentStep(0);setRegisterOpen(true);}} className="rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white">+ Register shipment</button>}
+     {mode==='shipments'&&['Super Admin','Store Manager'].includes(currentRole)&&<button type="button" disabled={!loaded||!!orderFocus&&!openOrders.some(po=>po.id===orderFocus)}
+       onClick={()=>{setError('');setForm(old=>({...old,...proposal,purchaseOrderId:orderFocus}));setShipmentStep(0);setRegisterOpen(true);}} className="rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white">{proposal?'Review estimate & register':'+ Register shipment'}</button>}
    </div>
+   {orderFocus&&<section className="ars-work-links rounded-xl border bg-white p-3">
+     <div className="min-w-0 flex-1 basis-48"><strong>{focus?.poNumber||linked?.po_number||'Purchase order'} · {focus?.supplierName||linked?.supplier_name}</strong>
+       <p className="mt-1 text-sm text-slate-600">{!loaded?'Checking the shipment register…':linked?
+         'Shipment '+linked.shipment_reference+' · '+linked.status+(linked.status==='Received'?' · Review the recorded receipt before any correction.':mode==='shipments'?' · Check delivered quantities in Warehouse Receiving.':' · Record only the units received.'):
+         mode==='shipments'&&openOrders.some(po=>po.id===orderFocus)?'No shipment yet. Register this order when shipping details are available.':'No registered shipment for this order.'}</p>
+     </div>
+     {mode==='receiving'&&<TaskLink task="shipment" orderId={orderFocus} label="Shipment details"/>}
+     <TaskLink task="purchase" orderId={orderFocus} label="Purchase order"/>
+     <button type="button" className="ars-outline" onClick={()=>setOrderFocus('')}>All orders ×</button>
+   </section>}
    {pendingRecoveryOrders.length>0&&<section aria-label="Unconfirmed warehouse receipts" className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2"><h3 className="text-sm font-bold text-amber-900">Unconfirmed warehouse receipts</h3><p className="text-xs text-amber-900">Recover the original saved request even if the shipment is fully received. Do not create another delivery.</p>{pendingRecoveryOrders.map(po=><div key={po.id} className="flex flex-wrap items-center justify-between gap-2 text-xs"><span>{po.poNumber} · {po.supplierName} · {po.status}</span><button type="button" disabled={!!receivingPo} onClick={()=>setReceivingPo({id:po.id,number:po.poNumber})} className="rounded-lg bg-slate-900 px-3 py-2 font-semibold text-white disabled:opacity-50">Recover saved receipt</button></div>)}</section>}
    {error&&<p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
    {notice&&<p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{notice}</p>}
@@ -132,7 +160,7 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
       <h3 className="mb-2 text-sm font-semibold text-slate-900">1. Purchase order and shipment details</h3>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <label className="text-xs font-semibold">Purchase order *
-          <select required value={form.purchaseOrderId} onChange={e=>setForm(v=>({...v,purchaseOrderId:e.target.value}))}
+          <select required value={form.purchaseOrderId} disabled={!!proposal} onChange={e=>setForm(v=>({...v,purchaseOrderId:e.target.value}))}
             className="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"><option value="">Select open purchase order</option>
             {openOrders.map(po=><option key={po.id} value={po.id}>{po.poNumber} · {po.supplierName}</option>)}</select>
         </label>
@@ -198,7 +226,7 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
            <input type="date" aria-label="Shipment ETA to" value={etaTo} onChange={e=>setEtaTo(e.target.value)}
              className="ml-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs" />
          </label>
-         <button type="button" onClick={()=>{setSearch('');setStatusFilter('');setEtaFrom('');setEtaTo('');setShowAll(false);}}
+         <button type="button" onClick={()=>{setOrderFocus('');setSearch('');setStatusFilter('');setEtaFrom('');setEtaTo('');setShowAll(false);}}
            className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold">Clear filters</button>
          <button type="button" disabled={loading} onClick={()=>void refresh()} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold"><RefreshCcw className="h-4 w-4"/>Refresh</button>
        </div></div>
@@ -208,12 +236,13 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
          <div className="min-w-0"><p className="font-bold text-slate-900">{row.shipment_reference} · {row.po_number}</p>
            <p className="mt-1 text-xs text-slate-600">{row.supplier_name} · {row.origin_country} · {row.invoice_currency} · {row.container_number||'Container not entered'}</p>
            <p className="mt-1 text-xs text-slate-500">ETA: {row.eta_date?reportDay(row.eta_date):'Not set'} · Freight Rs.{format(row.freight_lkr)} · Customs Rs.{format(row.customs_lkr)} · Clearance Rs.{format(row.clearance_lkr)}</p></div>
-         <div className="flex shrink-0 items-center gap-3"><span className={`rounded-full px-3 py-1 text-xs font-bold ${row.status==='Received'?'bg-emerald-100 text-emerald-700':'bg-amber-100 text-amber-800'}`}>{row.status}</span>
+         <div className="flex flex-wrap items-center gap-2"><span className={`rounded-full px-3 py-1 text-xs font-bold ${row.status==='Received'?'bg-emerald-100 text-emerald-700':'bg-amber-100 text-amber-800'}`}>{row.status}</span>
            {mode==='shipments'&&['Super Admin','Store Manager'].includes(currentRole)&&<button type="button" onClick={()=>setCostReview({id:row.id,reference:row.shipment_reference,shopId})} className="rounded-lg border bg-white px-3 py-2 text-xs font-bold">Review landed cost</button>}
+           {mode==='shipments'&&['In Transit','Partially Received'].includes(row.status)&&<TaskLink task="receipt" orderId={row.purchase_order_id} label="Check delivery"/>}
            {mode==='receiving'&&['In Transit','Partially Received'].includes(row.status)&&<button type="button" disabled={saving} onClick={()=>{if(!receivingPo)setReceivingPo({id:row.purchase_order_id,number:row.po_number});}} className="rounded-xl bg-[#172a47] px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">Receive quantities</button>}
          </div>
        </article>)}
-       {visibleRows.length===0&&<p className="rounded-xl bg-slate-50 p-8 text-center text-sm text-slate-500">No shipments to show. Create a supplier purchase order first, then register its shipment.</p>}
+       {visibleRows.length===0&&!orderFocus&&<p className="rounded-xl bg-slate-50 p-8 text-center text-sm text-slate-500">No shipments to show. Create a supplier purchase order first, then register its shipment.</p>}
        {!hasActiveFilters&&visibleRows.length>12&&<button type="button" onClick={()=>setShowAll(value=>!value)}
           className="w-full rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700">
           {showAll?'Show fewer shipments':`Show ${visibleRows.length-12} more matching shipments`}

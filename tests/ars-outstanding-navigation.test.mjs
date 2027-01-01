@@ -10,7 +10,11 @@ test('outstanding navigation groups retain all original eight destinations',()=>
  assert.match(source,/activeGroup.sections.includes\(id\)/);
 });
 test('payment history filters exact customer and branch and exports every matching record',()=>{
- assert.match(source,/x.shopId===shopId&&\(!paymentCustomer\|\|x.customerId===paymentCustomer\)&&inReportPeriod\(x.date,paymentFrom,paymentTo\)/);
+ // Scope before classifying so other branches cannot affect refunds or forecasts.
+ assert.match(source,/const classified=payments\.filter\(p=>p\.shopId===shopId\)\.map\(/);
+ assert.match(source,/const rows=classified\.filter\(x=>\(!reviewOnly\|\|x\.classification==='Review'\)&&\(!paymentCustomer\|\|x\.customerId===paymentCustomer\)&&inReportPeriod\(x\.date,paymentFrom,paymentTo\)/);
+ assert.match(source,/const collectionTotals=summarizeCollections\(rows\)/);
+ assert.match(source,/setReviewOnly\(!!request\.reviewOnly\)/);
  assert.match(source,/aria-label="Filter collections by customer"/);
  assert.match(source,/rows:rows.map/);
  assert.match(source,/rows.slice\(0,paymentLimit\).map/);

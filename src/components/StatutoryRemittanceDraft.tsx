@@ -14,7 +14,7 @@ export default function StatutoryRemittanceDraft({shopId,authToken,period,alloca
     if(!banks)return false;
     setFund(d.fund);setBankId(d.bankId);setDay(d.day);
     setReceipt(d.receipt);setEvidence(d.evidence);setAmounts(d.amounts);
-  });
+  },false,!!(bankId||receipt||evidence||Object.values(amounts).some(Boolean)));
 
  useEffect(()=>{const c=new AbortController();fetch('/api/ars/payroll/statutory-settlements/banks',{headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId},cache:'no-store',signal:c.signal}).then(async r=>{const d=await r.json();if(!r.ok||d.postingEnabled!==false||typeof d.day!=='string'||!Array.isArray(d.accounts)||d.accounts.some((b:Bank)=>!b||typeof b.id!=='string'||typeof b.name!=='string'||typeof b.future_movements!=='boolean'||![b.balance,b.commitments,b.available].every(v=>typeof v==='string'&&cents(v)!==null)))throw Error(d.error||'Bank availability could not be confirmed.');if(!c.signal.aborted){setBanks(d.accounts);setDay(d.day);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[shopId,authToken]);
  const rows=allocations.filter(a=>a.fund===fund&&!a.reconciliationRequired&&a.outstanding!==null&&(cents(a.outstanding)??0n)>0n);

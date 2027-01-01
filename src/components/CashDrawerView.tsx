@@ -43,14 +43,23 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
   const openShift = cashShifts.find((s) => s.status === 'Open') || null;
   const closedShifts = cashShifts.filter((s) => s.status === 'Closed').sort((a, b) => b.openedAt.localeCompare(a.openedAt));
 
-  const liveCashSalesSinceOpen = openShift
-    ? transactions
-        .filter((t) => t.paymentMethod === 'Cash' && t.status !== 'Refunded' && new Date(t.date) >= new Date(openShift.openedAt))
-        .reduce((sum, t) => sum + Number(t.total || 0), 0)
-    : 0;
-  const liveExpectedCash = openShift
-    ? Math.round((openShift.openingFloat + liveCashSalesSinceOpen) * 100) / 100
-    : 0;
+  const [count,setCount]=useState<{id:string;incoming:number;outgoing:number;expected:number}|null>(null);
+  const [failed,setFailed]=useState(false);
+  const [check,refreshCount]=useState(0);
+  React.useEffect(()=>{
+    setCount(null);setFailed(false);
+    if(!openShift)return;
+    const c=new AbortController();
+    authFetch('/api/shifts/current/cash',{signal:c.signal,cache:'no-store'}).then(async r=>{
+      if(!r.ok)throw Error();
+      const v=await r.json();
+      if(v?.id!==openShift.id||![v.expected,v.incoming,v.outgoing].every(Number.isFinite))throw Error();
+      if(!c.signal.aborted)setCount(v);
+    }).catch(()=>{if(!c.signal.aborted)setFailed(true);});
+    return ()=>c.abort();
+  },[authToken,taxConfig?.activeShopId,openShift?.id,check,transactions]);
+  const confirmed=!!count&&count.id===openShift?.id;
+  const liveExpectedCash=confirmed?count.expected:0;
 
   const [workspace,setWorkspace] = useState<'current'|'close'|'history'>('current');
   const [floatAmount, setFloatAmount] = useState('');
@@ -97,16 +106,18 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
 
   const handleCloseShift = async () => {
     if (!openShift||shiftLock.current||isBusy||uncertain||!taxConfig?.activeShopId||closingShiftId!==openShift.id) {notify.warning('Check the active shift and re-enter the cash count if the shift changed.');return;}
+    if(!confirmed)return notify.warning('Verify the expected office cash first.');
     const actual = parseFloat(actualCash);
     if (!actualCash.trim() || !Number.isFinite(actual) || actual < 0) return notify.warning('Enter the actual cash amount in drawer.');
     shiftLock.current=true;setIsBusy(true);
     try {
       const res = await authFetch(`/api/shifts/${openShift.id}/close`, {
         method: 'POST',
-        body: JSON.stringify({ closingCash: actual, notes: closingNote }),
+        body: JSON.stringify({ closingCash: actual, expectedCash: liveExpectedCash, notes: closingNote }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({ error: 'Failed to close shift' }));
+        if(res.status===409)refreshCount(n=>n+1);
         notify.warning(data.error || 'Failed to close shift.');
         if(res.status>=500)setUncertain(true);
         return;
@@ -123,7 +134,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
     }
   };
 
-  const variance = openShift && actualCash !== '' && !isNaN(parseFloat(actualCash))
+  const variance = confirmed && openShift && actualCash !== '' && !isNaN(parseFloat(actualCash))
     ? parseFloat(actualCash) - liveExpectedCash
     : null;
 
@@ -161,8 +172,8 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
                   <p className="font-bold text-slate-900 text-lg mt-1">{fmt(openShift.openingFloat)}</p>
                 </div>
                 <div className="bg-white rounded-lg p-3 border border-emerald-100">
-                  <p className="text-[10px] text-slate-400 uppercase font-semibold">Expected in Drawer</p>
-                  <p className="font-bold text-indigo-700 text-lg mt-1">{fmt(liveExpectedCash)}</p>
+                  <p className="text-[10px] text-slate-400 uppercase font-semibold">Expected office cash</p>
+                  <p className="font-bold text-indigo-700 text-lg mt-1">{confirmed?fmt(liveExpectedCash):failed?'Check required':'Checking…'}</p>
                 </div>
               </div>
               <div className="text-xs text-slate-500 flex items-center gap-1">
@@ -172,7 +183,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
               </div>
 
               {/* Close shift form */}
-              {workspace==='current' && <button type="button" onClick={()=>switchWorkspace('close')} className="w-full rounded-lg bg-[#182a45] py-2 text-xs font-bold text-white">Start closing reconciliation</button>}
+              {workspace==='current' && <button type="button" onClick={()=>{refreshCount(n=>n+1);switchWorkspace('close');}} className="w-full rounded-lg bg-[#182a45] py-2 text-xs font-bold text-white">Start closing reconciliation</button>}
               <div hidden={workspace!=='close'} className="border-t border-emerald-200 pt-3 space-y-2">
                 <label htmlFor="ars-shift-actual-cash-in-drawer" className="block text-xs font-semibold text-slate-700">Actual Cash in Drawer</label>
                 <input id="ars-shift-actual-cash-in-drawer"
@@ -199,7 +210,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
                 />
                 <button
                   onClick={handleCloseShift}
-                  disabled={isBusy || actualCash === ''}
+                  disabled={!confirmed || isBusy || actualCash === ''}
                   className="w-full flex items-center justify-center gap-2 bg-rose-500 hover:bg-rose-600 text-white text-sm font-semibold py-2.5 rounded-lg transition disabled:opacity-50"
                 >
                   <ArrowDownCircle className="w-4 h-4" />
@@ -237,14 +248,16 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
               <div className="bg-white rounded-xl border border-slate-100 p-4 shadow-xs">
                 <p className="text-[10px] font-semibold text-slate-400 uppercase mb-3">Shift Summary</p>
                 <div className="space-y-2 text-xs text-slate-700">
-                  <div className="flex justify-between"><span>Cash sales this shift</span><span className="font-mono font-bold text-slate-900">{fmt(liveCashSalesSinceOpen)}</span></div>
+                  <div className="flex justify-between"><span>Cash in</span><span className="font-mono">{confirmed?fmt(count.incoming):'—'}</span></div>
+                  <div className="flex justify-between"><span>Cash out</span><span className="font-mono">{confirmed?fmt(count.outgoing):'—'}</span></div>
                   <div className="flex justify-between"><span>Opening float</span><span className="font-mono">{fmt(openShift.openingFloat)}</span></div>
-                  <div className="flex justify-between font-semibold border-t border-slate-100 pt-2"><span>Expected total</span><span className="font-mono text-indigo-600">{fmt(liveExpectedCash)}</span></div>
+                  <div className="flex justify-between font-semibold border-t border-slate-100 pt-2"><span>Expected total</span><span className="font-mono text-indigo-600">{confirmed?fmt(liveExpectedCash):failed?'Check required':'Checking…'}</span></div>
                 </div>
               </div>
               <div className="bg-amber-50 border border-amber-100 rounded-xl p-4 text-xs text-amber-800">
                 <DollarSign className="w-4 h-4 mb-1" />
-                <strong>Cash Count Reminder:</strong> Count all denominations carefully before entering the actual amount above.
+                Count all office cash for this shop. Include confirmed handovers. Exclude bank deposits and cash still held by representatives.
+                <button type="button" disabled={isBusy} className="block mt-2 font-semibold underline" onClick={()=>refreshCount(n=>n+1)}>Refresh expected cash</button>
               </div>
             </>
           ) : (
@@ -275,7 +288,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
                   <th className="px-3 py-2">Closed</th>
                   <th className="px-3 py-2">Cashier</th>
                   <th className="px-3 py-2 text-right">Float</th>
-                  <th className="px-3 py-2 text-right">Cash Sales</th>
+                  <th className="px-3 py-2 text-right">Net cash change</th>
                   <th className="px-3 py-2 text-right">Expected</th>
                   <th className="px-3 py-2 text-right">Actual</th>
                   <th className="px-3 py-2 text-right">Variance</th>

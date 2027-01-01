@@ -1,3 +1,4 @@
+import {useTask} from './WorkflowLinks';
 import {readArsPdf} from '../utils/verifiedPdf';
 import {useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -65,6 +66,8 @@ export default function CashHandoversPanel({authToken,shopId,owner,manager=false
   }catch(e){preview?.close();if(scope.current===storageKey)setError(e instanceof Error?e.message:'Voucher unavailable.');}
   finally{voucherLock.current=false;setVoucherBusy('');}
  };
+ const request=useTask();
+ useEffect(()=>{if(manager&&request?.task==='handover')setFilter(request.pendingOnly?'Pending':'All');},[manager,request]);
  const rows=data?.handovers.filter(h=>filter==='All'||h.status===filter)||[];
  const selected=data?.handovers.find(h=>h.id===decision?.id);
  return <section className="rounded-xl border bg-white p-4 space-y-4"><header className="flex flex-wrap justify-between items-center gap-2"><div><h3 className="font-bold text-slate-900">{manager?'Cash handover approvals':'My cash handovers'}</h3><p className="text-xs text-slate-500">Funds move only after office confirmation.</p></div><div className="flex gap-2"><button type="button" disabled={busy} onClick={()=>setRevision(n=>n+1)} className="border rounded px-3 py-2 text-xs">Refresh</button>{!manager&&<button type="button" disabled={busy||!storageReady||!data||!!pending||!(Number(data.available)>0)} onClick={()=>{if(open||decision||lock.current||discard.request)return;setOpen(true);setAmount('');setAccount('');setNote('');setError('');}} className="bg-amber-400 rounded px-3 py-2 text-xs font-bold disabled:opacity-50">Request handover</button>}</div></header>

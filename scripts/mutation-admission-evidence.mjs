@@ -274,6 +274,7 @@ export const desktopReadOnlyRoutes=Object.freeze([
  "/quotations",
  "/shifts",
  "/shifts/current",
+ "/shifts/current/cash",
  "/reports/sales",
  "/ars/purchases/:id/receipts",
  "/ars/purchases/:id/receipts/:batchId/document",

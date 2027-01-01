@@ -56,7 +56,7 @@ export function CustomerLedgerPanel({ allowShare=false, repaymentsOnly, settings
     return <section id="ars-customer-ledger" className="rounded-xl border border-red-200 bg-white p-4" role="alert">
       <h3 className="font-bold text-red-800">Customer statement cannot be verified</h3>
       <p className="mt-2 text-sm text-red-700">{outcome.error}</p>
-      <p className="mt-2 text-xs text-slate-600">The stored outstanding balance has not been changed. Please have a manager reconcile this account.</p>
+      <p className="mt-2 text-xs text-slate-600">The recorded balance has not been changed. Please have a manager reconcile this account.</p>
     </section>;
   }
 
@@ -105,7 +105,7 @@ export function CustomerLedgerPanel({ allowShare=false, repaymentsOnly, settings
       Earlier activity may be missing. This is not a confirmed opening invoice or payment.
     </div>}
     {!ledger.hasOpeningDifference && <p className="mt-3 text-xs font-semibold text-emerald-700">
-      Recorded credit movements reconcile to the stored outstanding balance.
+      Recorded credit movements reconcile to the recorded balance.
     </p>}
     <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
       <div className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-600">Opening difference</p><strong>{money(ledger.openingBalance)}</strong></div>

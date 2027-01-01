@@ -1,3 +1,8 @@
+import {WorkflowContext} from './components/WorkflowLinks';
+import {tasks,allowedTask,type Task,type TaskRequest,type TaskDetails} from './utils/workflowTasks';
+import {FinderContext,ShopFinder} from './components/ShopFinder';
+import {Search as ShopSearch} from 'lucide-react';
+import type {Destination,FindMode} from './utils/shopFinder';
 import {setDesktopWritesPaused} from './utils/pendingWrites.mjs';
 import {readArsPdf} from './utils/verifiedPdf';
 import {WorkspaceNavigation} from './components/WorkspaceNavigation';
@@ -52,9 +57,9 @@ import { Product, Supplier, Customer, Employee, SalesTransaction, PurchaseOrder,
 
 type AppTab = 'dashboard' | 'pos' | 'products' | 'inventory' | 'purchases' | 'imports' | 'shipments' | 'warehouse-receiving' | 'partners' | 'customers' | 'staff' | 'payroll' | 'reports' | 'quotations' | 'shifts' | 'accounting' | 'company-profile' | 'backup-recovery' | 'software-update' | 'db-admin' | 'calculators' | 'my-collections' | 'register' | 'outstandings' | 'customer-outstandings';
 const workspaceNames: Record<AppTab,string> = {
-  dashboard: 'Dashboard', pos: 'Billing & Invoices', products: 'Product Catalog',
+  dashboard: 'Home', pos: 'Billing & Invoices', products: 'Product Catalog',
   inventory: 'Stock Management', purchases: 'Suppliers & Purchasing', imports: 'Import Landed Costs', shipments: 'Import Shipments', 'warehouse-receiving': 'Warehouse Receiving', partners: 'Partner Capital',
-  'my-collections': 'My Collections', register:'Manual Entry Center', outstandings:'Outstanding balances', 'customer-outstandings':'Customer Outstandings', customers: 'Customers', staff: 'Staff', payroll: 'Payroll', reports: 'Reports & Analytics',
+  'my-collections': 'My Collections', register:'Manual Entry Center', outstandings:'Bills & Payments', 'customer-outstandings':'Customer Outstandings', customers: 'Customers', staff: 'Staff', payroll: 'Payroll', reports: 'Reports & Analytics',
   quotations: 'Quotations', shifts: 'Cash Shifts',
   accounting: 'Accounting', 'company-profile': 'Company Profile', 'backup-recovery': 'Backup & Recovery', 'software-update': 'Software Update', 'db-admin': 'System Administration', calculators: 'Calculators',
 };
@@ -74,10 +79,12 @@ const permittedTabs = (role: Role, user?:AuthUser): AppTab[] => {
 export default function App() {
   const [estimateDraft, setEstimateDraft] = useState<EstimateDraft | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
+  const [priceTarget,setPriceTarget]=useState<{id:string;mode:string;scope:string;shop:string}>();
+  useEffect(()=>{if(activeTab!=='products')setPriceTarget(undefined);},[activeTab]);
   const [invoiceBuyer,setInvoiceBuyer]=useState<{id:string;scope:string}>();
   useEffect(()=>{if(activeTab!=='pos')setInvoiceBuyer(undefined);},[activeTab]);
-  const [outstandingCollection,setOutstandingCollection]=useState<{customerId:string;invoiceId:string}|undefined>();
-  useEffect(()=>{if(activeTab!=='customers'&&activeTab!=='outstandings')setOutstandingCollection(undefined);},[activeTab]);
+  const [outstandingCollection,setOutstandingCollection]=useState<{customerId:string;invoiceId:string;scope:string;source:AppTab}|undefined>();
+  useEffect(()=>{if(activeTab!=='customers')setOutstandingCollection(undefined);},[activeTab]);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const menuButton=React.useRef<HTMLButtonElement>(null);
   const closeMenu=()=>{
@@ -411,6 +418,97 @@ export default function App() {
   const trailScope=JSON.stringify([hydrationScope,taxConfig.activeShopId]);
   const [trail,setTrail]=useState<{scope:string;tabs:AppTab[]}>({scope:'',tabs:[]});
   const allowed=authUser?permittedTabs(authUser.role,authUser):[];
+  const [finder,setFinder]=useState<{scope:string;mode:FindMode;id?:string}>();
+  const [stockJob,setStockJob]=useState<{scope:string;productId:string;kind:'Stock count'|'Damage'}>();
+  useEffect(()=>{if(activeTab!=='register')setStockJob(undefined);},[activeTab,trailScope]);
+  const [jump,setJump]=useState<Destination & {scope:string}>();
+  const canFind=workspaceReady&&!billingPaused&&!registrationGuide&&!isSidebarOpen&&!!sessionToken;
+  useEffect(()=>{setFinder(undefined);setJump(undefined);},[trailScope]);
+  useEffect(()=>{setFinder(undefined);setJump(prev=>prev?.tab===activeTab?prev:undefined);},[activeTab]);
+  useEffect(()=>{if(!canFind)setFinder(undefined);},[canFind]);
+  const openFinder=(mode:FindMode,id?:string)=>{
+    if(!canFind||finder||(!id&&document.querySelector('[aria-modal="true"],dialog[open]')))return;
+    setFinder({scope:trailScope,mode,id});
+  };
+  useEffect(()=>{
+    const key=(e:KeyboardEvent)=>{
+      if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='k'&&!e.isComposing&&!e.defaultPrevented&&canFind){
+        e.preventDefault();
+        if(!e.repeat)openFinder('all');
+      }
+    };
+    window.addEventListener('keydown',key);
+    return ()=>window.removeEventListener('keydown',key);
+  },[canFind,trailScope,finder]);
+  const filters=React.useMemo(()=>new Map<string,unknown>(),[trailScope]);
+  const [taskRequest,setTaskRequest]=useState<TaskRequest&{scope:string}>();
+  useEffect(()=>{setTaskRequest(old=>old&&old.scope===trailScope&&tasks[old.task][0]===activeTab?old:undefined);},[trailScope,activeTab]);
+  const openTask=(task:Task,orderId?:string,details?:TaskDetails)=>{
+    if(!canFind||!allowedTask(task,allowed))return;
+    if(task==='receive'){openFinder('payment');return;}
+    const tab=tasks[task][0];
+    if(orderId&&!purchaseOrders.some(p=>p.id===orderId&&p.shopId===taxConfig.activeShopId))return;
+    requestNavigation(()=>{
+      setTaskRequest({...details,task,orderId,scope:trailScope});
+      setActiveTab(tab);
+    });
+  };
+  const [returnRequest,setReturnRequest]=useState<{scope:string;source:AppTab}>();
+  useEffect(()=>{
+    if(!returnRequest)return;
+    if(activeTab!=='customers'||returnRequest.scope!==trailScope||!allowed.includes(returnRequest.source)){
+      setReturnRequest(undefined);return;
+    }
+    // Allow the payment dialog and its recovery journal to finish closing.
+    let attempts=0;
+    const timer=setInterval(()=>{
+      if(++attempts>15||navigationLock.current||document.querySelector('dialog[open],[aria-modal="true"]')){
+        clearInterval(timer);setReturnRequest(undefined);return;
+      }
+      if(desktopCloseBridge().inspectNavigation()!=='clean')return;
+      clearInterval(timer);setReturnRequest(undefined);
+      navigateToTab(returnRequest.source);
+    },80);
+    return ()=>clearInterval(timer);
+  },[returnRequest,activeTab,trailScope]);
+  const collectFromList=(customerId:string,invoiceId:string)=>{
+    if(!allowed.includes('customers')||!['customer-outstandings','outstandings'].includes(activeTab))return;
+    requestNavigation(()=>{
+      setOutstandingCollection({customerId,invoiceId,scope:trailScope,source:activeTab});
+      setActiveTab('customers');
+    });
+  };
+  const openStock=(id:string)=>{
+    if(!canFind||!allowed.includes('inventory')||!products.some(p=>p.shopId===taxConfig.activeShopId&&p.id===id))return;
+    requestNavigation(()=>{
+      setJump({tab:'inventory',id,scope:trailScope});
+      setActiveTab('inventory');
+    });
+  };
+  const goFromFinder=(name:string,target?:Destination)=>{
+    if(name.startsWith('task/')&&finder?.scope===trailScope){
+      const task=name.slice(5);
+      setFinder(undefined);
+      if(allowedTask(task,allowed)){
+        if(task==='receive')setFinder({scope:trailScope,mode:'payment'});
+        else openTask(task);
+      }
+      return;
+    }
+    const tab=name as AppTab;
+    if(!allowed.includes(tab)||!canFind||finder?.scope!==trailScope)return;
+    setFinder(undefined);
+    if(!target){if(tab!==activeTab)requestNavigation(()=>setActiveTab(tab));return;}
+    if(target.tab!==tab)return;
+    if(target.tab==='inventory'){openStock(target.id);return;}
+    const records=customers;
+    if(!records.some(r=>r.shopId===taxConfig.activeShopId&&r.id===target.id))return;
+    requestNavigation(()=>{
+      setOutstandingCollection(undefined);
+      setJump({...target,scope:trailScope});
+      setActiveTab(tab);
+    });
+  };
   const backTab=backDestination(trail.scope===trailScope?trail.tabs:[],activeTab,allowed) as AppTab|null;
   const workspaceScroll=React.useRef<HTMLElement|null>(null);
   const lastWorkspace=React.useRef(activeTab);
@@ -925,6 +1023,9 @@ export default function App() {
     });
     if (!res.ok) {
       const err = await res.json();
+      if(res.status===409&&payload.requestId&&err.rejectedPaymentId==='spay-'+payload.requestId){
+        throw Object.assign(new Error(err.error||'Payment was rejected.'),{rejectedRequestId:payload.requestId});
+      }
       throw new Error(err.error || 'Failed to record supplier payment');
     }
     try{await handleRefreshDb();}catch{/* confirmed payment must not be resubmitted after refresh failure */}
@@ -949,6 +1050,9 @@ export default function App() {
     });
     if (!res.ok) {
       const err = await res.json();
+      if(res.status===409&&payload.requestId&&err.rejectedPaymentId==='cpay-'+payload.requestId){
+        throw Object.assign(new Error(err.error||'Payment was rejected.'),{rejectedRequestId:payload.requestId});
+      }
       throw new Error(err.error || 'Failed to record customer payment');
     }
     const {payment}=await res.json() as {payment:CustomerCreditPayment};
@@ -1684,6 +1788,11 @@ export default function App() {
   return (
     <div className="ars-workspace-shell h-screen w-full flex flex-col md:flex-row bg-[#f3f6fb] text-slate-800 antialiased font-sans overflow-hidden relative">
       <NotificationCenter />
+      {canFind&&finder?.scope===trailScope&&<ShopFinder shop={recoveryShop} shopName={businessName} token={sessionToken}
+        allowed={allowed} names={workspaceNames} transactions={transactions} orders={purchaseOrders} quotes={quotations}
+        openRecord={(task,id,reference)=>{setFinder(undefined);openTask(task,task==='purchase'?id:undefined,{reference});}} customers={customers} products={products}
+        onReturnRefresh={allowed.includes('register')&&activeTab!=='pos'?handleRefreshDb:undefined}
+        mode={finder.mode} initialId={finder.id} close={()=>setFinder(undefined)} go={goFromFinder}/>}
       {navigationRequest&&navigationRequest.scope===navigationScope&&<UnsavedEditorDialog title="Save your invoice draft?" description="Save the current work as an editable draft before leaving, discard only the unrecorded changes, or keep editing. Saving a draft does not issue an invoice or post stock or money." saveLabel="Save draft and continue" onDecision={settleNavigation}/>}
       {/* Mobile Header Bar */}
       <header className="md:hidden h-16 bg-[#101d32] text-white flex items-center justify-between px-4 border-b border-white/10 shrink-0 z-40 shadow-sm">
@@ -1757,6 +1866,9 @@ export default function App() {
                 destination={backTab?workspaceNames[backTab]:undefined}
                 onBack={()=>{if(backTab)navigateToTab(backTab);}}/>
             </div>
+            <button type="button" disabled={!canFind} onClick={()=>openFinder('all')} className="ars-lookup" aria-label="Search shop" aria-keyshortcuts="Control+k Meta+k">
+              <ShopSearch size={16}/><span>Search this shop</span><kbd>Ctrl K</kbd>
+            </button>
             <div className="flex max-w-full flex-wrap items-center gap-2">
               {['localhost','127.0.0.1'].includes(window.location.hostname)&&(
                 <span role="status" className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700" title="Local database readiness; does not authorize a transaction">
@@ -1765,10 +1877,9 @@ export default function App() {
                 </span>
               )}
               {desktopUpdate&&currentRole==='Super Admin'&&<button type="button" onClick={()=>navigateToTab('software-update')} className="rounded-lg bg-blue-50 border border-blue-200 px-2 py-1.5 text-xs font-bold text-blue-900">Update {desktopUpdate} available</button>}
-              <span className="hidden xl:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600"><Store className="h-4 w-4 text-amber-600" /> <span className="max-w-[170px] truncate">{businessName}</span></span>
-              {(['Super Admin', 'Store Manager', 'Cashier'] as Role[]).includes(currentRole) && (
-                <button type="button" disabled={!workspaceReady||billingPaused} onClick={() => { if(activeTab==='pos')window.dispatchEvent(new Event('ars:new-invoice'));else navigateToTab('pos'); }} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-amber-300 transition shadow-sm disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600">
-                  <Bolt className="h-4 w-4" /> {billingPaused ? 'Billing paused' : <><span className="hidden sm:inline">{activeTab==='pos'?'New Invoice':'Open Billing'}</span><span className="sm:hidden">Invoice</span></>}
+              {activeTab!=='pos'&&activeTab!=='dashboard'&&(['Super Admin', 'Store Manager', 'Cashier'] as Role[]).includes(currentRole) && (
+                <button type="button" disabled={!workspaceReady||billingPaused} onClick={()=>navigateToTab('pos')} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-amber-300 transition shadow-sm disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600">
+                  <Bolt className="h-4 w-4" /> {billingPaused ? 'Billing paused' : <><span className="hidden sm:inline">Open Billing</span><span className="sm:hidden">Invoice</span></>}
                 </button>
               )}
             </div>
@@ -1794,6 +1905,8 @@ export default function App() {
               navigation={{tab:activeTab,allowed,enabled:sessionToken!==recoverySession&&!registrationGuide,
                 select:tab=>{if(allowed.includes(tab as AppTab))setActiveTab(tab as AppTab);}}}
               drive={currentRole==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!authUser.allowedShopIds?.length&&activeTab!=='backup-recovery'&&sessionToken&&<DriveSummary token={sessionToken} open={()=>navigateToTab('backup-recovery')}/>}>
+            <WorkflowContext.Provider key={trailScope} value={{allowed,tab:activeTab,filters,openStock,open:openTask,request:taskRequest?.scope===trailScope?taskRequest:undefined}}>
+            <FinderContext.Provider value={canFind?openFinder:null}>
             <Suspense
               fallback={
                 <div className="flex min-h-[24rem] flex-col items-center justify-center space-y-4 rounded-3xl border border-slate-200 bg-white/70">
@@ -1803,7 +1916,8 @@ export default function App() {
               }
             >
               {activeTab === 'dashboard' && (
-                <DashboardView
+                <DashboardView key={trailScope} authToken={sessionToken}
+                  shop={recoveryShop} orders={purchaseOrders} owner={authUser.email} role={currentRole}
                   customerCreditPayments={customerCreditPayments}
                   products={products}
                   transactions={transactions}
@@ -1819,6 +1933,12 @@ export default function App() {
 
               {activeTab === 'pos' && (
                 <POSView
+                  onSetPrice={!billingPaused&&allowed.includes('products')&&['Super Admin','Store Manager'].includes(currentRole)
+                    ?(id,mode)=>requestNavigation(()=>{
+                      const shop=taxConfig.activeShopId;
+                      if(!shop||!products.some(p=>p.shopId===shop&&p.id===id))return;
+                      setPriceTarget({id,mode,scope:hydrationScope,shop});setActiveTab('products');
+                    }):undefined}
                   requestedBuyer={invoiceBuyer?.scope===hydrationScope?invoiceBuyer.id:undefined}
                   billingPaused={billingPaused}
                   pauseGeneration={pauseGeneration}
@@ -1837,6 +1957,7 @@ export default function App() {
 
               {activeTab === 'products' && (
                 <ProductManagementView
+                  priceTarget={priceTarget?.scope===hydrationScope&&priceTarget.shop===taxConfig.activeShopId?priceTarget:undefined}
                   products={products}
                   currentRole={currentRole}
                   taxConfig={taxConfig}
@@ -1851,6 +1972,11 @@ export default function App() {
 
               {activeTab === 'inventory' && (
                 <InventoryView
+                  recordStock={allowed.includes('register')?(productId,kind)=>requestNavigation(()=>{
+                    if(!products.some(item=>item.shopId===recoveryShop&&item.id===productId&&item.status!=='Inactive'))return;
+                    setStockJob({scope:trailScope,productId,kind});setActiveTab('register');
+                  }):undefined}
+                  focusProduct={jump?.scope===trailScope&&jump.tab==='inventory'?jump:undefined}
                   taxConfig={taxConfig}
                   products={products}
                   stockLogs={stockLogs}
@@ -1882,12 +2008,12 @@ export default function App() {
               )}
 
               {activeTab === 'imports' && ['Super Admin', 'Store Manager'].includes(currentRole) && (
-                <ImportCostPlanner authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} />
+                <ImportCostPlanner orders={purchaseOrders} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} />
               )}
 
               {(activeTab === 'shipments' || activeTab === 'warehouse-receiving') &&
                 ['Super Admin','Store Manager','Inventory Staff'].includes(currentRole) && (
-                  <ImportShipmentView
+                  <ImportShipmentView key={activeTab}
                   taxConfig={taxConfig}
                     mode={activeTab === 'shipments' ? 'shipments' : 'receiving'}
                     authToken={sessionToken}
@@ -1905,15 +2031,20 @@ export default function App() {
 
               {activeTab === 'my-collections' && currentRole === 'Cashier' && <MyCollectionsView owner={authUser.email} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} onOpenCustomers={()=>navigateToTab('customers')} />}
               {activeTab === 'payroll' && currentRole === 'Super Admin' && <PayrollPreparationPanel authToken={sessionToken} owner={authUser.email} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} employees={employees}/>}
-              {activeTab==='register' && ['Super Admin','Store Manager'].includes(currentRole) && <ShopRegister key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} products={products} transactions={transactions} onRefresh={handleRefreshDb} navigate={navigateToTab}/>}
-              {activeTab==='outstandings' && ['Super Admin','Store Manager'].includes(currentRole) && <OutstandingsView key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} role={currentRole} customers={customers} owner={authUser.email} transactions={transactions} purchaseOrders={purchaseOrders} payments={customerCreditPayments} onRefresh={handleRefreshDb} onCollect={(customerId,invoiceId)=>{requestNavigation(()=>{setOutstandingCollection({customerId,invoiceId});setActiveTab('customers');});}}/>}
-              {activeTab==='customer-outstandings' && ['Super Admin','Store Manager'].includes(currentRole) && <CustomerBalances key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} role={currentRole} customers={customers} transactions={transactions} payments={customerCreditPayments} onRefresh={handleRefreshDb} onCollect={(customerId,invoiceId)=>{requestNavigation(()=>{setOutstandingCollection({customerId,invoiceId});setActiveTab('customers');});}}/>}
+              {activeTab==='register' && ['Super Admin','Store Manager'].includes(currentRole) && <ShopRegister stockJob={stockJob?.scope===trailScope?stockJob:undefined} key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} products={products} transactions={transactions} onRefresh={handleRefreshDb} navigate={navigateToTab}/>}
+              {activeTab==='outstandings' && ['Super Admin','Store Manager'].includes(currentRole) && <OutstandingsView key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} role={currentRole} customers={customers} owner={authUser.email} transactions={transactions} purchaseOrders={purchaseOrders} payments={customerCreditPayments} onRefresh={handleRefreshDb} onCollect={collectFromList}/>}
+              {activeTab==='customer-outstandings' && ['Super Admin','Store Manager'].includes(currentRole) && <CustomerBalances key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} role={currentRole} customers={customers} transactions={transactions} payments={customerCreditPayments} onRefresh={handleRefreshDb} onCollect={collectFromList}/>}
               {(activeTab === 'customers' || activeTab === 'staff') && (
                 <CustomerEmployeeView
                   onInvoiceFor={activeTab==='customers'&&!billingPaused&&allowed.includes('pos')?id=>requestNavigation(()=>{setInvoiceBuyer({id,scope:hydrationScope});setActiveTab('pos');}):undefined}
                   taxConfig={taxConfig}
                   key={JSON.stringify([activeTab,authUser.email,currentRole,authUser.scopedShopId,selectedShopId,taxConfig.activeShopId])}
-                  initialCollection={activeTab==='customers'?outstandingCollection:undefined}
+                  focusCustomer={jump?.scope===trailScope&&jump.tab==='customers'?jump:undefined}
+                  initialCollection={activeTab==='customers'&&outstandingCollection?.scope===trailScope?outstandingCollection:undefined}
+                  onCollectionFinished={outstandingCollection?.scope===trailScope?()=>{
+                    setOutstandingCollection(undefined);
+                    setReturnRequest({source:outstandingCollection.source,scope:trailScope});
+                  }:undefined}
                   viewMode={activeTab === 'customers' ? 'customers' : 'employees'}
                   customers={customers}
                   employees={employees}
@@ -1935,7 +2066,7 @@ export default function App() {
               )}
 
               {activeTab === 'reports' && (
-                <ReportsView
+                <ReportsView financial={allowed.includes('accounting')}
                   customerCreditPayments={customerCreditPayments}
                   taxConfig={taxConfig}
                   transactions={transactions}
@@ -1979,6 +2110,7 @@ export default function App() {
                   onFinancialRefresh={handleRefreshDb}
                   financialShopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'}
                   key={activeTab}
+                  onSwitchView={view=>navigateToTab(view==='settings'?'company-profile':'accounting')}
                   initialView={activeTab === 'company-profile' ? 'settings' : 'accounting'}
                   transactions={transactions}
                   purchaseOrders={purchaseOrders}
@@ -2015,6 +2147,8 @@ export default function App() {
                 />
               )}
             </Suspense>
+            </FinderContext.Provider>
+            </WorkflowContext.Provider>
             </WorkRecovery>
             </div>
           </div>

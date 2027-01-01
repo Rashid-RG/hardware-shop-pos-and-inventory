@@ -19,7 +19,7 @@ export default function OutstandingPlanningPanel({asOf,bills,accounts,customers,
   useWorkCopy('Collection plan',!hasPaymentEditor,{customerId,amount},d=>{
     if(d.customerId&&!customers.some(x=>x.id===d.customerId))return false;
     setCustomerId(d.customerId);setAmount(d.amount);
-  });
+  },false,!!(amount));
 
  const account=accounts.find(a=>a.id===customerId),customer=customers.find(c=>c.id===customerId),valid=!!account&&!account.requires_review&&account.difference===0&&account.unallocated_payments===0;
  const rows=valid?bills.filter(b=>b.customer_id===customerId&&b.outstanding>0&&b.bucket!=='Review'):[],total=Math.round(rows.reduce((n,b)=>n+b.outstanding,0)*100)/100;

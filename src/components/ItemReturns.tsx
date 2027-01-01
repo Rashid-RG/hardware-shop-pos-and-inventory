@@ -3,7 +3,7 @@ import {createPortal} from 'react-dom';
 import type {SalesTransaction} from '../types';
 import {reportDay} from '../utils/reporting';
 
-type Props={key?:string;token:string;shopId:string;invoices:SalesTransaction[];onRefresh:()=>unknown;single?:boolean};
+type Props={launch?:object;key?:string;token:string;shopId:string;invoices:SalesTransaction[];onRefresh:()=>unknown;single?:boolean};
 type Row={lineIndex:number;name:string;variant?:string;unit?:string;factor:number;sold:number;returned:number};
 type Entry={id:string;day:string;reason:string;total:number;damaged:number;refund:number;reduction:number};
 type Detail={invoice:string;day:string;posted:boolean;status:string;lines:Row[];history:Entry[]|null};
@@ -14,8 +14,9 @@ const btn='rounded-lg border bg-white px-4 py-2 text-sm font-semibold text-slate
 const primary='rounded-lg bg-amber-400 px-4 py-2 text-sm font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-50';
 const field='w-full rounded-lg border border-slate-300 bg-white p-2 text-sm text-slate-900';
 const max=(r:Row)=>r.sold*r.factor-r.returned;
-export function ItemReturns({token,shopId,invoices,onRefresh,single}:Props){
+export function ItemReturns({launch,token,shopId,invoices,onRefresh,single}:Props){
  const [opened,open]=useState(false);
+ useEffect(()=>{if(launch)open(true);},[launch]);
  const [search,find]=useState('');
  const [selected,select]=useState('');
  const [detail,setDetail]=useState<Detail>();

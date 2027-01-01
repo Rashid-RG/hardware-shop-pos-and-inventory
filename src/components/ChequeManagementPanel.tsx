@@ -1,3 +1,4 @@
+import {useTask} from './WorkflowLinks';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {matchesChequeRequest,savedChequeId,type ChequeRecord} from '../utils/chequeRequest';
 import {useWorkCopy} from './WorkRecovery';
@@ -35,6 +36,10 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
   const [version,setVersion]=useState(0);
   const [filter,setFilter]=useState('All');
   const [search,setSearch]=useState('');
+ const registerRequest=useTask();
+ useEffect(()=>{
+   if(registerRequest?.task==='incoming'){setSearch(registerRequest.reference||'');setFilter(registerRequest.status||'All');}
+ },[registerRequest]);
   const [mode,setMode]=useState('');
   const [selected,setSelected]=useState<Cheque|null>(null);
   const [customerId,setCustomerId]=useState('');

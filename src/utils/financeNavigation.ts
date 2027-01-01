@@ -12,8 +12,8 @@ const groups:FinanceGroup[]=[
   {id:'suppliercheques',label:'Supplier cheques',access:'manager'},
   {id:'reconcile',label:'Reconciliation',access:'manager'}]},
  {id:'credit',label:'Credit accounts',description:'Customer and supplier balances',items:[
-  {id:'receivables',label:'Receivables',access:'manager'},
-  {id:'payables',label:'Supplier payables',access:'manager'}]},
+  {id:'receivables',label:'What customers owe',access:'manager'},
+  {id:'payables',label:'What we owe suppliers',access:'manager'}]},
  {id:'team',label:'Sales team',description:'Representative access and cash',items:[
   {id:'logins',label:'Representative logins',access:'admin'},
   {id:'handover',label:'Cash handovers',access:'manager-owner'},
