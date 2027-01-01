@@ -1,3 +1,4 @@
+import { validatePackagingSetup } from '../src/utils/productPacks';
 import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { previewLegacyPackaging } from '../src/utils/legacyPackagingConversion';
@@ -52,6 +53,13 @@ export function parsePackagingDraft(raw: unknown): SharedStockUnits {
   return config;
 }
 
+// Keep the original parser for saved stock, backups and price-only edits.
+export function parseNewPackaging(raw: unknown): SharedStockUnits {
+  const config = parsePackagingDraft(raw);
+  validatePackagingSetup(config);
+  return config;
+}
+
 export async function getPackagingDraft(pool: Pool, shopId: string, productId: string) {
   const result = await pool.query(`SELECT COALESCE(p.shared_stock_units,d.configuration) AS configuration FROM products p
     LEFT JOIN ars_packaging_drafts d ON d.product_id=p.id AND d.shop_id=p.shop_id
@@ -61,7 +69,7 @@ export async function getPackagingDraft(pool: Pool, shopId: string, productId: s
 }
 
 export async function savePackagingDraft(pool: Pool, shopId: string, productId: string, actor: string, raw: unknown) {
-  const config = parsePackagingDraft(raw);
+  const config = parseNewPackaging(raw);
   const client=await pool.connect();
   try {
     await client.query('BEGIN');
@@ -103,7 +111,7 @@ export async function checkPackagingActivation(pool: Pool | PoolClient, shopId: 
   if (row.has_sales || row.has_purchases || row.has_stock_history || row.has_quotes) reasons.push('Existing transaction or stock history requires manual reconciliation.');
   if (!row.configuration) reasons.push('Save a packaging draft first.');
   else {
-    try { const config=parsePackagingDraft(row.configuration);
+    try { const config=parseNewPackaging(row.configuration);
       if (config.units.filter(u=>u.baseUnits===1).length!==1) reasons.push('Exactly one base selling unit is required.');
     } catch { reasons.push('Packaging configuration is invalid.'); }
   }
@@ -122,7 +130,7 @@ export async function activatePackaging(pool: Pool, shopId: string, productId: s
     const draft=await client.query('SELECT configuration FROM ars_packaging_drafts WHERE product_id=$1 AND shop_id=$2 FOR UPDATE',[productId,shopId]);
     const eligibility=await checkPackagingActivation(client,shopId,productId);
     if (!eligibility.eligible || !draft.rowCount) throw new Error(eligibility.reasons.join(' ') || 'Packaging draft required.');
-    const config=parsePackagingDraft(draft.rows[0].configuration);
+    const config=parseNewPackaging(draft.rows[0].configuration);
     await client.query('UPDATE products SET shared_stock_units=$1::jsonb,updated_at=NOW(),selling_price=$4,wholesale_price=$5,dealer_price=$6 WHERE id=$2 AND shop_id=$3',[JSON.stringify(config),productId,shopId,config.units.find(u=>u.baseUnits===1)!.sellingPrice,config.units.find(u=>u.baseUnits===1)!.wholesalePrice||0,config.units.find(u=>u.baseUnits===1)!.dealerPrice||0]);
     await client.query(`INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details)
       VALUES($1,$2,NOW(),$3,$4,'Activated Shared Stock',$5)`,
@@ -140,7 +148,7 @@ export async function updatePackagingPrices(pool: Pool, shopId: string, productI
   const canonical=(config:SharedStockUnits)=>JSON.stringify({baseUnit:config.baseUnit,units:[...config.units].sort((a,b)=>a.id.localeCompare(b.id))});
   const structure=(config:SharedStockUnits)=>canonical({...config,units:config.units.map(u=>({id:u.id,label:u.label,baseUnits:u.baseUnits,sellingPrice:0}))});
   if(structure(before)!==structure(after))throw new Error('Only selling prices may be changed.');
-  if(after.units.some(u=>u.sellingPrice>9999999999.99 || Math.abs(u.sellingPrice*100-Math.round(u.sellingPrice*100))>0.00001))throw new Error('Prices must fit the currency range and have at most two decimal places.');
+  if(after.units.some(u=>u.sellingPrice<=0 || u.sellingPrice>9999999999.99 || Math.abs(u.sellingPrice*100-Math.round(u.sellingPrice*100))>0.00001))throw new Error('Prices must be positive, fit the currency range and have at most two decimal places.');
   const client=await pool.connect();
   try{
     await client.query('BEGIN');
@@ -163,7 +171,7 @@ export async function convertLegacyPackaging(pool: Pool, shopId: string, product
   if(!sharedStockActivationEnabled())throw Error('Shared-stock conversion is disabled.');
   if(!['Super Admin','Store Manager'].includes(role)||request.confirmed!==true)throw Error('Manager confirmation required.');
   if(typeof request.legacyUnitId!=='string')throw Error('Select the current stock unit.');
-  const config=parsePackagingDraft(request.configuration);
+  const config=parseNewPackaging(request.configuration);
   const expected=request.expected as Record<string,unknown>|null;
   if(!expected || typeof expected!=='object')throw Error('Current inventory snapshot required.');
   const client=await pool.connect();
@@ -191,7 +199,7 @@ export async function convertLegacyPackaging(pool: Pool, shopId: string, product
     const snapshot={quantity:Number(p.quantity),reorderLevel:Number(p.reorder_level),costPrice:Number(p.cost_price),sellingPrice:Number(p.selling_price)};
     if(Object.entries(snapshot).some(([key,value])=>expected[key]!==value))throw Error('Product stock or prices changed. Reload before conversion.');
     const draft=await client.query('SELECT configuration FROM ars_packaging_drafts WHERE product_id=$1 AND shop_id=$2 FOR UPDATE',[productId,shopId]);
-    if(!draft.rowCount||JSON.stringify(parsePackagingDraft(draft.rows[0].configuration))!==JSON.stringify(config))throw Error('Save the current packaging draft before conversion.');
+    if(!draft.rowCount||JSON.stringify(parseNewPackaging(draft.rows[0].configuration))!==JSON.stringify(config))throw Error('Save the current packaging draft before conversion.');
     const preview=previewLegacyPackaging({...snapshot,legacyUnitId:request.legacyUnitId,configuration:config});
     if(!preview.eligible)throw Error(preview.reasons.join(' '));
     const historical=await listLegacyInvoiceLines(client,shopId,productId);

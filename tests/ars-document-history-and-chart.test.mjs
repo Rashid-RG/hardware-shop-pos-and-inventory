@@ -18,8 +18,10 @@ test('historical invoice tax display uses saved tax rather than current rate',()
  assert.match(pdf,/\['Tax \(saved amount\)', formatMoney\(tx.tax \|\| 0\)\]/);
  assert.doesNotMatch(pdf,/contact\?\.taxRate|taxRate\.toFixed|taxRate\.toLocaleString/);
  assert.match(pdf,/Number\(tx.tax \|\| 0\) > 0 && company\?\.vatRegistrationNo/);
- assert.match(pos,/<span>Tax \(saved amount\)<\/span>/);
- assert.match(pos,/receiptModel.tax.toFixed\(2\)/);
+ const preview=read('src/components/SavedInvoice.tsx');
+ assert.match(pos,/<SavedInvoice tx=\{receiptModel\}/);
+ assert.match(preview,/<dt>Tax \(saved amount\)<\/dt><dd>\{rupees\(tx.tax\)\}/);
+ assert.doesNotMatch(preview,/taxConfig|taxRate/);
  assert.match(pos,/invoiceTotals\(subtotal, taxConfig.taxRate, cashDiscount\)/);
 });
 test('receipt separates the current customer account from immutable issue-time amounts',()=>{

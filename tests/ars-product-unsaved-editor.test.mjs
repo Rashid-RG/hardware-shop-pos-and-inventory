@@ -6,7 +6,7 @@ const editor=read('src/components/ProductManagementView.tsx');
 const dialog=read('src/components/UnsavedEditorDialog.tsx');
 test('product draft snapshots include all editable fields and new sessions initialize a clean baseline',()=>{
  const snapshot=editor.match(/const editorSnapshot=JSON.stringify\(\{([^}]+)\}\)/)?.[1].split(',');
- for(const field of ['name','sku','barcode','internalCode','brand','category','costPrice','sellingPrice','quantity','reorderLevel','warranty','description','longDescription','status','location','imageUrl','variants','simpleProductAttributes','newProductMultipleUnits','newBoxFactor','newBoxPrice','newTierPrices','newBoxCount'])assert.ok(snapshot?.includes(field),field);
+ for(const field of ['name','sku','barcode','internalCode','brand','category','costPrice','sellingPrice','quantity','reorderLevel','warranty','description','longDescription','status','location','imageUrl','variants','simpleProductAttributes','newProductMultipleUnits','baseUnit','packs','newTierPrices'])assert.ok(snapshot?.includes(field),field);
  assert.ok(!snapshot.includes('productTab'));
  assert.match(editor,/useLayoutEffect\(\(\)=>\{\s*if\(isFormOpen\)setDraftBaseline\(editorSnapshot\);\s*\},\[editorSession,isFormOpen\]\)/);
  assert.equal((editor.match(/setEditorSession\(old=>old\+1\);setDraftBaseline\(null\)/g)||[]).length,2);

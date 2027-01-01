@@ -145,7 +145,7 @@ import { renderArsInvoicePdf } from './src/utils/arsInvoicePdf';
 import {receiptNumber} from './src/utils/receiptReference';
 import { renderArsPaymentReceiptPdf } from './src/utils/arsPaymentReceiptPdf';
 import { purchaseVariant } from './backend/purchaseVariant';
-import { parsePackagingDraft, initPackagingDrafts, activatePackaging, checkPackagingActivation, getPackagingDraft, savePackagingDraft, updatePackagingPrices, convertLegacyPackaging, listLegacyInvoiceLines, sharedStockActivationEnabled } from './backend/packagingDrafts';
+import { parseNewPackaging, parsePackagingDraft, initPackagingDrafts, activatePackaging, checkPackagingActivation, getPackagingDraft, savePackagingDraft, updatePackagingPrices, convertLegacyPackaging, listLegacyInvoiceLines, sharedStockActivationEnabled } from './backend/packagingDrafts';
 import { initSharedStockSchema } from './backend/sharedStock';
 import {parseRules,lineDiscount,paperEntry,measures,measuredLabel} from './src/utils/hardwareSales';
 import {recordPartialSalesReturn,ReturnRejected} from './backend/salesReturns';
@@ -7175,7 +7175,7 @@ app.post('/api/products', requireRole(['Super Admin', 'Store Manager', 'Inventor
       if(typeof req.body.quantity!=='number'||!Number.isSafeInteger(req.body.quantity)||req.body.quantity<0||req.body.quantity>2147483647||
          typeof req.body.costPrice!=='number'||!Number.isFinite(req.body.costPrice)||
          typeof req.body.sellingPrice!=='number'||!Number.isFinite(req.body.sellingPrice))throw Error('Enter valid opening stock and base prices.');
-      normalizedPayload.sharedStockUnits=parsePackagingDraft(req.body.sharedStockUnits);
+      normalizedPayload.sharedStockUnits=parseNewPackaging(req.body.sharedStockUnits);
     }catch(error){return res.status(400).json({error:(error as Error).message});}
   }
   if(!(normalizedPayload.sellingPrice>0)||normalizedPayload.variants?.some(v=>!(v.sellingPrice>0))||

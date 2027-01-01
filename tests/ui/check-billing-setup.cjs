@@ -107,7 +107,9 @@ async function fixture(){
  await wait('piece margin',()=>document.body.innerText.includes('25.00 · 11.11%'));
  root.render(h(Products,{...props,key:'new'}));
  (await wait('add product',()=>!q('[aria-label="Packaging units"]')&&q('#btn-add-product'))).click();
- choose(await wait('selling units',()=>Array.from(document.querySelectorAll('select')).find(s=>s.querySelector('option[value=multiple]'))),'multiple');
+ const stockUnit=await wait('stock unit',()=>Array.from(document.querySelectorAll('#ars-product-tab-quick select')).find(s=>s.textContent.includes('Carton')));
+ choose(stockUnit,'Piece');
+ (await wait('box option',()=>button('Box'))).click();
  await wait('new price table',()=>document.querySelectorAll('.ars-price-table input').length===6);
  const vault=await openVault(secret,localStorage);
  root.render(h(WorkRecovery,{token:'test',shop:'shop',navigation:{enabled:false,tab:'partners',allowed:['partners'],select:()=>{}}},

@@ -1,11 +1,9 @@
 import {ItemReturns} from './ItemReturns';
-import {readCheckoutPaymentSummary} from '../utils/mixedCheckout';
+import {SavedInvoice} from './SavedInvoice';
 import React,{createContext,useContext,useEffect,useRef,useState} from 'react';
 import {ArrowRight,Boxes,FileText,Search,UserRound,X,LayoutGrid,ArrowLeft} from 'lucide-react';
-import {findEntries,rupees,type FindMode,type Destination,type SearchRecord} from '../utils/shopFinder';
+import {findEntries,type FindMode,type Destination,type SearchRecord} from '../utils/shopFinder';
 import {readArsPdf} from '../utils/verifiedPdf';
-import {savedInvoiceLinePricing} from '../utils/invoiceTotals';
-import {reportDay} from '../utils/reporting';
 import type {SalesTransaction} from '../types';
 
 export const FinderContext=createContext<((mode:FindMode,id?:string)=>void)|null>(null);
@@ -127,7 +125,6 @@ export function ShopFinder(p:Props){
 }
 
 function SavedSale({tx,shop,token,busy,setBusy,onReturnRefresh}:{onReturnRefresh?:()=>unknown;tx:SalesTransaction;shop:string;token:string;busy:boolean;setBusy:(v:boolean)=>void}){
-  const paid=readCheckoutPaymentSummary(tx.wholesaleMeta?.checkoutPaymentSummary,tx.total);
   const [message,setMessage]=useState(''), lock=useRef(false);
   const controller=useRef<AbortController|null>(null);
   useEffect(()=>()=>controller.current?.abort(),[]);
@@ -158,17 +155,8 @@ function SavedSale({tx,shop,token,busy,setBusy,onReturnRefresh}:{onReturnRefresh
     }finally{clearTimeout(timeout);lock.current=false;setBusy(false);}
   }
   return <div className="p-4 overflow-auto text-sm space-y-4">
-    <div><strong>{tx.customerName||'Walk-in'}</strong><p>{reportDay(tx.date)} · {tx.paymentMethod} · {tx.status||'Recorded'} {tx.wholesaleMeta?.billingMode&&<span className="capitalize">· {tx.wholesaleMeta.billingMode}</span>}</p></div>
-    <div className="overflow-x-auto"><table className="w-full text-right tabular-nums"><thead><tr><th className="text-left">Item / unit</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead>
-      <tbody>{tx.items.map((item,i)=><tr key={i}><td className="text-left">{[item.productName,item.variantName,item.sellingUnitLabel||item.variantUnit].filter(Boolean).join(' · ')}</td>
-        <td>{item.quantity}</td><td>{rupees(item.sellingPrice)}</td><td>{rupees(savedInvoiceLinePricing(item,tx.wholesaleMeta?.lineMathVersion).lineTotal)}</td></tr>)}</tbody></table></div>
-    <div className="flex flex-wrap justify-between gap-2 text-base font-bold"><span>Original invoice total</span>{rupees(tx.total)}</div>
-    {paid&&<dl className="grid grid-cols-[1fr_auto] gap-1 text-sm tabular-nums">
-      <dt>Received at issue</dt><dd className="text-right">{rupees(paid.cash+paid.bankTransfer)}</dd>
-      <dt>Outstanding at issue</dt><dd className="text-right">{rupees(paid.outstandingAtIssue)}</dd>
-      {paid.pendingCheques>0&&<><dt>Included pending cheques</dt><dd className="text-right">{rupees(paid.pendingCheques)}</dd></>}
-    </dl>}
-    <p className="text-xs text-slate-600">Includes invoice charges, discounts and tax. Open the customer account for payments, returns and current outstandings.</p>
+    <SavedInvoice tx={tx}/>
+    <p className="text-xs text-slate-600">Open the customer account for payments, returns and current outstandings.</p>
     <div className="border-t pt-3 space-y-2">
       <button className="ars-primary" type="button" disabled={busy} onClick={copy}>{busy?'Preparing PDF…':'Download A4 PDF'}</button>
       {onReturnRefresh&&!busy&&tx.status==='Completed'&&<span className="ml-2"><ItemReturns token={token} shopId={shop} invoices={[tx]} single onRefresh={onReturnRefresh}/></span>}

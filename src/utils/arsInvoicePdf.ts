@@ -183,7 +183,7 @@ export const renderArsInvoicePdf = async (
     return Math.max(cy,ry)+9;
   };
   const hasDiscount=tx.items.some(i=>Number(i.discount||0)>0||Number(i.discountAmount||0)>0);
-  const cols=hasDiscount?[left,46,114,225,310,341,367,438,498,right]:[left,46,128,256,361,393,421,494,right];
+  const cols=hasDiscount?[left,46,114,225,305,341,367,438,498,right]:[left,46,128,256,356,393,421,494,right];
   const headings=hasDiscount?['#','Product Code','Item Name','Description','U/M','Qty','Rate','Discount','Amount']:['#','Product Code','Item Name','Description','U/M','Qty','Rate','Amount'];
   const alignments:Align[]=hasDiscount?['center','left','left','left','center','center','right','right','right']:['center','left','left','left','center','center','right','right'];
   let tableTop=0,bodyStart=0;

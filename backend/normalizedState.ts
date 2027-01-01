@@ -155,7 +155,9 @@ export const reconstructNormalizedState = (results:QueryResult<any>[]): DBState 
   }
 
   const txItemsByTransaction = new Map<string, any[]>();
-  for (const row of txItemsRes.rows) {
+  // Both hydration queries read descending IDs. Checkout inserts lines in invoice order.
+  for (let i=txItemsRes.rows.length-1; i>=0; i--) {
+    const row=txItemsRes.rows[i];
     const group = txItemsByTransaction.get(row.transaction_id) || [];
     group.push(row);
     txItemsByTransaction.set(row.transaction_id, group);

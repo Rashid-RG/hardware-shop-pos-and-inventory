@@ -1,0 +1,105 @@
+import {openingSharedQuantity, validateSharedStock, type SharedStockUnits} from './unitConversion.ts';
+
+export const stockUnits = ['Piece','Pair','Box','Dozen','Carton'] as const;
+export type StockUnit = typeof stockUnits[number];
+export type PackDraft = {
+  label:StockUnit;
+  factor:string;
+  count:number;
+  retail:string;
+  wholesale:string;
+  dealer:string;
+};
+
+export function unitCount(count:number,unit:string) {
+  const plural = {Piece:'pieces',Pair:'pairs',Box:'boxes',Carton:'cartons'};
+  const label = count!==1 && Object.hasOwn(plural,unit) ? plural[unit as keyof typeof plural] : unit;
+  return count+' '+label;
+}
+
+export function packChoices(base:StockUnit):StockUnit[] {
+  if(base==='Piece')return ['Pair','Box','Dozen','Carton'];
+  if(base==='Pair')return ['Box','Dozen','Carton'];
+  if(base==='Dozen')return ['Box','Carton'];
+  return base==='Box'?['Carton']:[];
+}
+
+export function fixedFactor(unit:StockUnit) {
+  return unit==='Pair'?'2':unit==='Dozen'?'12':'';
+}
+
+const unitNames = new Map<string,StockUnit>([
+  ['piece','Piece'],['pieces','Piece'],['pc','Piece'],['pcs','Piece'],
+  ['pair','Pair'],['pairs','Pair'],['pr','Pair'],
+  ['box','Box'],['boxes','Box'],
+  ['dozen','Dozen'],['dozens','Dozen'],['doz','Dozen'],['dz','Dozen'],
+  ['carton','Carton'],['cartons','Carton'],['ctn','Carton']
+]);
+
+function unitKey(label:string) {
+  const key=label.normalize('NFKC').trim().toLowerCase().replace(/\.$/,'');
+  return unitNames.get(key) ?? key;
+}
+
+export function prescribedSize(base:string,label:string):number | undefined {
+  const key=unitKey(label);
+  if(!key)return undefined;
+  if(key===unitKey(base))return 1;
+  if(key==='Pair'||key==='Dozen')return Number(fixedFactor(key));
+  return undefined;
+}
+
+// Validate only newly defined pack structures. Historical sales keep their recorded conversion.
+export function validatePackagingSetup(config:SharedStockUnits) {
+  validateSharedStock(config);
+  const base=unitKey(config.baseUnit);
+  const labels=new Set<string>();
+  const allowed=stockUnits.find(u=>u===base);
+  const choices=allowed?packChoices(allowed):undefined;
+  for(const unit of config.units){
+    const key=unitKey(unit.label);
+    if(!key||labels.has(key))throw Error('Enter a unique name for each selling unit.');
+    labels.add(key);
+    const known=stockUnits.find(u=>u===key);
+    if(choices&&known&&key!==base&&!choices.includes(known))
+      throw Error('Choose a smaller stock unit to sell by '+key+'.');
+    const size=prescribedSize(config.baseUnit,unit.label);
+    if(size!==undefined&&unit.baseUnits!==size)
+      throw Error(unit.label+' must contain '+unitCount(size,config.baseUnit)+'.');
+    if(unit.baseUnits>2147483647||(key!==base&&unit.baseUnits<2))
+      throw Error('Enter at least 2 whole stock units per '+unit.label+'.');
+    if(unit.sellingPrice<=0||unit.sellingPrice>1_000_000_000||Math.round(unit.sellingPrice*100)/100!==unit.sellingPrice)
+      throw Error('Enter a positive retail price with at most two decimals for '+unit.label+'.');
+  }
+  if(!labels.has(base))throw Error('Add the base stock unit as a selling unit.');
+}
+
+export function openingStock(base:StockUnit,quantity:number,packs:PackDraft[]) {
+  if(!stockUnits.includes(base)||!Number.isSafeInteger(quantity)||quantity<0||quantity>2147483647)
+    throw Error('Check the stock unit and opening quantity.');
+  const allowed = new Set(packChoices(base));
+  let total = quantity;
+  for(const pack of packs){
+    const fixed = fixedFactor(pack.label);
+    if(!allowed.delete(pack.label)||(fixed && pack.factor!==fixed)||Number(pack.factor)>2147483647)
+      throw Error('Check the selected units and pack sizes.');
+    total = openingSharedQuantity(pack.count,total,Number(pack.factor));
+  }
+  return total;
+}
+
+export function newStockConfig(base:StockUnit,retail:number,wholesale:string,dealer:string,packs:PackDraft[]):SharedStockUnits {
+  openingStock(base,0,packs);
+  function unit(label:StockUnit,baseUnits:number,sellingPrice:number,wholesale:string,dealer:string) {
+    if(!(sellingPrice>0))throw Error('Enter the retail price for '+label+'.');
+    return {id:crypto.randomUUID(),label,baseUnits,sellingPrice,
+      ...(wholesale.trim()?{wholesalePrice:Number(wholesale)}:{}),
+      ...(dealer.trim()?{dealerPrice:Number(dealer)}:{})};
+  }
+  const config = {baseUnit:base,units:[
+    unit(base,1,retail,wholesale,dealer),
+    ...packs.map(p=>unit(p.label,Number(p.factor),Number(p.retail),p.wholesale,p.dealer))
+  ]};
+  validatePackagingSetup(config);
+  return config;
+}

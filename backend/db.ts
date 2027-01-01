@@ -39,7 +39,7 @@ import {normalizeCheckoutCheque,normalizeCheckoutCheques,planChequeAllocation,ty
 import { baseQuantity, sellingTierRate } from '../src/utils/unitConversion';
 import { invoiceLinePricing, sumMoney, validStoredMoney } from '../src/utils/invoiceTotals';
 import { deductSharedSale, restoreSharedSale, type SharedSaleSnapshot } from './sharedStock';
-import { getLegacyReturnFactor, parsePackagingDraft, sharedStockActivationEnabled } from './packagingDrafts';
+import { getLegacyReturnFactor, parseNewPackaging, sharedStockActivationEnabled } from './packagingDrafts';
 import bcrypt from 'bcryptjs';
 import { DATABASE_URL, DB_STATE_KEY } from './config';
 import {
@@ -592,7 +592,9 @@ export const loadStateFromNormalized = async (): Promise<any> => {
   }
 
   const txItemsByTransaction = new Map<string, any[]>();
-  for (const row of txItemsRes.rows) {
+  // Both hydration queries read descending IDs. Checkout inserts lines in invoice order.
+  for (let i=txItemsRes.rows.length-1; i>=0; i--) {
+    const row=txItemsRes.rows[i];
     const group = txItemsByTransaction.get(row.transaction_id) || [];
     group.push(row);
     txItemsByTransaction.set(row.transaction_id, group);
@@ -1187,7 +1189,7 @@ export const createProductWithIntake = async (
   const rules=parseRules(product.saleRules);
   if(rules&&!['Store Manager','Super Admin'].includes(role))throw Error('Manager access required for pricing rules.');
   if(rules?.measure&&(product.variants?.length||product.sharedStockUnits))throw Error('Measured items require one stock unit.');
-  const shared=product.sharedStockUnits===undefined?null:parsePackagingDraft(product.sharedStockUnits);
+  const shared=product.sharedStockUnits===undefined?null:parseNewPackaging(product.sharedStockUnits);
   if(shared){
     if(!sharedStockActivationEnabled()||!['Super Admin','Store Manager'].includes(role))throw Error('Manager authorization and enabled shared stock are required.');
     if(product.variants?.length||product.status==='Inactive'||shared.units.filter(u=>u.baseUnits===1).length!==1)throw Error('An active product with exactly one base unit and no independent variants is required.');

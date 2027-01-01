@@ -1,3 +1,5 @@
+import {unitCount} from '../utils/productPacks';
+import {SavedInvoice} from './SavedInvoice';
 import {FinderContext} from './ShopFinder';
 import {measures,measuredUnits,measuredLabel,lineDiscount,underMinimum,paperEntry} from '../utils/hardwareSales';
 import {billingModes,isBillingMode,repriceInvoice,cashTender,catalogRate,checkBillRate,priceSource,type BillingMode} from '../utils/billingMode';
@@ -11,7 +13,7 @@ import {contactHtml} from '../utils/billContacts';
 import {readArsPdf} from '../utils/verifiedPdf';
 import {printDeliveryNote} from '../utils/deliveryNote';
 import { ReportExportMenu } from './ReportExportMenu';
-import { reportDay, reportTime } from '../utils/reporting';
+import { reportDay, reportTime, savedSaleUnit } from '../utils/reporting';
 import type { BusinessReport } from '../utils/businessReport';
 import {documentLogo} from '../utils/businessLogo';
 import { isArsPrintBrand, arsDisplayName } from '../utils/arsPrintLogo';
@@ -61,39 +63,6 @@ function BillingProductPhoto({ product, compact = false }: { product: Product; c
   return <div className={(compact ? 'h-10 w-10' : 'h-16 w-16 sm:h-[72px] sm:w-[72px]') + ' relative shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center'}>
     {src && failedSrc !== src ? <img src={src} alt={product.name} loading="lazy" decoding="async" onError={()=>setFailedSrc(src)} className="h-full w-full object-contain p-0.5"/> : <div className="flex flex-col items-center text-slate-400"><Package aria-hidden="true" className="h-5 w-5"/>{!compact && <span className="mt-0.5 text-[9px]">No photo</span>}</div>}
   </div>;
-}
-
-function A4InvoicePreview({ id, request, continuous }: {
-  continuous:boolean;
-  id: string;
-  request: (url: string, init?: RequestInit) => Promise<Response>;
-}) {
-  const [url, setUrl] = useState('');
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    const controller = new AbortController();
-    let objectUrl = '';
-    const load = async () => {
-      try {
-        const response = await request('/api/transactions/' + encodeURIComponent(id) + (continuous?'/pdf':'/pdf?paper=A4'), { signal: controller.signal });
-        if (!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) throw new Error();
-        const blob = await readArsPdf(response);
-        if (controller.signal.aborted) return;
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      } catch {
-        if (!controller.signal.aborted) setFailed(true);
-      }
-    };
-    void load();
-    return () => {
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [id, request, continuous]);
-  return url
-    ? <iframe title={continuous?"240 × 270 mm customer invoice":"A4 customer invoice"} src={url + '#view=FitH'} className="w-full h-[65vh] rounded border border-slate-200" />
-    : <p role="status">{failed ? 'Preview unavailable. Use Download PDF below to open this invoice.' : 'Loading invoice…'}</p>;
 }
 
 interface POSViewProps {
@@ -872,7 +841,7 @@ export default function POSView({
       if (!product) return line.product.name + ': product is no longer available.';
       if (!Number.isSafeInteger(line.quantity) || line.quantity <= 0) return product.name + ': invalid quantity.';
       if (product.sharedStockUnits) {
-        if (!fitsSharedStock(product, lines)) return product.name + ': insufficient shared stock (Box/Piece). Reduce the quantity.';
+        if (!fitsSharedStock(product, lines)) return product.name + ': insufficient shared stock. Reduce the quantity.';
       } else {
         const variant = product.variants?.find(v => v.id === line.variantId);
         if ((line.variantId && !variant) || (product.variants?.length && !variant)) return product.name + ': selling unit is no longer available.';
@@ -1299,7 +1268,7 @@ export default function POSView({
     return 'PAID';
   };
 
-  const receiptCustomerRecord = receiptModel ? customers.find((customer) => customer.id === receiptModel.customerId) : undefined;
+  const receiptCustomerRecord = receiptModel ? customers.find((customer) => customer.id === receiptModel.customerId && customer.shopId === receiptModel.shopId) : undefined;
   const receiptOutstandingBalance = Number(receiptCustomerRecord?.creditBalance || 0);
   const receiptCreditLimit = Number(receiptCustomerRecord?.creditLimit || 0);
   const receiptAvailableCredit = Math.max(0, receiptCreditLimit - receiptOutstandingBalance);
@@ -1565,12 +1534,13 @@ export default function POSView({
           const discountPct = Number(itm.discount || 0);
           const lineUnit = Number(itm.sellingPrice || 0);
           const lineQty = Number(itm.quantity || 0);
+          const unitLabel = savedSaleUnit(itm);
           const {rupeeDiscount:lineDiscountAmount,lineTotal}=savedInvoiceLinePricing(itm,tx.wholesaleMeta?.lineMathVersion);
           return `
             <div class="item-row">
               <div class="item-name">${escapeHtml(itm.productName)}</div>
               ${itm.invoiceDescription ? `<div class="item-meta">${escapeHtml(itm.invoiceDescription)}</div>` : ''}
-              <div class="item-meta">${lineQty} x ${escapeHtml(formatMoney(lineUnit))} ${discountPct > 0 ? `@-${discountPct.toFixed(0)}%` : ''} ${lineDiscountAmount > 0 ? `@-${escapeHtml(formatMoney(lineDiscountAmount))}` : ''}</div>
+              <div class="item-meta">${lineQty}${unitLabel ? ' '+escapeHtml(unitLabel) : ''} x ${escapeHtml(formatMoney(lineUnit))} ${discountPct > 0 ? `@-${discountPct.toFixed(0)}%` : ''} ${lineDiscountAmount > 0 ? `@-${escapeHtml(formatMoney(lineDiscountAmount))}` : ''}</div>
               <div class="item-line-total">${escapeHtml(formatMoney(lineTotal))}</div>
             </div>
           `;
@@ -2487,7 +2457,7 @@ export default function POSView({
 
                   </div>
 
-                  <div className="min-w-0"><label className="block text-[10px] text-slate-500 lg:sr-only">U/M</label>{item.product.sharedStockUnits ? <select aria-label={`Shared selling unit for ${item.product.name}`} value={item.sellingUnitId || ''} onChange={e=>changeSharedSellingUnit(lineKey,e.target.value)} className="w-full rounded-md border border-slate-200 bg-white px-1 py-1.5 text-xs">{item.product.sharedStockUnits.units.map(u=><option key={u.id} value={u.id}>{u.label} ({u.baseUnits})</option>)}</select> : item.product.variants?.length ? <select aria-label={`Selling unit for ${item.product.name}`} value={item.variantId || ''} onChange={e=>changeCartVariant(lineKey,e.target.value)} className="w-full rounded-md border border-slate-200 bg-white px-1 py-1.5 text-xs"><option value="" disabled>Select unit</option>{item.product.variants.map(v=><option key={v.id} value={v.id}>{v.unit || v.name} · {v.name}</option>)}</select> : <span className="text-xs text-slate-600">{item.variantUnit && item.variantUnit !== 'Unit' ? item.variantUnit : inferUnitLabel(item.product.name)} <span className="block text-[10px] text-slate-400" title="Configure shared selling units in Product Catalog to enable Box/Piece conversion">Fixed U/M</span></span>}</div>
+                  <div className="min-w-0"><label className="block text-[10px] text-slate-500 lg:sr-only">U/M</label>{item.product.sharedStockUnits ? <select aria-label={`Shared selling unit for ${item.product.name}`} value={item.sellingUnitId || ''} onChange={e=>changeSharedSellingUnit(lineKey,e.target.value)} className="w-full rounded-md border border-slate-200 bg-white px-1 py-1.5 text-xs">{item.product.sharedStockUnits.units.map(u=><option key={u.id} value={u.id}>{u.label} ({u.baseUnits})</option>)}</select> : item.product.variants?.length ? <select aria-label={`Selling unit for ${item.product.name}`} value={item.variantId || ''} onChange={e=>changeCartVariant(lineKey,e.target.value)} className="w-full rounded-md border border-slate-200 bg-white px-1 py-1.5 text-xs"><option value="" disabled>Select unit</option>{item.product.variants.map(v=><option key={v.id} value={v.id}>{v.unit || v.name} · {v.name}</option>)}</select> : <span className="text-xs text-slate-600">{item.variantUnit && item.variantUnit !== 'Unit' ? item.variantUnit : inferUnitLabel(item.product.name)} <span className="block text-[10px] text-slate-400" title="Configure shared selling units in Product Catalog to enable unit conversion">Fixed U/M</span></span>}</div>
                   {wideInvoice && <div className={wholesaleLayout?"hidden 2xl:block text-right font-mono pt-2":"hidden lg:block text-right font-mono pt-2"}><button type="button" disabled={!isAdminSeller} onClick={()=>openPriceEditor(item)} className="text-indigo-700 disabled:text-slate-700">{formatMoney(basePrice)}{isAdminSeller && <span className="block text-[10px]">Edit rate</span>}</button>{item.customUnitPrice!==undefined && <span className="block text-[10px] text-amber-700">Custom</span>}</div>}
                   {/* selectors and quantities */}
                   <div className={`flex flex-wrap items-center justify-between gap-2 min-w-0 ${wideInvoice ? (wholesaleLayout?"2xl:contents":"lg:contents") : ""}`}>
@@ -2596,26 +2566,55 @@ export default function POSView({
       {pickerProduct?.sharedStockUnits && createPortal(
         <dialog ref={unitPickerDialog} aria-modal="true" aria-label="Choose selling units" onCancel={event=>{event.preventDefault();setUnitPickerProductId(null);}} className="m-auto w-[min(92vw,42rem)] max-h-[90dvh] overflow-hidden rounded-2xl bg-white p-0 shadow-xl backdrop:bg-slate-950/60">
           <form noValidate onSubmit={event=>{event.preventDefault();if(pickerPlan)addSelectedUnits();}} className="flex max-h-[90dvh] flex-col overflow-hidden">
-            <header className="shrink-0 flex items-start justify-between bg-[#182a45] p-4 text-white"><div><p className="text-xs font-semibold text-amber-300">{activeShopName} · SELLING UNITS</p><h3 className="mt-1 text-lg font-bold">{pickerProduct.name}</h3><p className="text-xs text-slate-300">{pickerProduct.sku} · Enter Box and Piece quantities together.</p></div><button type="button" aria-label="Close selling unit selection" onClick={()=>setUnitPickerProductId(null)}><X className="h-5 w-5"/></button></header>
-            <div className="min-h-0 flex-1 overflow-y-auto space-y-3 p-4">
-              <div className="rounded-lg bg-slate-100 p-3 text-sm"><strong>{billingMode?modeLabel+' prices':'Item prices'}</strong> · Enter one or more quantities. All units share the same stock.
-                <div>{priceShortcut(pickerProduct,pickerProduct,true)}</div></div>
-              <div className="grid gap-2 sm:grid-cols-2">{[...pickerProduct.sharedStockUnits.units].sort((a,b)=>b.baseUnits-a.baseUnits).map((u,index)=>{
+            <header className="flex shrink-0 items-center justify-between gap-2 bg-[#182a45] px-4 py-2 text-white">
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-amber-300">{activeShopName} · {billingMode?modeLabel+' prices':'Item prices'}</p>
+                <h3 className="truncate text-base font-bold" title={pickerProduct.name}>{pickerProduct.name}</h3>
+              </div>
+              <button type="button" aria-label="Close selling unit selection" onClick={()=>setUnitPickerProductId(null)}><X className="h-5 w-5"/></button>
+            </header>
+            <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2">
+              <div className="flex flex-wrap justify-between gap-1 py-2 text-xs text-slate-600">
+                <span>{pickerProduct.sku} · Enter one or more quantities. All units share stock.</span>
+                {priceShortcut(pickerProduct,pickerProduct,true)}
+              </div>
+              <div className="divide-y">{[...pickerProduct.sharedStockUnits.units].sort((a,b)=>b.baseUnits-a.baseUnits).map((u,index)=>{
                 const available=sharedUnitSelectionLimit(pickerProduct.sharedStockUnits!,pickerProduct.quantity,pickerExisting,pickerQuantities,u.id);
-                return <div key={u.id} className="rounded-xl border border-slate-200 p-3 space-y-2">
-                  <div><strong>{u.label}</strong><p className="text-xs text-slate-600">{u.baseUnits} {pickerProduct.sharedStockUnits?.baseUnit} per unit · {available} available for this selection</p><p className={missingRate(u)?'mt-1 text-sm font-semibold text-amber-900':'font-semibold'}>{catalogLabel(u)}</p></div>
-                  <label className="block text-sm font-semibold">Quantity ({u.label})<input autoFocus={index===0} disabled={missingRate(u)} type="number" min="0" max={available} step="1" value={pickerQuantities[u.id] ?? ''} placeholder="0" onChange={e=>setPickerQuantities(old=>({...old,[u.id]:e.target.value}))} className="mt-1 w-full rounded-lg border p-2"/></label>
-                  <div className="flex gap-1">{[1,2,5].filter(q=>q<=available).map(q=><button disabled={missingRate(u)} key={q} type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:String(q)}))} className="rounded border px-2 py-1 text-xs disabled:opacity-40">{q}</button>)}<button type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:'0'}))} className="rounded border px-2 py-1 text-xs">Clear</button></div>
+                const selected=pickerPlan?.lines.find(line=>line.unit.id===u.id);
+                return <div key={u.id} className="py-1.5 [overflow-wrap:anywhere]">
+                  <div className="grid grid-cols-[1fr_5rem] items-center gap-x-2 gap-y-1 sm:grid-cols-[1fr_5rem_9rem_7rem]">
+                    <div className="text-sm">
+                      <strong>{u.label}</strong>
+                      <span className={missingRate(u)?'ml-2 text-xs text-amber-900':'ml-2 text-xs font-semibold text-indigo-700'}>{catalogLabel(u)}</span>
+                      <p className="text-xs text-slate-600">{u.baseUnits>1&&<>1 {u.label} = {unitCount(u.baseUnits,pickerProduct.sharedStockUnits!.baseUnit)} · </>}Max {available}</p>
+                    </div>
+                    <label><span className="sr-only">Quantity ({u.label})</span>
+                      <input autoFocus={index===0} disabled={missingRate(u)} type="number" min="0" max={available} step="1"
+                        value={pickerQuantities[u.id] ?? ''} placeholder="Qty" onChange={e=>setPickerQuantities(old=>({...old,[u.id]:e.target.value}))}
+                        className="w-full rounded-lg border p-2 text-sm font-semibold"/>
+                    </label>
+                    <div className="flex flex-wrap gap-1">
+                      {[1,2,5].filter(q=>q<=available).map(q=><button disabled={missingRate(u)} key={q} type="button" aria-label={'Set '+u.label+' quantity to '+q} onClick={()=>setPickerQuantities(old=>({...old,[u.id]:String(q)}))} className="rounded border px-2 py-1 text-xs disabled:opacity-40">{q}</button>)}
+                      <button type="button" aria-label={'Clear '+u.label} onClick={()=>setPickerQuantities(old=>({...old,[u.id]:''}))} className="rounded border px-2 py-1 text-xs">Clear</button>
+                    </div>
+                    <p className="text-right text-sm font-semibold tabular-nums">{selected?formatMoney(selected.amount):'—'}</p>
+                  </div>
                   {!billingMode&&isAdminSeller&&(u.wholesalePrice!==undefined||u.dealerPrice!==undefined)&&<label className="block text-xs font-semibold">Price tier<select value={pickerTiers[u.id]??'standard'} onChange={e=>{setPickerTiers(old=>({...old,[u.id]:e.target.value as SellingPriceTier}));setPickerRates(old=>({...old,[u.id]:''}));}} className="mt-1 w-full rounded-lg border p-2"><option value="standard">Standard · {catalogLabel(u)}</option>{u.wholesalePrice!==undefined&&<option value="wholesale">Wholesale · {formatMoney(u.wholesalePrice)}</option>}{u.dealerPrice!==undefined&&<option value="dealer">Dealer · {formatMoney(u.dealerPrice)}</option>}</select></label>}
                   {!billingMode&&isAdminSeller&&<label className="block text-xs font-semibold">Custom rate (optional)<input type="number" min="0.01" step="0.01" value={pickerRates[u.id] ?? ''} placeholder={String(u.sellingPrice)} onChange={e=>{setPickerRates(old=>({...old,[u.id]:e.target.value}));setPickerTiers(old=>({...old,[u.id]:'standard'}));}} className="mt-1 w-full rounded-lg border p-2"/></label>}
-                  <p className="text-sm font-semibold text-right">{formatMoney(pickerPlan?.lines.find(line=>line.unit.id===u.id)?.amount ?? 0)}</p>
                 </div>;
               })}</div>
               {isAdminSeller&&Object.values(pickerRates as Record<string,string>).some(rate=>typeof rate==='string'&&rate.trim()!=='')&&<label className="block text-xs font-semibold">Reason for custom rate (optional)<input maxLength={250} value={pickerPriceReason} onChange={e=>setPickerPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-2" placeholder="Customer agreed price"/></label>}
-              {pickerError&&pickerError!=='Enter at least one quantity.'&&<p role="alert" className="text-sm text-rose-700">{pickerError}</p>}
-              {pickerPlan&&<div className="rounded-lg bg-slate-100 p-3 text-sm space-y-1"><p>Stock deduction: <strong>{pickerPlan.required} {pickerProduct.sharedStockUnits.baseUnit}</strong></p><p>Remaining after addition: <strong>{pickerPlan.remaining} {pickerProduct.sharedStockUnits.baseUnit}</strong></p></div>}
             </div>
-            <footer className="shrink-0 border-t p-3 bg-white space-y-2"><div className="flex justify-between font-semibold"><span>Line subtotal before discounts</span><strong>{formatMoney(pickerPlan?.total ?? 0)}</strong></div><button type="submit" disabled={!pickerPlan||isSubmitting||checkoutUncertain} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Add to invoice{pickerPlan?' · '+pickerPlan.lines.length+' unit line(s)':''}</button><p className="text-xs text-slate-500">Each selling unit is recorded on a separate invoice line. Enter to add · Esc to cancel.</p></footer>
+            <footer className="shrink-0 space-y-2 border-t bg-white p-3">
+              {pickerError&&pickerError!=='Enter at least one quantity.'&&<p role="alert" className="text-sm text-rose-700">{pickerError}</p>}
+              <div className="flex flex-wrap items-center justify-between gap-1 text-sm">
+                <span>{pickerPlan?<>Deduct <strong>{unitCount(pickerPlan.required,pickerProduct.sharedStockUnits.baseUnit)}</strong> · Remaining <strong>{unitCount(pickerPlan.remaining,pickerProduct.sharedStockUnits.baseUnit)}</strong></>:'Choose quantities'}</span>
+                <span>Subtotal <strong>{formatMoney(pickerPlan?.total ?? 0)}</strong></span>
+              </div>
+              <button type="submit" disabled={!pickerPlan||isSubmitting||checkoutUncertain} className="w-full rounded-lg bg-amber-400 p-2 font-bold disabled:opacity-40">
+                Add to invoice{pickerPlan?' · '+pickerPlan.lines.length+(pickerPlan.lines.length===1?' line':' lines'):''}
+              </button>
+            </footer>
           </form>
         </dialog>, document.body
       )}
@@ -3094,6 +3093,8 @@ export default function POSView({
             <div className="flex w-full max-w-3xl max-h-[calc(100dvh-2rem)] flex-col overflow-hidden rounded-xl bg-white font-sans shadow-2xl">
               <header className="flex shrink-0 items-center justify-between gap-3 bg-[#182a45] px-4 py-2 text-white">
                 <h2 className="min-w-0 truncate text-sm font-bold">Saved invoice · {receiptModel.invoiceNumber}</h2>
+              <button type="button" className="ml-auto shrink-0 rounded border border-white/40 px-2 py-1 text-xs font-semibold hover:bg-white/10"
+                onClick={()=>document.getElementById('receipt-copy-type')?.focus()}>Print / PDF options</button>
               {/* Dismiss button */}
               <button type="button" aria-label="Close receipt preview" autoFocus
                 onClick={() => setReceiptModel(null)}
@@ -3104,11 +3105,9 @@ export default function POSView({
               </header>
               <div className="min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-5">
               <div className="ars-receipt-preview py-2">
-                {effectivePrintFormat === 'a4' && (
-                  <div key={taxConfig.activeShopId + ':' + receiptModel.id + ':' + epson.target?.paper}><A4InvoicePreview continuous={epson.target?.paper==='ARS-240x270'} id={receiptModel.id} request={authFetch} /></div>
-                )}
-                <details key={receiptModel.id} open={effectivePrintFormat !== 'a4'}>
-                  <summary className="my-2 cursor-pointer text-sm font-semibold text-slate-700">Transaction details</summary>
+                <SavedInvoice tx={receiptModel}/>
+                <details key={receiptModel.id}>
+                  <summary className="my-2 cursor-pointer text-sm font-semibold text-slate-700">Customer and transaction details</summary>
                 <div className="rounded-xl border border-slate-200 overflow-hidden">
                   <div className="bg-slate-50 p-4 border-b border-slate-200">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -3180,96 +3179,7 @@ export default function POSView({
                       </div>
                     )}
 
-                    <div className="py-3.5 text-xs text-slate-800 border-b border-dashed border-slate-200 space-y-2">
-                      <div className={`grid ${isWholesaleShop ? 'grid-cols-9' : 'grid-cols-3'} font-semibold text-[10px] text-slate-500 uppercase`}>
-                        {isWholesaleShop ? (
-                          <>
-                            <span>Item Code</span>
-                            <span className="col-span-2">Product Name</span>
-                            <span>Brand</span>
-                            <span>Variant</span>
-                            <span>Unit</span>
-                            <span className="text-right">Qty</span>
-                            <span className="text-right">Discount</span>
-                            <span className="text-right">Amount</span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="col-span-2">Item Description</span>
-                            <span className="text-right">Total</span>
-                          </>
-                        )}
-                      </div>
-
-                      {receiptModel.items.map((itm, i) => {
-                        const lineFinal=savedInvoiceLinePricing(itm,receiptModel.wholesaleMeta?.lineMathVersion).lineTotal;
-                        const productRef = products.find((p) => p.id === itm.productId);
-                        const variantRef = productRef?.variants?.find((variant) => variant.id === itm.variantId);
-                        return isWholesaleShop ? (
-                          <div key={i} className="grid grid-cols-9 text-[11px] leading-tight">
-                            <span className="font-mono text-slate-600 truncate">{itm.variantSku || itm.productId || '-'}</span>
-                            <span className="col-span-2 text-slate-900 truncate">{itm.productName}</span>
-                            <span className="truncate">{productRef?.brand || '-'}</span>
-                            <span className="truncate">{itm.variantName || variantRef?.name || '-'}</span>
-                            <span>{itm.variantUnit || variantRef?.unit || inferUnitLabel(itm.productName)}</span>
-                            <span className="text-right font-mono">{itm.quantity}</span>
-                            <span className="text-right">{itm.discount > 0 ? `${itm.discount}%` : (itm.discountAmount ? `${currencySymbol}${itm.discountAmount.toFixed(2)}` : '-')}</span>
-                            <span className="text-right font-mono font-medium">{currencySymbol}{lineFinal.toFixed(2)}</span>
-                          </div>
-                        ) : (
-                          <div key={i} className="grid grid-cols-3 text-[11px] leading-tight">
-                            <span className="col-span-2 text-slate-900">
-                              {itm.productName} <br />
-                              {itm.invoiceDescription && <span className="block text-[10px] text-slate-500">{itm.invoiceDescription}</span>}
-                              <span className="text-[10px] text-slate-500 font-mono">
-                                {itm.quantity} x {currencySymbol}{itm.sellingPrice.toFixed(2)}
-                                {itm.discount > 0 && ` (Disc: -${itm.discount}%)`}
-                                {itm.discountAmount && itm.discountAmount > 0 && ` (Disc Rs: -${itm.discountAmount.toFixed(2)})`}
-                              </span>
-                            </span>
-                            <span className="text-right font-mono align-bottom font-medium">{currencySymbol}{lineFinal.toFixed(2)}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
                   </div>
-                </div>
-
-                {/* Financial overview */}
-                <div className="py-3.5 space-y-1.5 text-xs font-sans text-slate-800">
-                  {receiptModel.items.reduce((acc, itm) => {
-                    return acc + savedInvoiceLinePricing(itm,receiptModel.wholesaleMeta?.lineMathVersion).lineDiscountTotal;
-                  }, 0) > 0 && (
-                    <div className="flex justify-between text-emerald-600">
-                      <span>Item Discounts</span>
-                      <span className="font-mono">-{currencySymbol}{receiptModel.items.reduce((acc, itm) => {
-                        return acc + savedInvoiceLinePricing(itm,receiptModel.wholesaleMeta?.lineMathVersion).lineDiscountTotal;
-                      }, 0).toFixed(2)}</span>
-                    </div>
-                  )}
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Subtotal</span>
-                    <span className="font-mono">{currencySymbol}{receiptModel.subtotal.toFixed(2)}</span>
-                  </div>
-
-                  {receiptModel.discountAmount > 0 && (
-                    <div className="flex justify-between text-emerald-600">
-                      <span>Manual Order Discount</span>
-                      <span className="font-mono">-{currencySymbol}{receiptModel.discountAmount.toFixed(2)}</span>
-                    </div>
-                  )}
-
-                  <div className="flex justify-between text-[11px] text-slate-500">
-                    <span>Tax (saved amount)</span>
-                    <span className="font-mono">{currencySymbol}{receiptModel.tax.toFixed(2)}</span>
-                  </div>
-
-                  <div className="flex justify-between text-sm font-bold text-slate-950 border-t border-slate-100 pt-2">
-                    <span>Total Amount</span>
-                    <span className="font-mono text-indigo-600">{currencySymbol}{receiptModel.total.toFixed(2)}</span>
-                  </div>
-
-
                 </div>
 
                 {/* Goods receipt proof is shown in preview and on the printed A4 invoice. */}

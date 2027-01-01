@@ -134,12 +134,21 @@
   .ars-quick #pos-review-trigger { padding-block: 7px; }
 }
 
-@media screen and (min-width: 640px) and (min-height: 600px) {
-  #receipt-modal-backdrop .ars-receipt-preview {
-    max-height: calc(100dvh - 22rem);
-    overflow-y: auto;
-    scrollbar-gutter: stable;
-  }
+.ars-receipt-preview, .ars-saved-invoice {overflow-wrap:anywhere}
+.ars-saved-invoice {container-type:inline-size}
+.ars-saved-invoice dd {text-align:right}
+.ars-saved-line {
+  display:grid; grid-template-columns:minmax(0,1fr) 10% 19% 21%;
+  gap:8px; padding:8px; text-align:right;
+}
+.ars-saved-line > :first-child {text-align:left}
+.ars-saved-line small {display:none}
+@container (max-width: 520px) {
+  .ars-saved-head {display:none}
+  ol .ars-saved-line {grid-template-columns:1fr 2fr 2fr; background:#f8fafc}
+  .ars-saved-line > :first-child {grid-column:1/-1}
+  .ars-saved-line > :nth-child(2) {text-align:left}
+  .ars-saved-line small {display:block; color:#475569; font-weight:400}
 }
 @media screen and (min-width: 1024px) and (max-width: 1199px) {
   .ars-quick > .bill-head > .bill-keys { display: none; }
