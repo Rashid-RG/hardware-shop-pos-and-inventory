@@ -281,6 +281,10 @@ def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=
                 notes = ("Check the Epson paper size and print an alignment page before billing.\n"
                          "Guided recovery and separate email permissions on configured installations.\n"
                          "Phone enrollment requires a connected recovery service.")
+            if platform == "windows" and version == "1.1.20":
+                notes = ("Review invoices and payments in shorter windows.\n"
+                         "Find customer balances and switch between retail and wholesale billing.\n"
+                         "Open business recovery above the optional phone instructions.")
             signer.sign_release(platform,version,archive,private_key,public_key,stage/platform,notes=notes,commit=commit)
         verify_feed(stage,version,public_key,commit=commit,windows_only=windows_only)
         # Only signed public artifacts are exported; never copy signing keys.

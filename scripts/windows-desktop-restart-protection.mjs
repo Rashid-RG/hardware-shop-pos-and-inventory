@@ -111,7 +111,7 @@ export async function reviewStoppedCheckout(c,loc,project,version,configurationD
     !['arsWindowsInvoiceProtocol','arsWindowsRecoveryProtocol','arsWindowsServiceReview','arsProductionWorkersSubdomain'].some(k=>Object.hasOwn(pkg,k));
    const service=pkg.arsWindowsRecoveryProtocol==='production-recovery-v1'&&pkg.arsWindowsInvoiceProtocol==='production-invoices-v1'&&
     pkg.arsWindowsPhoneProtocol==='recovery-only-v1'&&!Object.hasOwn(pkg,'arsWindowsTestMailProtocol')&&!Object.hasOwn(pkg,'arsWindowsServiceReview');
-   if(version!=='1.1.19'||pkg.version!==version||(!test&&!service))
+   if(version!=='1.1.20'||pkg.version!==version||(!test&&!service))
     throw Error('Operation recovery unavailable.');
   }
   const disposition=()=>operation?inspectOperation(c,operation,first.checkpointDigest):inspectCheckoutDisposition(c,first.checkout);

@@ -158,7 +158,7 @@ savepoint. A missing or mismatched owner skips the invoice job. No hosted
 service is contacted by this lookup. A failed database rollback must still
 stop the transaction for safety.
 
-## v1.1.19 rollout checklist
+## v1.1.20 rollout checklist
 
 The standard TEST build keeps staging credentials and behavior. A TEST update
 alone will leave an unconfigured account service off. The following steps are
@@ -172,8 +172,8 @@ keys or environment files in a public update.
    empty database, new Google credentials and an independent random 32-byte
    base64url secret named `REGISTERED_RECOVERY_KEY`. Protect that key separately.
    Losing it can make the phone envelope unreadable. Keep both offline keys.
-2. Export a separate candidate from the committed v1.1.19 TEST branch using
-   `node scripts/prepare-desktop-service-review.mjs NEW_DIRECTORY PUBLIC_ACCOUNT_LABEL --service-1119`.
+2. Export a separate candidate from the committed v1.1.20 TEST branch using
+   `node scripts/prepare-desktop-service-review.mjs NEW_DIRECTORY PUBLIC_ACCOUNT_LABEL --service-1120`.
    This exports unsigned source. Review the package metadata, build it, test the
    Windows service configuration and sign a separate approved release before use.
    The normal review command still exports a disabled profile. Never modify a

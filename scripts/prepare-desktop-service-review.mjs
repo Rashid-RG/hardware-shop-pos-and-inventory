@@ -20,8 +20,8 @@ export function reviewPackage(pkg,label){
 
 // Build metadata only. Desktop opt-ins, owner IDs and secrets are never exported.
 export function servicePackage(pkg,label){
- if(pkg.version!=='1.1.19'||pkg.arsWindowsAutomaticUpdateProtocol!=='fresh-registered-v1'||
-    Object.hasOwn(pkg,'arsWindowsPhoneProtocol'))throw Error('Use the original 1.1.19 TEST source.');
+ if(pkg.version!=='1.1.20'||pkg.arsWindowsAutomaticUpdateProtocol!=='fresh-registered-v1'||
+    Object.hasOwn(pkg,'arsWindowsPhoneProtocol'))throw Error('Use the original 1.1.20 TEST source.');
  const {arsWindowsServiceReview,...base}=reviewPackage(pkg,label);
  return {...base,arsWindowsAutomaticUpdateProtocol:pkg.arsWindowsAutomaticUpdateProtocol,arsWindowsPhoneProtocol:'recovery-only-v1'};
 }
@@ -51,7 +51,7 @@ export function exportReview(root,destination,label,service=false){
  }finally{rmSync(temp,{recursive:true,force:true});}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- const service=process.argv.length===5&&process.argv[4]==='--service-1119';
+ const service=process.argv.length===5&&process.argv[4]==='--service-1120';
  if(!service&&process.argv.length!==4)throw Error('Expected a new output directory and a public workers.dev account label');
  console.log(exportReview(fileURLToPath(new URL('../',import.meta.url)),process.argv[2],process.argv[3],service));
 }

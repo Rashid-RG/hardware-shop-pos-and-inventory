@@ -149,8 +149,9 @@ export function RecoveryOverview(p:Props){
           <p className="text-sm text-slate-600">Check a separate copy without changing your data.</p>
           <button type="button" disabled={p.working} onClick={p.onTest} className={button+' bg-[#152e51] text-white hover:bg-[#214370]'}><ShieldCheck size={17}/>Test recovery</button>
         </div>
-        <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+        <div className="mt-2 space-y-2 border-t border-slate-200 pt-2">
           <h4 className="font-bold">Moving to a new PC?</h4>
+          <button type="button" disabled={p.working} onClick={p.onRecover} className={button+' hover:bg-slate-50'}><RotateCcw size={17}/>Recover my business</button>
           <p className="text-sm text-slate-600">Find a backup and review it before restoring. Keep both offline keys handy.</p>
           {p.windows&&<details className="text-sm"><summary className="cursor-pointer font-semibold">Using a phone authenticator?</summary>
             <ol className="my-2 list-decimal space-y-1 pl-5">
@@ -160,7 +161,6 @@ export function RecoveryOverview(p:Props){
             </ol>
             <button type="button" disabled={p.working} className={button} onClick={p.onAccount}>Open phone recovery</button>
           </details>}
-          <button type="button" disabled={p.working} onClick={p.onRecover} className={button+' hover:bg-slate-50'}><RotateCcw size={17}/>Recover my business</button>
         </div>
       </section>
     </div>

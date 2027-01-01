@@ -2925,7 +2925,7 @@ const initPostgres = async (database:Pool|PoolClient=pool) => {
     CREATE UNIQUE INDEX IF NOT EXISTS products_shop_id_sku_key ON products (shop_id, sku);
   `);
   await initShopRegister(database);
-  if(receiptBuild&&buildPackage.version==='1.1.19')await initTransactionReceipts(database);
+  if(receiptBuild&&buildPackage.version==='1.1.20')await initTransactionReceipts(database);
   await initOperationalDatabaseIndexes(database);
 };
 
@@ -4184,7 +4184,7 @@ app.get('/api/desktop-operation-result',(req,res)=>{
 });
 app.use('/api',(req,res,next)=>{
   const owner=requestScope.getStore(),checkpoint=desktopCheckpoint,writer=singleWriterLease;
-  if(!owner?.open||!checkpoint||!writer||!receiptBuild||buildPackage.version!=='1.1.19')return next();
+  if(!owner?.open||!checkpoint||!writer||!receiptBuild||buildPackage.version!=='1.1.20')return next();
   const route=transactionRoute(req.method,req.path);
   if(!route)return next();
   const auth=req as AppRequest;

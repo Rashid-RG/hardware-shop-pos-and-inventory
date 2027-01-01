@@ -93,6 +93,15 @@ async function preview(){
  if(document.querySelector('main').clientWidth>=650){
   check(recover.getBoundingClientRect().bottom<=innerHeight,'recovery below fold');
   check(area.querySelector('section').getBoundingClientRect().right<test.getBoundingClientRect().left,'cards overlap');
+  if(mode==='disconnected'){
+   // Chrome may use part of the requested window height for its frame.
+   const bottom=recover.getBoundingClientRect().bottom;
+   check(bottom<=440,'recovery outside short viewport');
+   const guide=find('Using a phone authenticator?','summary');
+   guide.click();
+   check(guide.parentElement.open&&recover.getBoundingClientRect().bottom<=bottom,'phone guide moved recovery');
+   guide.click();
+  }
  }
  check(document.documentElement.scrollWidth<=innerWidth+1,'horizontal overflow');
  if(warn)check(document.body.innerText.includes('Low disk space')&&document.body.innerText.includes('Encrypted upload or verification failed'),'failure alerts');
