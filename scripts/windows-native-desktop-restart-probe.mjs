@@ -19,6 +19,7 @@ import {fingerprintPublicTables,fingerprintRecoveryCatalog,fingerprintRecoveryUp
 import {verifyDesktopSessionDatabase,readDesktopEvidence,parseDesktopEvidence} from './windows-desktop-session-checkpoint.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from 'pg';
+import {blockedDraftReader} from './invoice-draft-read-probe.mjs';
 import {checkpointName,inspectDesktopRestartCheckpoint} from './windows-desktop-session-checkpoint.mjs';
 import {reviewDesktopRestartUnderProtection} from './windows-desktop-restart-protection.mjs';
 import {verifyInstalledRelease} from './verify-installed-release-readiness.mjs';
@@ -459,11 +460,8 @@ try{
   pendingRequest=http.get(draftUrl,{headers:draftHeaders});
   pendingRequest.on('error',()=>{});
   pendingRequest.on('response',response=>response.resume());
-  await until(async()=>{
-   await draftLocker.query('SELECT pg_stat_clear_snapshot()');
-   const q=await draftLocker.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%SELECT revision,payload,updated_at,checkout_revision FROM ars_editable_invoice_drafts WHERE owner_id=%') AS waiting");
-   return q.rows[0]?.waiting===true;
-  },'Invoice draft cancellation never reached the fenced database read.');
+  await until(async()=> (await blockedDraftReader(draftLocker))!==null,
+   'Invoice draft cancellation never reached the fenced database read.');
   assert.equal(parseDesktopEvidence(readDesktopEvidence(cancelFile)).phase,'busy','Draft hydration must retain busy evidence during its database transaction.');
   const closed=new Promise(resolve=>pendingRequest.once('close',resolve));
   pendingRequest.destroy();await closed;pendingRequest=null;

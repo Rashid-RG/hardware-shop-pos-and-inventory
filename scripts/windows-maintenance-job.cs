@@ -72,13 +72,23 @@ namespace RSNextward.Maintenance {
             if (process == IntPtr.Zero || process == new IntPtr(-1)) throw new ArgumentException("Invalid worker handle.");
             if (!AssignProcessToJobObject(job, process)) throw new Win32Exception(Marshal.GetLastWin32Error());
         }
+        private Accounting ReadAccounting() {
+            Accounting info;
+            if (!QueryInformationJobObject(job, 1, out info, (uint)Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return info;
+        }
         public uint ActiveProcesses {
-            get {
-                Accounting info;
-                if (!QueryInformationJobObject(job, 1, out info, (uint)Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero))
-                    throw new Win32Exception(Marshal.GetLastWin32Error());
-                return info.ActiveProcesses;
-            }
+            get { return ReadAccounting().ActiveProcesses; }
+        }
+        // Only after the original process handle has signalled a successful exit.
+        // A nonempty job that ever admitted another process cannot use this grace period.
+        internal bool ExitAccounted() {
+            Accounting info = ReadAccounting();
+            if (info.ActiveProcesses == 0) return true;
+            if (info.TotalProcesses != 1 || info.ActiveProcesses != 1)
+                throw new InvalidOperationException("Worker descendants remain active.");
+            return false;
         }
         public void Terminate() {
             if (!TerminateJobObject(job, 1)) throw new Win32Exception(Marshal.GetLastWin32Error());

@@ -128,7 +128,7 @@ export function useEpsonPaper(scope:string,request:(url:string,options:RequestIn
     {current.checking&&<p role="status">Checking the Epson driver…</p>}
     {!target&&current.message&&<p className="mt-1 max-w-72 text-amber-900" role="status">{current.message}</p>}
   </div>;
-  const control=key&&<div className="my-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800">
+  const control=key&&<div className="review-printer my-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800">
     <label className="flex flex-wrap items-center justify-between gap-1 font-semibold">Invoice printer
       <select className="max-w-full rounded border border-slate-300 bg-white p-1.5"
         disabled={busy||current.checking||printing} value={choice} onChange={e=>void choose(e.target.value as Choice)}>

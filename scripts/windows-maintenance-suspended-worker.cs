@@ -97,7 +97,15 @@ namespace RSNextward.Maintenance {
                     uint code;
                     if (!GetExitCodeProcess(info.process, out code) || code != 0)
                         throw new InvalidOperationException("Worker failed.");
-                    if (job.ActiveProcesses != 0) throw new InvalidOperationException("Worker descendants remain active.");
+                    // Process signalling may precede the job's exit accounting.
+                    // Wait only for the original worker, within the original timeout.
+                    long deadline = Math.Min((long)timeoutMs, elapsed.ElapsedMilliseconds + 1000L);
+                    while (!job.ExitAccounted()) {
+                        cancellation.ThrowIfCancellationRequested();
+                        long remaining = deadline - elapsed.ElapsedMilliseconds;
+                        if (remaining <= 0) throw new InvalidOperationException("Worker exit accounting timed out.");
+                        Thread.Sleep((int)Math.Min(10L, remaining));
+                    }
                     cancellation.ThrowIfCancellationRequested();
                     complete = true;
                 } finally {

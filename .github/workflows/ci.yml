@@ -137,7 +137,7 @@ jobs:
         run: node --import tsx --test tests/ars-hardware-shop.test.mjs tests/ars-billing-mode.test.mjs
       - name: Check retail, wholesale and dealer switches and walk-in review in Chrome
         run: node tests/ui/check-billing-switch.cjs
-      - name: Verify invoice review and payment safeguards
+      - name: Verify short-window invoice review and payment safeguards
         run: |
           node --import tsx --test tests/ars-release-readiness.test.mjs tests/ars-server-entrypoints.integration.mjs
           node tests/ui/check-invoice-review.cjs

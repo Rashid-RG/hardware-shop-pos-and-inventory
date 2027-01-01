@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
+import {blockedDraftReader} from '../scripts/invoice-draft-read-probe.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {heldRevision,moveInvoiceDraft,readInvoiceDraft,saveInvoiceDraft,discardInvoiceDraft} from '../backend/invoiceDraftStore.mjs';
@@ -10,6 +12,31 @@ const {pool,initDbTables,addCustomerCreditPayment}=await import('../backend/db.t
 test('collection methods, shift boundaries and held invoices',async t=>{
  await initDbTables();
  try{
+  await t.test('draft cancellation probe identifies only the reader blocked by its own table lock',async()=>{
+   const scope={ownerId:randomUUID(),ownerCreatedAt:new Date().toISOString(),shopId:randomUUID()};
+   const locker=await pool.connect(), reader=await pool.connect();
+   try{
+    const pid=(await reader.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    for(const read of [heldRevision,readInvoiceDraft]){
+     await locker.query('BEGIN');
+     let pending;
+     try{
+      await locker.query('LOCK TABLE public.ars_editable_invoice_drafts IN ACCESS EXCLUSIVE MODE');
+      assert.equal(await blockedDraftReader(locker),null);
+      pending=read(reader,scope);
+      pending.catch(()=>{});
+      let observed=null;
+      for(let n=0;n<100&&observed===null;n++){
+       await delay(20);
+       observed=await blockedDraftReader(locker);
+      }
+      assert.equal(observed,pid);
+      assert.equal(await blockedDraftReader(pool),null);
+     }finally{await locker.query('ROLLBACK');}
+     assert.equal(await pending,null);
+    }
+   }finally{reader.release();locker.release();}
+  });
   await t.test('unsupported payments never post in either accounting mode',async()=>{
    const date=new Date().toISOString().slice(0,10);
    for(const enabled of [false,true]){

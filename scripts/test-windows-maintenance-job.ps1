@@ -12,6 +12,10 @@ try {
  [RSNextward.Maintenance.SuspendedWorker]::Run($node,[string[]]@('-e',$code,$marker,'a b','quoted"value','tail\'),$fixture,15000)
  $actual=Get-Content -LiteralPath $marker -Raw|ConvertFrom-Json
  if ($actual.Count -ne 3 -or $actual[0] -cne 'a b' -or $actual[1] -cne 'quoted"value' -or $actual[2] -cne 'tail\') {throw 'Worker argument round trip failed.'}
+ # Exercise short-lived workers repeatedly to catch delayed job accounting.
+ for ($attempt=0; $attempt -lt 8; $attempt++) {
+  [RSNextward.Maintenance.SuspendedWorker]::Run($node,[string[]]@('-e','process.exit(0)'),$fixture,15000)
+ }
  foreach ($case in @('exit','timeout','descendant')) {
   $pidFile=Join-Path $fixture "$case.pid"
   $timeout=15000

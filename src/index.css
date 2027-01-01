@@ -852,3 +852,40 @@ dialog.ars-finder[open] {display:flex;flex-direction:column}
   .review-body[data-detailed=true] .review-breakdown { padding:6px 2px; }
   .review-body[data-detailed=true] .review-discount { padding:7px 0; gap:4px; }
 }
+
+/* Browser chrome can leave a laptop with less than 600px of usable height. */
+@media (min-width:860px) and (max-height:650px) {
+  #pos-review-backdrop { padding:6px; }
+  .review-header,.review-footer { padding:5px 12px; }
+  .review-bill,.review-payment { padding:8px 10px; }
+  .review-body h3 { margin-bottom:5px; }
+  .review-line { padding-block:6px; }
+  .review-body .review-breakdown { padding-block:4px; }
+  .review-body .review-discount { padding-block:5px; gap:4px; }
+  .review-body .review-extras:not(:has([open])) {
+    display:grid;
+    grid-template-columns:1.6fr 1fr;
+  }
+  .review-extras { margin-top:5px; }
+  .review-extras details { padding:5px 7px; }
+  .review-extras details:only-child { grid-column:1/-1; }
+  .review-bill .review-credit,.review-bill .review-history { margin-top:5px; padding:4px 8px; }
+  .review-bill .review-printer { margin-block:5px 0; padding:4px 8px; }
+  .review-payment>*+* { margin-top:5px; }
+  .review-method { min-height:38px; padding:4px 2px; gap:2px; }
+  .review-payment fieldset { padding:5px 8px; }
+  .review-payment fieldset>* { margin-block-end:4px; }
+  .review-payment fieldset>:last-child { margin-block-end:0; }
+  .review-cheque>.grid { row-gap:4px; }
+  .review-payment .review-terms-toggle { padding:6px 8px; }
+}
+@media (min-width:860px) and (max-height:590px) {
+  .review-header>div:first-child,.review-total { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
+  .review-header h2 { font-size:17px; }
+  .review-total { max-width:40%; justify-content:flex-end; overflow-wrap:anywhere; }
+  .review-total strong { font-size:20px; }
+  .review-method { flex-direction:row; flex-wrap:wrap; align-content:center; gap:3px; }
+  .review-method svg { display:none; }
+  .review-body[data-detailed=true] .review-discount { padding-block:4px; }
+  .review-payment .review-cheque input { padding-block:5px; }
+}

@@ -33,10 +33,11 @@ async function fixture(){
    return Response.json([]);
  };
  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
- async function wait(selector){
-   for(let i=0;i<150;i++){const e=document.querySelector(selector);if(e)return e;await pause(20);}
-   throw Error('Missing '+selector);
+ async function until(read,message){
+   for(let i=0;i<150;i++){const value=read();if(value)return value;await pause(20);}
+   throw Error(message);
  }
+ const wait=selector=>until(()=>document.querySelector(selector),'Missing '+selector);
  function check(ok,label){if(!ok)throw Error(label);}
  createRoot(document.getElementById('root')).render(React.createElement(POS,{
    products:cart.map(l=>l.product),employees:[{id:'rep',name:'Sales desk',shopId:'shop'}],requestedBuyer:params.has('switch')?'second':undefined,
@@ -48,26 +49,25 @@ async function fixture(){
    const decision=await wait('dialog[open] footer button:last-child');
    check(decision.textContent.includes('Second Hardware'),'Requested customer not shown');
    decision.click();
-   for(let i=0;i<100&&!document.body.innerText.includes('Resume held invoice');i++)await pause(30);
+   const resume=await until(()=>[...document.querySelectorAll('button')].find(b=>b.textContent==='Resume held invoice'&&!b.disabled),'Held draft unavailable');
    check(held?.draft.customerId===customer.id&&held.draft.lines.length===1&&!active,'Original cart not held');
    check(document.body.innerText.includes('Second Hardware'),'Wrong customer after switch');
-   const resume=[...document.querySelectorAll('button')].find(b=>b.textContent==='Resume held invoice');
-   check(resume&&!resume.disabled,'Held draft unavailable');
-   resume.click();await pause(220);
+   resume.click();
+   await until(()=>active?.draft.customerId===customer.id&&!held&&document.body.innerText.includes('Central Hardware'),'Resume did not complete');
    check(active?.draft.customerId===customer.id&&!held&&document.body.innerText.includes('Central Hardware')&&!writes,'Held invoice did not resume');
    document.body.dataset.result='passed';return;
  }
  (await wait('#pos-review-trigger:not(:disabled)')).click();
  const dialog=await wait('#pos-review-dialog');
  if(params.has('offline')){
-   await pause(160);
-   check(dialog.textContent.includes('Cheque history unavailable'),'Missing unavailable-history message');
+   await until(()=>dialog.textContent.includes('Cheque history unavailable'),'Missing unavailable-history message');
+   await wait('#pos-save-only-trigger:not(:disabled)');
    check(!dialog.querySelector('#pos-save-only-trigger').disabled,'Unavailable history blocked review');
    check(!writes,'Reading history changed data');
    document.body.dataset.result='passed';return;
  }
  const alert=await wait('.review-history');
- await pause(120);
+ await until(()=>dialog.querySelector('.review-credit')?.innerText.includes('5,600.00'),'Credit summary did not load');
  check(!alert.open&&!alert.textContent.includes('PRIVATE'),'History must be closed and scoped');
  check(dialog.querySelector('.review-credit').innerText.includes('5,600.00'),'Past bounce changed credit balance');
  if(params.has('limit')){
@@ -80,7 +80,7 @@ async function fixture(){
  await wait('#pos-pay-trigger:not(:disabled)');
  function checkLayout(){
   for(const panel of dialog.querySelectorAll('.review-bill,.review-payment')){
-   check(panel.scrollHeight<=panel.clientHeight+1,'Scrolling in '+panel.className);
+   check(panel.scrollHeight<=panel.clientHeight+1,'Scrolling in '+panel.className+' at '+innerWidth+'x'+innerHeight+' ('+panel.scrollHeight+' > '+panel.clientHeight+')');
    check(panel.scrollWidth<=panel.clientWidth+1,'Overflow in '+panel.className);
  }
  }
@@ -90,7 +90,7 @@ async function fixture(){
  alert.open=false;
  for(const mode of ['cheque','mixed','bank-transfer','cash']){
    dialog.querySelector('#paymethod-'+mode).click();
-   await pause(100);
+   await wait('#paymethod-'+mode+'[aria-pressed=true]');
    check(dialog.querySelector('#paymethod-'+mode).getAttribute('aria-pressed')==='true',mode);
    checkLayout();
    check(save.disabled,'Incomplete payment accepted for '+mode);
@@ -102,7 +102,7 @@ async function fixture(){
  account.value='cash';account.dispatchEvent(new Event('change',{bubbles:true}));
  await wait('#pos-save-only-trigger:not(:disabled)');
  dialog.querySelector('[aria-label="Close payment review"]').click();
- await pause(60);
+ await until(()=>!document.querySelector('#pos-review-dialog'),'Review did not close');
  check(!document.querySelector('#pos-review-dialog')&&!writes,'Review must not post or print');
  document.body.dataset.result='passed';
 }
