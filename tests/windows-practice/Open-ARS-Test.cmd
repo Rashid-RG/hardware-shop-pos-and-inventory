@@ -1,7 +1,7 @@
 @echo off
 setlocal
-title ARS 1.1.21 - Windows Sandbox only
-echo ARS 1.1.21 - PRACTICE ONLY
+title ARS 1.1.22 - Windows Sandbox only
+echo ARS 1.1.22 - PRACTICE ONLY
 echo This check does not install or change any Windows features.
 if not exist "%SystemRoot%\System32\WindowsSandbox.exe" (
  echo STOP - Windows Sandbox was not found. Leave the installed ARS unchanged.

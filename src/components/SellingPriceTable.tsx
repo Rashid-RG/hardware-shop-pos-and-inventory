@@ -1,3 +1,4 @@
+import {boxWarnings} from '../utils/productPacks';
 import {sellingMargin} from '../utils/sellingMargin';
 import {priceWarnings,validPrice} from '../utils/productPricing';
 import React, {useState} from 'react';
@@ -43,7 +44,7 @@ export function SellingPriceTable({rows,currency,id,expandTiers,registration=fal
       {visible.map(t=><span key={t.name} className={t.slot===1?'text-indigo-800':''}>{t.name}{t.slot===0||t.slot===1&&registration?' *':''}</span>)}
     </div>
     {rows.map((row,i)=>{
-      const warnings=priceWarnings(row.cost,row.prices);
+      const warnings=[...priceWarnings(row.cost,row.prices),...boxWarnings(rows,row,currency)];
       return <div key={row.id} className="ars-price-row border-t border-slate-100">
         <div className="break-words text-slate-800">
           <strong className="text-sm">{row.label}</strong>{!!row.baseUnits&&row.baseUnits>1&&<span> × {row.baseUnits}</span>}

@@ -40,6 +40,8 @@ async function fixture(){
  }));
  }
  createRoot(document.querySelector('main')).render(React.createElement(Counter));
+ await wait(()=>document.querySelector('#pos-total-price')?.textContent.includes('10,000.00'),'restored legacy cart');
+ if(document.querySelector('[aria-label="Billing prices"] [aria-pressed=true]'))throw Error('Legacy draft repriced on open');
  for(const [mode,rate,format] of [['wholesale',900,'a4'],['dealer',850,'a4'],['retail',1000,'thermal']]){
    const button=await wait(()=>Array.from(document.querySelectorAll('[aria-label="Billing prices"] button')).find(b=>!b.disabled&&b.textContent.includes(mode)),mode);
    button.click();

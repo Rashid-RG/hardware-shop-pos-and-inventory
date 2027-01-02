@@ -71,7 +71,7 @@ try {
  # This entry cannot start the POS or install a release. The owner worker
  # rechecks the complete held terminal binding under its native mutex.
  $held112=(-not $InstallPreparedVersion -and $bridgeProject -ine $original -and
-   $bridgeProject -ieq (Join-Path $state 'prepared-releases\1.1.21') -and
+   $bridgeProject -ieq (Join-Path $state 'prepared-releases\1.1.22') -and
    (Test-Path -LiteralPath (Join-Path $runtime '.ars-writer-loss.json') -PathType Leaf))
  if ($OwnerReview -and -not $held112) {throw 'Owner review unavailable.'}
  if ($held112 -and ($OwnerReview -or [Windows.Forms.MessageBox]::Show($form,'Billing is paused. Open the owner recovery check? Choose No to continue to Maintenance Center.','ARS Distributors | TEST','YesNo','Question','Button2') -eq 'Yes')) {
@@ -95,10 +95,10 @@ try {
   $terminal=Get-Content -LiteralPath (Join-Path $state 'desktop-control\installed-operational-release.json') -Raw|ConvertFrom-Json
   if ($pointer.schema -ne 1 -or $pointer.kind -cne 'installed-release-pointer' -or $pointer.activationAllowed -isnot [bool] -or $pointer.activationAllowed -or $terminal.journal.phase -cne 'completed') {throw 'Held owner selection required.'}
   . (Join-Path $original 'scripts\windows-installed-release-review.ps1')
-  $ownerProof=Get-ArsInstalledReleaseReview $bridgeProject '1.1.21' 'candidate' $state
+  $ownerProof=Get-ArsInstalledReleaseReview $bridgeProject '1.1.22' 'candidate' $state
   if ($ownerProof.schema -ne 1 -or $ownerProof.activationAllowed -isnot [bool] -or $ownerProof.activationAllowed -or $ownerProof.provenance -cne 'signed-source-and-local-build' -or $ownerProof.digest -cnotmatch '^[a-f0-9]{64}$' -or $ownerProof.serverDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Owner tools unavailable.'}
   foreach ($record in @($pointer,$terminal.release,$ownerProof)) {
-   if ($record.project -ine $bridgeProject -or $record.version -cne '1.1.21' -or $record.digest -cne $ownerProof.digest -or $record.serverDigest -cne $ownerProof.serverDigest) {throw 'Held release mismatch.'}
+   if ($record.project -ine $bridgeProject -or $record.version -cne '1.1.22' -or $record.digest -cne $ownerProof.digest -or $record.serverDigest -cne $ownerProof.serverDigest) {throw 'Held release mismatch.'}
   }
   foreach ($path in $proof112.Keys) {
    Assert-ArsPlainPath $path

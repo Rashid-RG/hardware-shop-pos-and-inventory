@@ -46,7 +46,10 @@ test('confirmed sale clears all draft metadata before asynchronous receipt work'
  const a=pos.indexOf("const response = await readCheckoutReply("),b=pos.indexOf("let invoiceQrData",a);
  assert.ok(a>=0&&b>a,'Expected the guarded checkout and receipt boundary');
  const reset=pos.slice(a,b);
- for(const expected of ["setCart([])","setSelectedCustomer({id:''","setSelectedSalesRepId('')","setBillingCustomerName('')","setBillingCustomerPhone('')","setBillingCustomerAddress('')","setDiscountMode('amount')","setDiscountInput('0')","setPaymentMethod('Credit Account')","setInvoiceAccountId('')","setCreditDueDate('')","setCreditEvidence('')","setChequeSelected(false)","setChequeRows([blankCheque()])","setMultipleChequeAmounts(false)","resetMixed()","setWholesaleMetaDraft({transportCharges:''","setSavedAttached(false)"])assert.ok(reset.includes(expected),expected);
+ for(const expected of ["setCart([])","setSelectedCustomer({id:''","setSelectedSalesRepId('')","setBillingCustomerName('')","setBillingCustomerPhone('')","setBillingCustomerAddress('')","setDiscountMode('amount')","setDiscountInput('0')","setPaymentMethod('Credit Account')","setInvoiceAccountId('')","setCreditDueDate('')","setCreditEvidence('')","setChequeSelected(false)","setChequeRows([blankCheque()])","setMultipleChequeAmounts(false)","resetMixed()","setWholesaleMetaDraft(newInvoiceMeta())","setSavedAttached(false)"])assert.ok(reset.includes(expected),expected);
+ const defaults=pos.slice(pos.indexOf('const emptyInvoiceMeta ='),pos.indexOf('const [wholesaleMetaDraft,'));
+ for(const field of ['transportCharges','deliveryCharges','warrantyInformation','dispatchMethod','vehicleNumber','deliveryNoteNumber','batchNumber','supplierReference','deliveryStatus'])
+  assert.ok(defaults.includes(field+":''"),field);
  const accepted=reset.indexOf('if (response.ok)');
  const confirmed=reset.indexOf('const completedTx = response.data;');
  assert.ok(accepted>=0&&confirmed>accepted&&confirmed<reset.indexOf('setCart([])'));

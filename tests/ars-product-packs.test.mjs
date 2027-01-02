@@ -107,3 +107,29 @@ test('saved invoices group only adjacent shared units of the same item and varia
   assert.equal(html.match(/<li /g).length,7);
   assert.ok(html.indexOf('Pair')<html.indexOf('Box')&&html.indexOf('Box')<html.indexOf('Piece'));
 });
+
+import {boxBreakdown,availableStockLabel,boxWarnings} from '../src/utils/productPacks.ts';
+test('one shared count becomes boxes plus loose pieces after mixed quantities',()=>{
+  const config=newStockConfig('Piece',3500,'3000','',[pack('Box',12,39600)]);
+  const total=openingStock('Piece',4,[pack('Box',12,39600,8)]);
+  assert.equal(total,100);
+  assert.equal(boxBreakdown(total,12),'8 boxes + 4 pieces');
+  assert.equal(availableStockLabel(config,total-14),'7 boxes + 2 pieces (86 pieces)');
+  assert.equal(availableStockLabel(config,13),'1 box + 1 piece (13 pieces)');
+  assert.equal(availableStockLabel(config,12),'1 box (12 pieces)');
+  assert.equal(availableStockLabel(config,1),'1 piece');
+  assert.equal(availableStockLabel(config,0),'0 pieces');
+  assert.equal(boxBreakdown(12,0),'');
+  assert.equal(availableStockLabel({...config,baseUnit:'Pair'},13),'13 pairs');
+});
+test('box warnings compare each configured tier to equivalent pieces in whole cents',()=>{
+  const each={label:'Piece',baseUnits:1,prices:[300,270,250]};
+  const box={label:'Box',baseUnits:12,prices:[3300,3250,'']};
+  const check=()=>boxWarnings([box,each],box,'Rs.');
+  assert.deepEqual(check(),['Wholesale box costs Rs. 10.00 more than 12 pieces']);
+  box.prices=[3600,3240,3000];assert.deepEqual(check(),[]);
+  box.prices=[3600.01,3239,3000.01];assert.deepEqual(check(),[
+    'Retail box costs Rs. 0.01 more than 12 pieces','Dealer box costs Rs. 0.01 more than 12 pieces']);
+  each.prices=[0.29,0,''];box.prices=[3.48,1,1];assert.deepEqual(check(),[]);
+  assert.deepEqual(boxWarnings([each],{...box,baseUnits:undefined},'Rs.'),[]);
+});

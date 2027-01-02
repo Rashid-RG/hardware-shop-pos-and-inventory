@@ -1,5 +1,5 @@
 # ARS TEST: verify a9de3c9 with explicit wholesale and retail prices in the Windows practice shop.
-# Dell TEST 1.1.21 includes the published 1.1.19 source in the upgrade rehearsal.
+# Dell TEST 1.1.22 includes 1.1.21 TEST and the shared 1.1.19 source in the upgrade rehearsal.
 # Dell TEST 1.1.16 — validate payment, cheque and receivables changes.
 # Dell TEST 1.1.15: validate a2e6f1a8 customer shortcuts, blank billing and restored invoice selection.
 # Recheck both disposable business servers on distinct loopback ports before encrypted restore.
@@ -738,68 +738,75 @@ jobs:
           ref: dd574afeb8d9cf42e74ea6b429cf418b596615de
           path: .ars-previous-1110
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.12 source for the 1.1.21 rehearsal
+      - name: Check out the signed Dell TEST 1.1.12 source for the 1.1.22 rehearsal
         if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 6bb669c64b1c08c2398fe14524803c376e22bcd9
           path: .ars-previous-1112
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.13 source for the 1.1.21 rehearsal
+      - name: Check out the signed Dell TEST 1.1.13 source for the 1.1.22 rehearsal
         if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 43dcbbf704ef13e48dc29ebe30b89a00d682962d
           path: .ars-previous-1113
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.14 source for the 1.1.21 rehearsal
+      - name: Check out the signed Dell TEST 1.1.14 source for the 1.1.22 rehearsal
         if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 01eb0327fe899c90d023bbf01df7107e5d404250
           path: .ars-previous-1114
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.15 source for the 1.1.21 rehearsal
+      - name: Check out the signed Dell TEST 1.1.15 source for the 1.1.22 rehearsal
         if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: ae0db7e74c18626618aa5839e36f4c514eeeccec
           path: .ars-previous-1115
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.16 source for the 1.1.21 rehearsal
+      - name: Check out the signed Dell TEST 1.1.16 source for the 1.1.22 rehearsal
         if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 2b6d7999ea2244727b8561bed0c1469f7c05346f
           path: .ars-previous-1116
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.17 source for the 1.1.21 rehearsal
+      - name: Check out the signed Dell TEST 1.1.17 source for the 1.1.22 rehearsal
         if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 45c96835f663e65cfb8248e9794702c0a56eb10c
           path: .ars-previous-1117
           persist-credentials: false
-      - name: Check out the signed Dell TEST 1.1.18 source for the 1.1.21 rehearsal
+      - name: Check out the signed Dell TEST 1.1.18 source for the 1.1.22 rehearsal
         if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 68f25afd06298268f959d350a4a680f5e800239b
           path: .ars-previous-1118
           persist-credentials: false
-      - name: Check out the published Windows 1.1.19 source for the 1.1.21 rehearsal
+      - name: Check out the published Windows 1.1.19 source for the 1.1.22 rehearsal
         if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 41fdfd278d5a050b07dee2fec567c62bba5907a7
           path: .ars-previous-1119
           persist-credentials: false
-      - name: Check out the published Windows 1.1.20 source for the 1.1.21 rehearsal
+      - name: Check out the published Windows 1.1.20 source for the 1.1.22 rehearsal
         if: github.ref == 'refs/heads/codex/ars-1119-services-test'
         uses: actions/checkout@v4
         with:
           ref: 256ac3f71d38b0d0d99970cccff806c640b1ebe3
           path: .ars-previous-1120
+          persist-credentials: false
+      - name: Check out Dell TEST 1.1.21 for the 1.1.22 upgrade rehearsal
+        if: github.ref == 'refs/heads/codex/ars-1119-services-test'
+        uses: actions/checkout@v4
+        with:
+          ref: 0af9fc75c2fa5096198d7c62b678a81ed56d55e5
+          path: .ars-previous-1121
           persist-credentials: false
       - name: Rehearse database upgrades to the recovery build with rollback and encrypted restore
         if: (github.ref == 'refs/heads/codex/ars-116-sleep-resume-test' || (github.ref == 'refs/heads/codex/ars-117-recovery-test' || github.ref == 'refs/heads/codex/ars-118-recovery-test' || (github.ref == 'refs/heads/codex/ars-119-draft-recovery-test' || github.ref == 'refs/heads/codex/ars-119-durable-recovery-test' || github.ref == 'refs/heads/codex/ars-1110-registered-recovery-test' || (github.ref == 'refs/heads/codex/ars-1111-awake-timeout-test' || github.ref == 'refs/heads/codex/ars-1111-packed-credit-review-test' || github.ref == 'refs/heads/codex/ars-1119-services-test'))))
@@ -812,7 +819,7 @@ jobs:
           bases=(1.0.52 1.1.5)
           if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1110-registered-recovery-test" ]]; then bases+=(1.1.9); fi
           if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1111-awake-timeout-test" || "$GITHUB_REF" == "refs/heads/codex/ars-1111-packed-credit-review-test" || "$GITHUB_REF" == "refs/heads/codex/ars-1119-services-test" ]]; then bases+=(1.1.9 1.1.10); fi
-          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1119-services-test" ]]; then bases+=(1.1.12 1.1.13 1.1.14 1.1.15 1.1.16 1.1.17 1.1.18 1.1.19 1.1.20); fi
+          if [[ "$GITHUB_REF" == "refs/heads/codex/ars-1119-services-test" ]]; then bases+=(1.1.12 1.1.13 1.1.14 1.1.15 1.1.16 1.1.17 1.1.18 1.1.19 1.1.20 1.1.21); fi
           for base in "${bases[@]}"; do
             ARS_UPGRADE_FROM="$base" node --import tsx --test tests/upgrade-052-053.integration.mjs
           done
@@ -1229,7 +1236,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Compile TEST 1.1.21 source
+      - name: Compile TEST 1.1.22 source
         working-directory: source
         shell: powershell
         run: |
@@ -1243,7 +1250,7 @@ jobs:
       - name: Save only the unused practice kit
         uses: actions/upload-artifact@v4
         with:
-          name: ARS-Practice-1.1.21-Windows-Sandbox
+          name: ARS-Practice-1.1.22-Windows-Sandbox
           path: output/
           if-no-files-found: error
           retention-days: 3

@@ -289,6 +289,10 @@ def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=
                 notes = ("Use saved selling units for tile quotations and returns.\n"
                          "Review invoice payments and delivery details in one view.\n"
                          "Check invoice discounts and import costs with decimal rounding.")
+            if platform == "windows" and version == "1.1.22":
+                notes = ("Start new invoices with wholesale prices for managers. Keep customer pricing preferences.\n"
+                         "Set up pieces and boxes together and see full boxes plus loose pieces in Billing.\n"
+                         "Check when a box costs more than the same number of pieces before saving prices.")
             signer.sign_release(platform,version,archive,private_key,public_key,stage/platform,notes=notes,commit=commit)
         verify_feed(stage,version,public_key,commit=commit,windows_only=windows_only)
         # Only signed public artifacts are exported; never copy signing keys.

@@ -55,6 +55,42 @@ function unitKey(label:string) {
   return unitNames.get(key) ?? key;
 }
 
+// The base count is the entire shared balance. A box is another way to sell it.
+export function boxBreakdown(pieces:number,size:number):string {
+  if(!Number.isSafeInteger(pieces)||pieces<0||!Number.isSafeInteger(size)||size<2)return '';
+  const boxes=Math.floor(pieces/size);
+  const loose=pieces%size;
+  if(!boxes)return pieces===1?'1 piece':unitCount(pieces,'Piece');
+  return (boxes===1?'1 box':unitCount(boxes,'Box'))+(loose===1?' + 1 piece':loose?' + '+unitCount(loose,'Piece'):'');
+}
+
+export function availableStockLabel(config:SharedStockUnits,total:number):string {
+  const base=unitCount(total,config.baseUnit);
+  if(unitKey(config.baseUnit)!=='Piece')return base;
+  if(total===1)return '1 piece';
+  const box=config.units.find(u=>unitKey(u.label)==='Box'&&u.baseUnits>1);
+  if(!box||total<box.baseUnits)return base;
+  const split=boxBreakdown(total,box.baseUnits);
+  return split?split+' ('+base+')':base;
+}
+
+type PriceRowInput={label:string;baseUnits?:number;prices:readonly (string|number)[]};
+export function boxWarnings(rows:readonly PriceRowInput[],row:PriceRowInput,currency:string):string[] {
+  const size=row.baseUnits;
+  if(unitKey(row.label)!=='Box'||!size||!Number.isSafeInteger(size)||size<2)return [];
+  const piece=rows.find(r=>r.baseUnits===1&&unitKey(r.label)==='Piece');
+  if(!piece)return [];
+  const messages:string[]=[];
+  for(const [slot,tier] of [[1,'Wholesale'],[0,'Retail'],[2,'Dealer']] as const){
+    const each=Number(piece.prices[slot]),box=Number(row.prices[slot]);
+    if(!validPrice(each)||!validPrice(box))continue;
+    // Compare whole cents within a single tier. No automatic price changes.
+    const extra=Math.round(box*100)-Math.round(each*100)*size;
+    if(extra>0)messages.push(tier+' box costs '+currency.trim()+' '+(extra/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+' more than '+size+' pieces');
+  }
+  return messages;
+}
+
 export function prescribedSize(base:string,label:string):number | undefined {
   const key=unitKey(label);
   if(!key)return undefined;

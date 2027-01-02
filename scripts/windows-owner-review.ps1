@@ -1,4 +1,4 @@
-# Selected 1.1.21 TEST dialog. No startup, restore or database commands.
+# Selected 1.1.22 TEST dialog. No startup, restore or database commands.
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -8,7 +8,7 @@ Add-Type -AssemblyName System.Drawing
 
 function Show-ArsOwnerReview([Diagnostics.Process]$Worker) {
  $form=New-Object Windows.Forms.Form
- $form.Text='ARS Distributors  |  Owner recovery  |  TEST 1.1.21'
+ $form.Text='ARS Distributors  |  Owner recovery  |  TEST 1.1.22'
  $form.StartPosition='CenterScreen'
  $form.AutoScaleMode='Dpi'
  $form.ClientSize=[Drawing.Size]::new(590,370)

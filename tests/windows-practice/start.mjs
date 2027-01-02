@@ -18,7 +18,7 @@ if(!ci){
  assert.equal(root.toLowerCase(),'c:\\arspractice');
  assert(!Object.values(networkInterfaces()).flat().some(n=>!n.internal),'Restart with networking disabled');
 }
-assert.equal(JSON.parse(readFileSync('package.json')).version,'1.1.21');
+assert.equal(JSON.parse(readFileSync('package.json')).version,'1.1.22');
 for(const path of ['.env','.env.local','uploads','backups','practice-data'])assert(!existsSync(path),'Fresh practice folder required.');
 const local=join(root,'practice-data'),data=join(local,'database'),pw=join(local,'initial.txt');
 mkdirSync(local);
@@ -72,8 +72,8 @@ try{
    const check=(await db.query("SELECT current_setting('data_directory') AS location")).rows[0];
    assert.equal(realpathSync(check.location).toLowerCase(),data.toLowerCase());
    const index='dist/index.html';
-   const html=readFileSync(index,'utf8').replace('<title>RS Nextward ERP</title>','<title>PRACTICE ONLY | ARS 1.1.21</title>')
-     .replace('</head>','<style>body:after{content:"PRACTICE ONLY   /   1.1.21";position:fixed;bottom:0;left:0;background:#962336;color:white;padding:3px 10px;font:bold 12px Arial;z-index:2147483647;pointer-events:none}@media print{body:after{content:"TEST ONLY"}}</style></head>');
+   const html=readFileSync(index,'utf8').replace('<title>RS Nextward ERP</title>','<title>PRACTICE ONLY | ARS 1.1.22</title>')
+     .replace('</head>','<style>body:after{content:"PRACTICE ONLY   /   1.1.22";position:fixed;bottom:0;left:0;background:#962336;color:white;padding:3px 10px;font:bold 12px Arial;z-index:2147483647;pointer-events:none}@media print{body:after{content:"TEST ONLY"}}</style></head>');
    assert(html.includes('PRACTICE ONLY'));
    writeFileSync(index,html);
    const url='http://127.0.0.1:'+port;

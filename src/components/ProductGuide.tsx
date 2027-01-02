@@ -1,7 +1,7 @@
 import React from 'react';
 import {Check, Pencil} from 'lucide-react';
 import {priceWarnings} from '../utils/productPricing';
-import {unitCount} from '../utils/productPacks';
+import {unitCount,boxWarnings} from '../utils/productPacks';
 import type {PriceRow} from './SellingPriceTable';
 
 export type ProductStep='info'|'stock'|'prices'|'review';
@@ -60,7 +60,7 @@ export function ProductReview({name,category,sku,rows,quantities,units,stock,go,
       </div>
       <ul className="divide-y rounded-xl border bg-white">
         {rows.map((row,i)=>{
-          const warnings=priceWarnings(row.cost,row.prices);
+          const warnings=[...priceWarnings(row.cost,row.prices),...boxWarnings(rows,row,currency)];
           return <li key={row.id} className="px-3 py-2">
             <div className="ars-product-review tabular-nums" data-dealer={dealer}>
               <div><strong>{row.label}</strong>

@@ -1,5 +1,5 @@
 import {issueAmounts} from '../utils/receiptMetrics';
-import {unitCount} from '../utils/productPacks';
+import {unitCount,availableStockLabel} from '../utils/productPacks';
 import {SavedInvoice} from './SavedInvoice';
 import {FinderContext} from './ShopFinder';
 import {measures,measuredUnits,measuredLabel,lineDiscount,underMinimum,paperEntry} from '../utils/hardwareSales';
@@ -272,20 +272,19 @@ export default function POSView({
     return ()=>controller.abort();
   },[needsInvoiceAccount,mixedCheckout,paymentMethod,authFetch]);
   const printerScope=taxConfig.activeShopId?encodeURIComponent(taxConfig.activeShopId)+':'+encodeURIComponent(draftOwner||'desktop'):'';
-  const [wholesaleMetaDraft, setWholesaleMetaDraft] = useState<Record<string,string>>({
-    transportCharges: '',
-    deliveryCharges: '',
-    warrantyInformation: '',
-    dispatchMethod: '',
-    vehicleNumber: '',
-    deliveryNoteNumber: '',
-    batchNumber: '',
-    supplierReference: '',
-    deliveryStatus: '',
-    ...(!restoredDraft&&selectedCustomer.billingMode&&(isAdminSeller||selectedCustomer.billingMode==='retail')
-       ?{billingMode:selectedCustomer.billingMode,receiptFormat:preferredReceipt(printerScope,selectedCustomer.billingMode)}:{}),
-    ...restoredDraft?.wholesaleMeta,
-  });
+  const emptyInvoiceMeta = {
+    transportCharges:'', deliveryCharges:'', warrantyInformation:'', dispatchMethod:'',
+    vehicleNumber:'', deliveryNoteNumber:'', batchNumber:'', supplierReference:'', deliveryStatus:'',
+  };
+  const newInvoiceMeta = (buyer?: Customer): Record<string,string> => {
+    const mode = buyer?.billingMode ?? (isAdminSeller ? 'wholesale' : undefined);
+    if (!mode || (!isAdminSeller && mode !== 'retail')) return {...emptyInvoiceMeta};
+    return {...emptyInvoiceMeta, billingMode:mode, receiptFormat:preferredReceipt(printerScope,mode)};
+  };
+  // Older drafts without a tier must keep the prices already on their lines.
+  const [wholesaleMetaDraft, setWholesaleMetaDraft] = useState<Record<string,string>>(() =>
+    restoredDraft ? {...emptyInvoiceMeta,...restoredDraft.wholesaleMeta} : newInvoiceMeta(selectedCustomer)
+  );
   const billingMode=isBillingMode(wholesaleMetaDraft.billingMode)?wholesaleMetaDraft.billingMode:undefined;
   const retail=billingMode==='retail';
   const walkIn=retail&&!selectedCustomer.id;
@@ -486,7 +485,7 @@ export default function POSView({
         setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
         setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setInvoiceAccountId('');
         setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();
-        setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''});
+        setWholesaleMetaDraft(newInvoiceMeta());
         setSavedAttached(false);setIsReviewOpen(false);setReceiptModel(null);setEditingDescriptionKey(null);setDescriptionDraft('');
         return true;
       }
@@ -514,7 +513,7 @@ export default function POSView({
       setChequeSelected(draft.chequeSelected===true);setChequeRows(draft.chequeRows?.length?draft.chequeRows.map(row=>({...blankCheque(),...row})):[blankCheque()]);
       setMultipleChequeAmounts(draft.multipleChequeAmounts===true);setMixedSelected(draft.mixedSelected===true);
       setMixedCash(draft.mixedCash||'');setMixedBank(draft.mixedBank||'');setMixedCashAccount(draft.mixedCashAccount||'');setMixedBankAccount(draft.mixedBankAccount||'');
-      setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:'',...draft.wholesaleMeta});
+      setWholesaleMetaDraft({...emptyInvoiceMeta,...draft.wholesaleMeta});
       setSavedAttached(true);setReceiptModel(null);setIsReviewOpen(false);setSetupDialog(null);
       if(notes.length)notify.warning('Draft restored. Review current catalog and stock before finalizing.');else notify.success('Saved invoice draft restored for editing.');
     }catch(e){notify.warning(e instanceof Error?e.message:'Unable to restore saved invoice draft.');}
@@ -583,7 +582,7 @@ export default function POSView({
       setSavedAttached(false);setCart([]);setSelectedCustomer(buyer||{id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
       setSelectedSalesRepId('');setBillingCustomerName(billingField(buyer?.name));setBillingCustomerPhone(billingField(buyer?.phone));setBillingCustomerAddress(billingField(buyer?.address));
       setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setInvoiceAccountId('');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();setPendingPrint(true);
-      setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:'',...(buyer?.billingMode&&(isAdminSeller||buyer.billingMode==='retail')?{billingMode:buyer.billingMode,receiptFormat:preferredReceipt(printerScope,buyer.billingMode)}:{})});
+      setWholesaleMetaDraft(newInvoiceMeta(buyer));
       setIsReviewOpen(false);setReceiptModel(null);setEditingDescriptionKey(null);setDescriptionDraft('');
       setDraftCustomerId('');setDraftRepId('');setCustomerSearch('');setSetupDialog(buyer?null:'customer');
       return true;
@@ -1012,6 +1011,11 @@ export default function POSView({
   };
 
   // Display each unit independently; a full box can be unavailable while pieces remain.
+  const stockSummary = (product:Product, rows:{unit:{baseUnits:number;label:string};remaining:number}[])=>{
+    const base=rows.find(row=>row.unit.baseUnits===1);
+    if(!product.sharedStockUnits||!base)return rows.map(row=>row.unit.label+': '+row.remaining).join(' · ');
+    return availableStockLabel(product.sharedStockUnits,base.remaining);
+  };
   const sellingUnitAvailability = (product: Product) => (product.sharedStockUnits?.units || []).map(unit=>({unit,remaining:availableToAdd(product,undefined,cart,unit.id)}));
   const openUnitPicker = (product: Product, variant?: ProductVariant) => {
     if(isSubmitting||checkoutUncertain||checkoutLock.current)return false;
@@ -1821,7 +1825,7 @@ export default function POSView({
         setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
         setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setInvoiceAccountId('');
         setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();
-        setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''});
+        setWholesaleMetaDraft(newInvoiceMeta());
         setEditingDescriptionKey(null);setDescriptionDraft('');setSavedAttached(false);
         // A retry may have committed earlier and a newer saved copy may exist.
         // Read current storage instead of assuming all drafts were consumed.
@@ -1984,7 +1988,7 @@ export default function POSView({
         setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
         setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setInvoiceAccountId('');
         setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();
-        setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''});
+        setWholesaleMetaDraft(newInvoiceMeta());
         setEditingDescriptionKey(null);setDescriptionDraft('');setSavedAttached(false);
         // A retry may have committed earlier and a newer saved copy may exist.
         // Read current storage instead of assuming all drafts were consumed.
@@ -2194,7 +2198,8 @@ export default function POSView({
             if(wholesaleLayout)return <div key={p.id} id={`pos-product-${p.id}`} className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs">
               {sanitizeImageSrc(p.imageUrl)&&<BillingProductPhoto product={p} compact/>}
               <div className="min-w-0 flex-1"><p className="font-semibold break-words text-slate-900">{p.name}</p><p className="break-all text-slate-500">{p.sku}</p>
-              {p.sharedStockUnits?<div className="mt-1 flex flex-wrap gap-x-2 gap-y-1">{unitAvailability.map(row=><span key={row.unit.id} className="text-slate-600">{row.unit.label}: <strong>{row.remaining}</strong> · {catalogLabel(row.unit)}</span>)}</div>:<p className="mt-1 text-slate-600">Available: {activeStock} · {activePrice}</p>}
+              {p.sharedStockUnits?<><p className="mt-1 font-semibold text-slate-800">Available {stockSummary(p,unitAvailability)}</p>
+              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">{unitAvailability.map(row=><span key={row.unit.id} className="text-slate-600">{row.unit.label} {catalogLabel(row.unit)}</span>)}</div></>:<p className="mt-1 text-slate-600">Available: {activeStock} · {activePrice}</p>}
               {!!p.variants?.length&&<select aria-label={'Variant for '+p.name} value={selectedVariant?.id||''} onChange={e=>setSelectedVariantByProduct(old=>({...old,[p.id]:e.target.value}))} className="mt-1 max-w-full rounded border p-1">{p.variants.map(v=><option key={v.id} value={v.id}>{v.name} ({v.unit})</option>)}</select>}
               {priceShortcut(p,selectedVariant??p)}
               </div><button type="button" disabled={isOut||isSubmitting||checkoutUncertain||(!p.sharedStockUnits&&missingRate(selectedVariant??p))} onClick={()=>openUnitPicker(p,selectedVariant)} className="shrink-0 rounded bg-[#182a45] px-3 py-2 font-semibold text-white disabled:opacity-40" aria-label={'Add '+p.name}>{isOut?'Out':'Add'}</button>
@@ -2275,7 +2280,7 @@ export default function POSView({
                         : 'bg-slate-100 text-slate-600'
                     }`}
                   >
-                    {isOut ? 'No stock left to add' : unitAvailability.length ? unitAvailability.map(row=>`${row.unit.label}: ${row.remaining}`).join(' · ') : `Available: ${activeStock}`}
+                    {isOut ? 'No stock left to add' : unitAvailability.length ? stockSummary(p,unitAvailability) : `Available: ${activeStock}`}
                   </span>
                 </div>
               </div>
@@ -2389,7 +2394,7 @@ export default function POSView({
                     const displayUnit = unitAvailability.find(row=>row.unit.id===getDefaultSellingUnit(product)?.id && row.remaining>0) || unitAvailability.find(row=>row.remaining>0) || unitAvailability[0];
                     const stock = displayUnit ? displayUnit.remaining : availableToAdd(product, variant);
                     return <div key={product.id} className="flex flex-wrap items-center gap-2 border-t border-slate-100 p-2 text-xs">
-                      <BillingProductPhoto product={product} compact/><span className="flex-1 min-w-[120px] font-medium">{product.name}<span className="block text-slate-500">{product.sku} · {stock > 0 ? (unitAvailability.length ? unitAvailability.map(row=>`${row.unit.label}: ${row.remaining}`).join(' · ') : 'Available to add: '+stock) : 'No stock left to add'}</span></span>
+                      <BillingProductPhoto product={product} compact/><span className="flex-1 min-w-[120px] font-medium">{product.name}<span className="block text-slate-500">{product.sku} · {stock > 0 ? (unitAvailability.length ? stockSummary(product,unitAvailability) : 'Available to add: '+stock) : 'No stock left to add'}</span></span>
                       {!!product.variants?.length && <select aria-label={`Variant for ${product.name}`} value={variant?.id || ''} onChange={event => setSelectedVariantByProduct(old => ({...old, [product.id]: event.target.value}))} className="max-w-[160px] rounded border px-1 py-1">{product.variants.map(v => <option key={v.id} value={v.id}>{v.name} ({v.unit})</option>)}</select>}
                       <span>{priceShortcut(product,variant??product)} {catalogLabel(displayUnit?.unit ?? variant ?? product)}{displayUnit && ` / ${displayUnit.unit.label}`}</span>
                       <button type="button" disabled={stock <= 0} onClick={() => { if(openUnitPicker(product, variant)) { setSearchTerm(''); setShowInvoiceProducts(false); } }} className="rounded bg-amber-400 px-3 py-1.5 font-semibold text-slate-900 disabled:opacity-40">{stock <= 0 ? "Unavailable" : "Add"}</button>
@@ -2469,7 +2474,7 @@ export default function POSView({
                       {item.invoiceDescription ? `Description: ${item.invoiceDescription}` : '+ Add invoice description'}
                     </button>
                     <div className={`flex items-center gap-1.5 text-xs text-slate-500 font-mono mt-0.5 ${wideInvoice ? (wholesaleLayout?"2xl:hidden":"lg:hidden") : ""}`}>
-                      <button type="button" disabled={!isAdminSeller} onClick={()=>openPriceEditor(item)} className="font-semibold text-indigo-700 disabled:text-slate-500">{formatMoney(basePrice)} / unit {isAdminSeller && "· Edit rate"}</button>{item.customUnitPrice!==undefined && <span className="text-amber-700">Custom</span>}
+                      <button type="button" disabled={!isAdminSeller} onClick={()=>openPriceEditor(item)} className="font-semibold text-indigo-700 disabled:text-slate-500">{formatMoney(basePrice)} / unit {isAdminSeller && "· Edit rate"}</button>{item.customUnitPrice!==undefined && !item.priceTier && <span className="text-amber-700">Custom</span>}
                       {pricing.percentDiscount > 0 && <span className="text-emerald-600">(-{pricing.percentDiscount}%)</span>}
                       {pricing.rupeeDiscount > 0 && <span className="text-emerald-600">(-{formatMoney(pricing.rupeeDiscount)})</span>}
                     </div>
@@ -2477,7 +2482,7 @@ export default function POSView({
                   </div>
 
                   <div className="min-w-0"><label className="block text-[10px] text-slate-500 lg:sr-only">U/M</label>{item.product.sharedStockUnits ? <select aria-label={`Shared selling unit for ${item.product.name}`} value={item.sellingUnitId || ''} onChange={e=>changeSharedSellingUnit(lineKey,e.target.value)} className="w-full rounded-md border border-slate-200 bg-white px-1 py-1.5 text-xs">{item.product.sharedStockUnits.units.map(u=><option key={u.id} value={u.id}>{u.label} ({u.baseUnits})</option>)}</select> : item.product.variants?.length ? <select aria-label={`Selling unit for ${item.product.name}`} value={item.variantId || ''} onChange={e=>changeCartVariant(lineKey,e.target.value)} className="w-full rounded-md border border-slate-200 bg-white px-1 py-1.5 text-xs"><option value="" disabled>Select unit</option>{item.product.variants.map(v=><option key={v.id} value={v.id}>{v.unit || v.name} · {v.name}</option>)}</select> : <span className="text-xs text-slate-600">{item.variantUnit && item.variantUnit !== 'Unit' ? item.variantUnit : inferUnitLabel(item.product.name)} <span className="block text-[10px] text-slate-400" title="Configure shared selling units in Product Catalog to enable unit conversion">Fixed U/M</span></span>}</div>
-                  {wideInvoice && <div className={wholesaleLayout?"hidden 2xl:block text-right font-mono pt-2":"hidden lg:block text-right font-mono pt-2"}><button type="button" disabled={!isAdminSeller} onClick={()=>openPriceEditor(item)} className="text-indigo-700 disabled:text-slate-700">{formatMoney(basePrice)}{isAdminSeller && <span className="block text-[10px]">Edit rate</span>}</button>{item.customUnitPrice!==undefined && <span className="block text-[10px] text-amber-700">Custom</span>}</div>}
+                  {wideInvoice && <div className={wholesaleLayout?"hidden 2xl:block text-right font-mono pt-2":"hidden lg:block text-right font-mono pt-2"}><button type="button" disabled={!isAdminSeller} onClick={()=>openPriceEditor(item)} className="text-indigo-700 disabled:text-slate-700">{formatMoney(basePrice)}{isAdminSeller && <span className="block text-[10px]">Edit rate</span>}</button>{item.customUnitPrice!==undefined && !item.priceTier && <span className="block text-[10px] text-amber-700">Custom</span>}</div>}
                   {/* selectors and quantities */}
                   <div className={`flex flex-wrap items-center justify-between gap-2 min-w-0 ${wideInvoice ? (wholesaleLayout?"2xl:contents":"lg:contents") : ""}`}>
                     <div className={`flex items-center justify-center gap-1 bg-slate-50 border border-slate-200 rounded-md p-0.5 ${wideInvoice ? (wholesaleLayout?"2xl:bg-white 2xl:border-0":"lg:bg-white lg:border-0") : ""}`}>
@@ -2643,7 +2648,7 @@ export default function POSView({
                 {pickerPlan?<div className="flex flex-wrap items-center gap-2">
                   <span>Using <strong>{unitCount(pickerPlan.required,pickerProduct.sharedStockUnits.baseUnit)}</strong></span>
                   <span className={'rounded-lg px-2 py-1.5 font-bold '+(pickerPlan.remaining?'bg-teal-100 text-teal-950':'bg-amber-100 text-amber-950')}>
-                    Remaining {unitCount(pickerPlan.remaining,pickerProduct.sharedStockUnits.baseUnit)}
+                    Remaining {availableStockLabel(pickerProduct.sharedStockUnits,pickerPlan.remaining)}
                   </span>
                 </div>:<span>{pickerError==='Enter at least one quantity.'?'Choose quantities':'Check quantities and prices'}</span>}
                 <span>Subtotal <strong className="text-base tabular-nums">{pickerPlan?formatMoney(pickerPlan.total):'—'}</strong></span>

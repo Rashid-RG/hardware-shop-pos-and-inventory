@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { Product, ProductVariant, Role } from '../types';
 import { previewLegacyPackaging } from '../utils/legacyPackagingConversion';
-import {unitCount, unitPlurals, fixedFactor, prescribedSize, validatePackagingSetup, newStockConfig, openingStock, packChoices, stockUnits, type PackDraft, type StockUnit} from '../utils/productPacks';
+import {boxBreakdown, unitCount, unitPlurals, fixedFactor, prescribedSize, validatePackagingSetup, newStockConfig, openingStock, packChoices, stockUnits, type PackDraft, type StockUnit} from '../utils/productPacks';
 import { legacyTierIssues, validateSharedStock, type SharedStockUnits } from '../utils/unitConversion';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 
@@ -319,7 +319,10 @@ export default function ProductManagementView({
   let newOpeningStock:number|null=null;
   if(newProductMultipleUnits)try{newOpeningStock=openingStock(baseUnit,quantity,packs);}catch{/* Inline validation below. */}
   const guided=!editingProduct;
-  const steps=variants.length||packs.length?packSteps:quickSteps;
+  const simpleBox=newProductMultipleUnits&&baseUnit==='Piece'&&packs.length===1&&packs[0].label==='Box';
+  const steps=variants.length||(packs.length&&!simpleBox)?packSteps:quickSteps;
+  const boxSize=simpleBox?Number(packs[0].factor):0;
+  const splitStock=simpleBox&&newOpeningStock!==null?boxBreakdown(newOpeningStock,boxSize):'';
   const step=steps.includes(guideStep)?guideStep:'info';
   const stepIndex=steps.indexOf(step);
   const lastStep=stepIndex===steps.length-1;
@@ -1033,7 +1036,8 @@ export default function ProductManagementView({
     setNewTierPrices(saved.newTierPrices);setSaleRules(saved.saleRules||{});
     if(saved.original)setProductTab(saved.productTab);
     else {
-      const restoredSteps=saved.variants.length||saved.packs?.length?packSteps:quickSteps;
+      const singleBox=saved.baseUnit==='Piece'&&saved.packs?.length===1&&saved.packs[0].label==='Box';
+      const restoredSteps=saved.variants.length||(saved.packs?.length&&!singleBox)?packSteps:quickSteps;
       const restored=saved.hasNewPhoto?'info':restoredSteps.includes(saved.guideStep)?saved.guideStep:'info';
       setGuideStep(restored);
       setProductTab(saved.productTab==='details'?'details':restored==='stock'&&saved.variants.length?'variants':'quick');
@@ -1067,7 +1071,7 @@ export default function ProductManagementView({
   },[isFormOpen,packagingProduct,productTab]);
 
   const newPrices:PriceRow[]=[{
-    id:'base',label:newProductMultipleUnits?baseUnit:saleRules.measure?measures[saleRules.measure].base:'Unit',
+    id:'base',baseUnits:1,label:newProductMultipleUnits?baseUnit:saleRules.measure?measures[saleRules.measure].base:'Unit',
     cost:costPrice,prices:[sellingPrice||'',newTierPrices.pieceWholesale,newTierPrices.pieceDealer],
     change:(i,value)=>i===0?setSellingPrice(Number(value)):setNewTierPrices(old=>({...old,[i===1?'pieceWholesale':'pieceDealer']:value}))
   }];
@@ -1090,7 +1094,8 @@ export default function ProductManagementView({
     })})):undefined
   }));
   const stockLabel=variants.length?variants.length+' variant'+(variants.length===1?'':'s'):
-    newProductMultipleUnits?newOpeningStock===null?'Check packs':unitCount(newOpeningStock,baseUnit):
+    newProductMultipleUnits?newOpeningStock===null?'Check packs':unitCount(newOpeningStock,baseUnit)+
+      (splitStock?(newOpeningStock>=boxSize?' · '+splitStock:'')+' · '+boxSize+' per box':''):
     unitCount(quantity,saleRules.measure?measures[saleRules.measure].base:quantity===1?'unit':'units');
   const shownQuantity=newProductMultipleUnits?newOpeningStock:quantity;
   const showLowStock=!variants.length && (editingProduct||editorDirty) && shownQuantity!==null && shownQuantity<=reorderLevel;
@@ -1267,7 +1272,7 @@ export default function ProductManagementView({
                       >
                         {p.quantity} {p.sharedStockUnits?.baseUnit || ""} {isOut ? 'OUT' : isLow ? 'LOW' : 'OK'}
                       </span>
-                      {p.sharedStockUnits?.units.filter(unit=>Number.isSafeInteger(unit.baseUnits)&&unit.baseUnits>1).map(unit=><span key={unit.id} className="block text-[10px] text-slate-600">{Math.floor(p.quantity/unit.baseUnits)} {unit.label} + {p.quantity%unit.baseUnits} {p.sharedStockUnits?.baseUnit}</span>)}
+                      {p.sharedStockUnits?.units.filter(unit=>Number.isSafeInteger(unit.baseUnits)&&unit.baseUnits>1).map(unit=><span key={unit.id} className="block text-[10px] text-slate-600"> {unitCount(Math.floor(p.quantity/unit.baseUnits),unit.label)} + {unitCount(p.quantity%unit.baseUnits,p.sharedStockUnits!.baseUnit)}</span>)}
                       {expandedProduct===p.id && <span className="block text-[9px] text-slate-500">Reorder: {p.reorderLevel}</span>}
                     </td>
                     {showCatalogMetrics && <td className="px-2.5 py-2 text-center text-slate-500 tabular-nums text-[10px]">
@@ -1438,7 +1443,11 @@ export default function ProductManagementView({
                           {stockUnits.map(unit=><option key={unit}>{unit}</option>)}
                         </select>
                       </label>
-                      {!newProductMultipleUnits&&<p className="self-end pb-1 text-slate-600">Sell in packs too? Choose your smallest selling unit here.</p>}
+                      {!newProductMultipleUnits&&!hasSpecifications&&<button type="button"
+                        className="self-end rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 font-semibold text-indigo-900"
+                        onClick={()=>{setProductValidation('');setBaseUnit('Piece');setNewProductMultipleUnits(true);togglePack('Box');}}>
+                        Sell by piece and box
+                      </button>}
                     </>}
                     {showInfo&&newProductMultipleUnits&&<>
                       {packChoices(baseUnit).length>0&&<fieldset className="col-span-2">
@@ -1453,7 +1462,7 @@ export default function ProductManagementView({
                           })}
                         </div>
                       </fieldset>}
-                      {packs.length>0&&<p className="col-span-2 text-slate-600">Count each item once. Enter full packs and loose stock separately. Pack sizes are fixed after saving.</p>}
+                      {packs.length>0&&<p className="col-span-2 text-slate-600"> {simpleBox?'Enter all pieces and leave boxes at zero, or enter full boxes and loose pieces. Count each piece once.':'Enter full packs and loose stock separately in Units & stock.'} Pack sizes are fixed after saving.</p>}
                     </>}
                     {guided&&showInfo&&!newProductMultipleUnits&&!saleRules.measure&&<div className="col-span-2">
                       {variants.length?<p className="font-semibold text-indigo-900">Stock is tracked separately for each size or colour. Enter variants on the next step.</p>:
@@ -1494,7 +1503,7 @@ export default function ProductManagementView({
                     </div>}
 
                     </>}
-                    {showStock&&!!packs.length&&<p className="self-end pb-2 text-sm text-slate-700">Enter each pack size in {unitPlurals[baseUnit]}.</p>}
+                    {showStock&&!!packs.length&&<p className="self-end pb-2 text-sm text-slate-700">{simpleBox?'Enter the number of pieces in one box.':'Enter each pack size in '+unitPlurals[baseUnit]+'.'}</p>}
                 </div>}
                     {editingProduct?.sharedStockUnits&&<div className="col-span-2">
                       <SellingPriceTable currency={currencySymbol} rows={unitRows(editingProduct.sharedStockUnits,costPrice,false)}/>
@@ -1511,7 +1520,7 @@ export default function ProductManagementView({
                         const sizeLabel=baseUnit==='Piece'&&label==='Box'?'Pieces per box':unitPlurals[baseUnit]+' per '+label.toLowerCase();
                         const qtyLabel=pack?'Opening stock ('+label+')':baseUnit==='Piece'?'Opening loose pieces':'Opening stock ('+baseUnit+')';
                         return <div key={label} className="ars-stock-guide border-t border-slate-100 px-3 py-2">
-                          <strong>{label}</strong>
+                          <strong>{simpleBox?(pack?'Full boxes':'Pieces'):label}</strong>
                           {fixed?<div className="self-center">
                             <strong className="text-sm">{unitCount(pack?Number(pack.factor):1,baseUnit)}</strong>
                             <p className="mt-1 font-semibold text-teal-800">{pack?'Automatic':'Stock unit'}</p>
@@ -1521,7 +1530,7 @@ export default function ProductManagementView({
                               <input type="number" min="2" max="2147483647" step="1" inputMode="numeric" required
                                 aria-label={sizeLabel} title={baseUnit==='Piece'&&label==='Box'?'Number of loose pieces in one box':sizeLabel}
                                 value={pack.factor} onChange={e=>updatePack(label,{factor:e.target.value})}
-                                placeholder="Size" className="w-full rounded-lg border border-indigo-300 bg-white p-2"/>
+                                placeholder={simpleBox?'Pieces per box':'Size'} className="w-full rounded-lg border border-indigo-300 bg-white p-2"/>
                               <span className="shrink-0 whitespace-nowrap text-slate-600">{unitPlurals[baseUnit]}</span>
                             </span>
                           </label>}
@@ -1542,7 +1551,7 @@ export default function ProductManagementView({
                       {newOpeningStock===null?<p className="font-semibold text-amber-900">
                         {packs.some(pack=>!pack.factor)?'Enter the size of each box or carton in '+unitPlurals[baseUnit]+'.':'Enter whole pack sizes of at least 2 and check opening quantities.'}
                       </p>:<>
-                        <span>{[...(quantity?[unitCount(quantity,baseUnit)]:[]),...packs.filter(pack=>pack.count).map(pack=>unitCount(pack.count,pack.label))].join(' + ')||'No opening stock'}</span>
+                        {simpleBox?<span><strong>{unitCount(newOpeningStock,'Piece')}</strong>{newOpeningStock>=boxSize?' = '+splitStock:''}</span>:<span>{[...(quantity?[unitCount(quantity,baseUnit)]:[]),...packs.filter(pack=>pack.count).map(pack=>unitCount(pack.count,pack.label))].join(' + ')||'No opening stock'}</span>}
                         <span>Inventory value <strong>{currencySymbol}{(newOpeningStock*costPrice).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong></span>
                       </>}
                     </div>}
@@ -1907,7 +1916,7 @@ export default function ProductManagementView({
               {/* Submitting buttons */}
               <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-5 flex flex-wrap items-center gap-3">
                 <div role="status" className="w-full sm:w-auto sm:flex-1 text-xs text-slate-600">
-                  {newProductMultipleUnits&&newOpeningStock!==null&&(!packs.length||step!=='info')&&<strong className="mr-2 text-sm text-teal-900">Opening stock {unitCount(newOpeningStock,baseUnit)}</strong>}
+                  {newProductMultipleUnits&&newOpeningStock!==null&&(!packs.length||simpleBox||step!=='info')&&<strong className="mr-2 text-sm text-teal-900">Opening stock {unitCount(newOpeningStock,baseUnit)}</strong>}
                   {editorDirty?'Unsaved changes':editingProduct?'No unsaved changes':'* Required'}
                   {showLowStock&&(!guided||showStock)&&<p className="mt-1 flex items-center gap-1 font-semibold text-amber-900">
                     <AlertTriangle className="size-4 shrink-0" aria-hidden="true"/>

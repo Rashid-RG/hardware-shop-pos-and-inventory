@@ -20,8 +20,8 @@ export function reviewPackage(pkg,label){
 
 // Build metadata only. Desktop opt-ins, owner IDs and secrets are never exported.
 export function servicePackage(pkg,label){
- if(pkg.version!=='1.1.21'||pkg.arsWindowsAutomaticUpdateProtocol!=='fresh-registered-v1'||
-    Object.hasOwn(pkg,'arsWindowsPhoneProtocol'))throw Error('Use the original 1.1.21 TEST source.');
+ if(pkg.version!=='1.1.22'||pkg.arsWindowsAutomaticUpdateProtocol!=='fresh-registered-v1'||
+    Object.hasOwn(pkg,'arsWindowsPhoneProtocol'))throw Error('Use the original 1.1.22 TEST source.');
  const {arsWindowsServiceReview,...base}=reviewPackage(pkg,label);
  return {...base,arsWindowsAutomaticUpdateProtocol:pkg.arsWindowsAutomaticUpdateProtocol,arsWindowsPhoneProtocol:'recovery-only-v1'};
 }
