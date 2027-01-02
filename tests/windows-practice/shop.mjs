@@ -30,7 +30,7 @@ export async function prepare(shopServer,db,port,verifyReturns=false) {
     business:{name:'PRACTICE ONLY',address:'Sample data only',phone:'',invoicePrefix:'TEST'}},201);
  token=(await request('auth/login',{email,password,shopId:'shop-main'})).token;
  assert.ok(token);
- const item=await request('products',{name:'TEST Hammer',sku:'TEST-100',barcode:'TEST-100',category:'Hardware',costPrice:50,sellingPrice:100,quantity:12,reorderLevel:2,description:'Sample stock'});
+ const item=await request('products',{name:'TEST Hammer',sku:'TEST-100',barcode:'TEST-100',category:'Hardware',costPrice:50,sellingPrice:100,wholesalePrice:90,quantity:12,reorderLevel:2,description:'Sample stock'});
  const customer=await request('customers',{name:'TEST Customer',creditLimit:10000});
  const rep=await request('employees',{name:'TEST Sales',role:'Cashier',salary:0},201);
  const cash=await request('financial-accounts',{name:'TEST Cash',kind:'Office Cash'},201);
