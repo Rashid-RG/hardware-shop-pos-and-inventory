@@ -56,15 +56,15 @@ interface DashboardViewProps {
 }
 
 const jobs=[
-  {tab:'pos',label:'New invoice',detail:'Start or resume a bill',icon:ShoppingCart},
-  {tab:'customers',label:'Receive payment',detail:'Choose a customer',icon:Wallet,mode:'payment'},
-  {tab:'reports',label:'Find invoice',detail:'View or download',icon:FileSearch,mode:'invoices'},
+  {tab:'pos',label:'New Bill',detail:'Start or resume a bill',icon:ShoppingCart},
+  {tab:'customers',label:'Receive Payment',detail:'Choose a customer',icon:Wallet,mode:'payment'},
+  {tab:'customer-outstandings',label:'Customer Outstandings',detail:'Review balances',icon:Users},
+  {tab:'reports',label:'Find Invoice',detail:'View or download',icon:FileSearch,mode:'invoices'},
   {tab:'inventory',label:'Check stock',detail:'Find an item',icon:Boxes,mode:'stock'},
   {tab:'shifts',label:'Cash shifts',detail:'Check your register',icon:Timer},
   {tab:'warehouse-receiving',label:'Receive goods',detail:'Check a delivery',icon:Truck},
   {tab:'products',label:'Products',detail:'Review the catalog',icon:Package},
   {tab:'purchases',label:'Purchase orders',detail:'Check orders',icon:ClipboardCheck},
-  {tab:'customer-outstandings',label:'Customer Outstandings',detail:'Review balances',icon:Users},
   {tab:'quotations',label:'Quotations',detail:'Prepare a quote',icon:FileText},
   {tab:'outstandings',label:'Bills & Payments',detail:'Review unpaid bills',icon:ReceiptText},
   {tab:'my-collections',label:'My Collections',detail:'Review payments',icon:Wallet},
@@ -211,8 +211,8 @@ function BusinessOverview({todayReceipts,allReceipts,customerCreditPayments,prod
   // Profit calculations
   // Gross profit per transaction = sum of (sellingPrice * qty * (1 - disc/100)) - cost per item
   const productCostMap = new Map(products.map((p) => [p.id, p.costPrice]));
-  const grossProfit = completedSales.reduce((sum, tx) => sum + saleProfit(tx, productCostMap), 0);
-  const todayProfit = todayTransactions.reduce((sum, tx) => sum + saleProfit(tx, productCostMap), 0);
+  const grossProfit = sumMoney(completedSales.map(tx=>saleProfit(tx,productCostMap)));
+  const todayProfit = sumMoney(todayTransactions.map(tx=>saleProfit(tx,productCostMap)));
 
 
   // Pie chart mapping - Category sales distribution
@@ -242,8 +242,8 @@ function BusinessOverview({todayReceipts,allReceipts,customerCreditPayments,prod
   completedSales.forEach((t) => {
     const dateStr = reportDay(t.date);
     if (dateRecord[dateStr] !== undefined) {
-      dateRecord[dateStr].revenue += t.total;
-      dateRecord[dateStr].profit += saleProfit(t, productCostMap);
+      dateRecord[dateStr].revenue = sumMoney([dateRecord[dateStr].revenue,t.total]);
+      dateRecord[dateStr].profit = sumMoney([dateRecord[dateStr].profit,saleProfit(t,productCostMap)]);
     }
   });
 
@@ -310,7 +310,7 @@ function BusinessOverview({todayReceipts,allReceipts,customerCreditPayments,prod
         {/* Gross Profit (all sales) */}
         <div id="kpi-gross-profit" className="min-w-0 bg-white p-3 rounded-xl border border-emerald-100 shadow-2xs flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Estimated gross profit</p>
+            <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Estimated gross profit</p><span className="text-xs text-slate-600">Before partial returns</span>
             <h3 className={`text-lg xl:text-xl font-bold font-sans mt-1 break-words leading-tight ${grossProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
               {grossProfit >= 0 ? '+' : '-'}{currencySymbol}{Math.abs(grossProfit).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </h3>
@@ -433,7 +433,7 @@ function BusinessOverview({todayReceipts,allReceipts,customerCreditPayments,prod
                 <Tooltip formatter={(value, name) => [`${currencySymbol}${value}`, name]} contentStyle={{ fontSize: 11, borderRadius: 8 }} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
                 <Area type="monotone" dataKey="Revenue" name="Invoice value" stroke="#6366f1" strokeWidth={2} fillOpacity={1} fill="url(#colorRevenue)" />
-                <Area type="monotone" dataKey="Profit" name="Estimated profit" stroke="#10b981" strokeWidth={2} fillOpacity={1} fill="url(#colorProfit)" />
+                <Area type="monotone" dataKey="Profit" name="Estimated profit before partial returns" stroke="#10b981" strokeWidth={2} fillOpacity={1} fill="url(#colorProfit)" />
               </AreaChart>
             </ResponsiveContainer>
           </div>
@@ -511,7 +511,7 @@ function BusinessOverview({todayReceipts,allReceipts,customerCreditPayments,prod
                   <th className="pb-2">Customer</th>
                   <th className="pb-2">Date</th>
                   <th className="pb-2 text-right">Invoice total</th>
-                  <th className="pb-2 text-right">Estimated profit</th>
+                  <th className="pb-2 text-right">Estimated profit <small className="block">Before partial returns</small></th>
                   <th className="pb-2 text-right">Payment</th>
                 </tr>
               </thead>

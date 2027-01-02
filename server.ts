@@ -188,6 +188,7 @@ import { initFinancialAccounts, listFinancialAccounts, createFinancialAccount, r
 import { initArsProfitLedger, recordArsProfitAllocation, recordArsOwnershipAgreement } from './backend/partnerProfit';
 import {reviewTestRecords,applyTestRecord} from './backend/testRecordCleanup.mjs';
 import { pool, checkoutTransaction, refundInTransaction, refundTransaction, previewMixedInvoiceRefund, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
+import {quotationIssue} from './src/utils/quotationRates';
 import { invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount, invoiceLinePricing, moneyTimesQuantity, sumMoney, validStoredMoney } from './src/utils/invoiceTotals';
 import {parseSupplierContact,updateSupplierContact} from './backend/supplierContact.mjs';
 import {parseStaffContact,updateStaffContact} from './backend/staffContact.mjs';
@@ -2926,7 +2927,7 @@ const initPostgres = async (database:Pool|PoolClient=pool) => {
     CREATE UNIQUE INDEX IF NOT EXISTS products_shop_id_sku_key ON products (shop_id, sku);
   `);
   await initShopRegister(database);
-  if(receiptBuild&&buildPackage.version==='1.1.20')await initTransactionReceipts(database);
+  if(receiptBuild&&buildPackage.version==='1.1.21')await initTransactionReceipts(database);
   await initOperationalDatabaseIndexes(database);
 };
 
@@ -4185,7 +4186,7 @@ app.get('/api/desktop-operation-result',(req,res)=>{
 });
 app.use('/api',(req,res,next)=>{
   const owner=requestScope.getStore(),checkpoint=desktopCheckpoint,writer=singleWriterLease;
-  if(!owner?.open||!checkpoint||!writer||!receiptBuild||buildPackage.version!=='1.1.20')return next();
+  if(!owner?.open||!checkpoint||!writer||!receiptBuild||buildPackage.version!=='1.1.21')return next();
   const route=transactionRoute(req.method,req.path);
   if(!route)return next();
   const auth=req as AppRequest;
@@ -7378,6 +7379,14 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     if(paymentMethod!=='Credit Account'||financialPayment)return res.status(400).json({error:'A pending cheque must be recorded as customer credit, not cleared funds.'});
     try{if(req.body.checkoutCheques!==undefined)checkoutCheques=normalizeCheckoutCheques(req.body.checkoutCheques,reportDay(new Date()));else checkoutCheque=normalizeCheckoutCheque(req.body.checkoutCheque,reportDay(new Date()));}catch(error){return res.status(400).json({error:(error as Error).message});}
   }
+  if(wholesaleMeta&&typeof wholesaleMeta==='object'){
+    if(Object.hasOwn(wholesaleMeta,'stockUnitLabels'))return res.status(400).json({error:'Stock labels are server-generated.'});
+    for(const field of ['transportCharges','deliveryCharges']){
+      const charge=wholesaleMeta[field];
+      if(charge!==undefined&&(!Number.isFinite(charge)||charge<0||charge>1e9||Math.round(charge*100)/100!==charge))
+        return res.status(400).json({error:'Enter nonnegative transport and delivery amounts with up to two decimals.'});
+    }
+  }
   if(wholesaleMeta&&typeof wholesaleMeta==='object'&&Object.prototype.hasOwnProperty.call(wholesaleMeta,'checkoutPaymentSummary'))return res.status(400).json({error:'Checkout payment summary is server-generated.'});
   let immediatePayments:ImmediateCheckoutPayment[]|undefined;
   if(req.body.immediatePayments!==undefined){
@@ -7522,6 +7531,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     const unitCostPrice = moneyTimesQuantity(rawCost,sellingUnit?.baseUnits??1);
     const pricing=invoiceLinePricing(unitSellingPrice,quantity,discountPct,Number(item.discountAmount??0));
     if(!validStoredMoney(unitSellingPrice)||!Number.isFinite(rawCost)||rawCost<0||!validStoredMoney(unitCostPrice)||!validStoredMoney(pricing.gross)||!validStoredMoney(pricing.lineTotal))return res.status(400).json({error:'Review line price, quantity or recorded unit cost; amount exceeds stored precision or range.'});
+    if(pricing.rupeeDiscount!==Number(item.discountAmount??0))return res.status(400).json({error:'Fixed item discount exceeds the amount after the percentage discount.'});
     const lineDiscountAmount=pricing.rupeeDiscount,lineTotal=pricing.lineTotal;
 
     pendingStockUpdates.push({ product: dbProduct, variantId: targetVariant?.id, quantity });
@@ -7585,7 +7595,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     }
     if (mode === 'percent') {
       const percent = Number(wholesaleMeta.invoiceDiscountPercent);
-      if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+      if (!validStoredMoney(percent) || percent > 100) {
         return res.status(400).json({ error: 'Invoice discount percentage must be between 0 and 100' });
       }
       const expectedAmount = moneyPercent(subtotal, percent);
@@ -7598,7 +7608,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   // Calculate taxes and totals
   const shopProfile = db.settings.shopProfiles?.find(shop => shop.id === activeShopId);
   const requestedInvoiceDiscount=Number(discountAmount ?? 0);
-  if(!Number.isFinite(requestedInvoiceDiscount)||requestedInvoiceDiscount<0||requestedInvoiceDiscount>1_000_000_000||roundMoney(requestedInvoiceDiscount)!==requestedInvoiceDiscount)return res.status(400).json({error:'Enter a valid invoice discount with at most two decimal places.'});
+  if(!Number.isFinite(requestedInvoiceDiscount)||requestedInvoiceDiscount<0||requestedInvoiceDiscount>subtotal||requestedInvoiceDiscount>1_000_000_000||roundMoney(requestedInvoiceDiscount)!==requestedInvoiceDiscount)return res.status(400).json({error:'Enter a discount up to the subtotal with at most two decimal places.'});
   const appliedDiscount=appliedInvoiceDiscount(subtotal,requestedInvoiceDiscount);
   const { tax, total } = invoiceTotals(subtotal, shopProfile?.taxRate ?? db.settings.taxRate, appliedDiscount);
   if(!mode&&req.body.reviewedTotal!==undefined&&req.body.reviewedTotal!==total)return res.status(409).json({error:'Prices changed. Review the bill again.'});
@@ -10220,7 +10230,11 @@ app.get('/api/item-returns/:invoice',requireRole(['Super Admin','Store Manager']
       EXISTS(SELECT 1 FROM ars_gl_cutover g JOIN ars_gl_journals j USING(shop_id)
         WHERE g.shop_id=t.shop_id AND g.posting_enabled AND j.source_kind='Sale' AND j.source_id=t.id) AS posted,
       (SELECT jsonb_agg(jsonb_build_object('lineIndex',s.idx,'name',s.product_name,'variant',s.variant_name,
-       'unit',s.selling_unit_label,'factor',coalesce(s.base_units_per_sale_unit,1),'sold',s.quantity,
+       'unit',coalesce(s.selling_unit_label,s.variant_unit),'factor',coalesce(s.base_units_per_sale_unit,1),'sold',s.quantity,
+       'stockUnit',coalesce(t.wholesale_meta->'stockUnitLabels'->>s.product_id,
+         (SELECT min(b.selling_unit_label) FROM sales_transaction_items b
+          WHERE b.transaction_id=t.id AND b.product_id=s.product_id AND b.base_units_per_sale_unit=1
+          HAVING count(DISTINCT b.selling_unit_label)=1)),
        'returned',coalesce(h.qty,0)) ORDER BY s.idx) FROM
        (SELECT i.*,row_number() OVER(ORDER BY i.id)-1 AS idx FROM sales_transaction_items i WHERE i.transaction_id=t.id) s
         LEFT JOIN LATERAL(SELECT sum(l.returned_base_quantity) AS qty FROM ars_gl_sales_return_lines l
@@ -10570,7 +10584,8 @@ app.post('/api/quotations',requireRole(['Super Admin','Store Manager','Cashier']
   const notes=String(req.body?.notes||'');
   if(!Array.isArray(items)||!items.length||items.length>100||
      !Number.isFinite(discountAmount)||discountAmount<0||discountAmount>1_000_000_000||
-     notes.length>2000||(dateRaw&&!/^\d{4}-\d{2}-\d{2}$/.test(dateRaw)))
+     notes.length>2000||(dateRaw&&(!/^\d{4}-\d{2}-\d{2}$/.test(dateRaw)||!Number.isFinite(Date.parse(dateRaw))||
+       new Date(dateRaw).toISOString().slice(0,10)!==dateRaw)))
     return res.status(400).json({error:'Invalid quotation items, discount, date, or notes.'});
   let lineSubtotal=0;
   const normalizedItems:Quotation['items']=[];
@@ -10588,14 +10603,19 @@ app.post('/api/quotations',requireRole(['Super Admin','Store Manager','Cashier']
     }
     const unit=product.sharedStockUnits?.units.find(u=>u.id===raw.sellingUnitId);
     if(raw.priceTier!==undefined&&(!['wholesale','dealer'].includes(raw.priceTier)||!['Super Admin','Store Manager'].includes(auth?.role||'')))return res.status(403).json({error:'Manager authorization and a configured price tier are required.'});
+    if((raw.sellingUnitLabel!==undefined&&raw.sellingUnitLabel!==unit?.label)||
+       (raw.baseUnitsPerSaleUnit!==undefined&&raw.baseUnitsPerSaleUnit!==unit?.baseUnits))
+      return res.status(409).json({error:'Packaging changed. Add the product again.'});
     if (product.sharedStockUnits || raw.sellingUnitId) {
       try{if (!unit || product.variants?.length || sellingTierRate(unit,raw.priceTier)!==unitPrice)throw Error('Choose a current selling unit and price.');}catch(error){return res.status(400).json({error:(error as Error).message});}
       try {baseQuantity(quantity,unit.baseUnits);} catch {return res.status(400).json({error:'Invalid packaging quantity.'});}
-    } else if(raw.priceTier!==undefined){
+    } else {
       try{
-        if(catalogRate(product,raw.priceTier)!==unitPrice)throw Error('Quotation price changed. Issue a new quotation.');
+        if(catalogRate(product,raw.priceTier??'retail')!==unitPrice)throw Error('Quotation price changed. Issue a new quotation.');
       }catch(error){return res.status(400).json({error:(error as Error).message});}
     }
+    if(lineDiscount(product.saleRules,quantity*(unit?.baseUnits??1),discount)!==discount)
+      return res.status(409).json({error:'Bulk discount changed. Review the quotation again.'});
     const pricing=invoiceLinePricing(unitPrice,quantity,discount,discountFixed);
     if(!validStoredMoney(pricing.gross)||pricing.rupeeDiscount!==discountFixed)return res.status(400).json({error:'Line amount or discount exceeds the permitted quotation amount.'});
     lineSubtotal=sumMoney([lineSubtotal,pricing.lineTotal]);
@@ -10607,7 +10627,11 @@ app.post('/api/quotations',requireRole(['Super Admin','Store Manager','Cashier']
   const profile=db.settings.shopProfiles?.find(shop=>shop.id===activeShopId);
   const appliedDiscount=appliedInvoiceDiscount(lineSubtotal,discountAmount);
   const {subtotal,tax,total}=invoiceTotals(lineSubtotal,profile?.taxRate??db.settings.taxRate,appliedDiscount);
-  if(!validStoredMoney(total)||!validStoredMoney(tax))return res.status(400).json({error:'Invalid quotation totals.'});
+  const issue=quotationIssue(normalizedItems,subtotal,discountAmount,total,
+    id=>db.products.find(p=>p.id===id&&p.shopId===activeShopId)?.saleRules);
+  if(issue||!validStoredMoney(tax))return res.status(400).json({error:issue||'Invalid quotation totals.'});
+  if(Object.entries({subtotal,tax,total}).some(([key,value])=>req.body[key]!==undefined&&req.body[key]!==value))
+    return res.status(409).json({error:'Quotation totals changed. Review the prices and tax before saving.'});
   const quotation:Quotation={
     id:'quo-'+randomUUID(),shopId:activeShopId,quoteNumber:'',
     date:new Date().toISOString(),validUntil:dateRaw||undefined,

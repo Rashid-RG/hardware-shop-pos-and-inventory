@@ -1,3 +1,4 @@
+import {issueAmounts} from '../utils/receiptMetrics';
 import {unitCount} from '../utils/productPacks';
 import {SavedInvoice} from './SavedInvoice';
 import {FinderContext} from './ShopFinder';
@@ -24,8 +25,8 @@ import { billingLayoutPreference, billingShortcut } from '../utils/billingWorksp
 import {desktopCloseBridge,sameEditableDraft} from '../utils/desktopCloseBridge.mjs';
 import { initialInvoiceCustomer,invoiceDraftHasWork,snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,validateSavedInvoiceDraft,restoreLocalInvoicePayment,type SavedInvoiceDraft,type EditableInvoiceDraft } from '../utils/invoiceDraftWorkspace';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
-import { invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount, invoiceLinePricing, moneyTimesQuantity, sumMoney, savedInvoiceLinePricing } from '../utils/invoiceTotals';
-import {normalizeImmediateCheckoutPayments,planMixedCheckout,readCheckoutPaymentSummary,type ImmediateCheckoutPayment} from '../utils/mixedCheckout';
+import { validStoredMoney, invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount, invoiceLinePricing, moneyTimesQuantity, sumMoney, savedInvoiceLinePricing } from '../utils/invoiceTotals';
+import {normalizeImmediateCheckoutPayments,planMixedCheckout,type ImmediateCheckoutPayment} from '../utils/mixedCheckout';
 import { checkoutChequeDraftError } from '../utils/checkoutCheque';
 import { planSharedUnitAddition, sharedUnitSelectionLimit, initialSellingUnitQuantities, type SellingPriceTier } from '../utils/unitConversion';
 import React, { useState, useEffect, useCallback } from 'react';
@@ -1151,7 +1152,10 @@ export default function POSView({
 
   // Modify individual item discount percentage
   const updateItemDiscount = (itemKey: string, discountPct: number) => {
-    const parsed = roundMoney(Math.min(100, Math.max(0, discountPct)));
+    if(!validStoredMoney(discountPct)||discountPct>100){
+      notify.warning('Use an item discount from 0 to 100% with up to two decimals.');return;
+    }
+    const parsed = discountPct;
     const updated = cart.map((item) => {
       if (getCartKey(item) === itemKey) {
         return { ...item, discount: parsed };
@@ -1162,9 +1166,10 @@ export default function POSView({
   };
 
   const updateItemDiscountAmount = (itemKey: string, amount: number) => {
+    if(!validStoredMoney(amount)){notify.warning('Enter a nonnegative item discount with up to two decimals.');return;}
     const updated = cart.map((item) => {
       if (getCartKey(item) === itemKey) {
-        return { ...item, discountAmount: roundMoney(Math.max(0, amount || 0)) };
+        return { ...item, discountAmount: amount };
       }
       return item;
     });
@@ -1194,7 +1199,20 @@ export default function POSView({
     discountMode === 'percent'
       ? moneyPercent(subtotal, Math.min(100, normalizedDiscountInput))
       : normalizedDiscountInput);
-  const { tax, total } = invoiceTotals(subtotal, taxConfig.taxRate, cashDiscount);
+  const taxRate=activeShopProfile?.taxRate??taxConfig.taxRate;
+  const { tax, total } = invoiceTotals(subtotal, taxRate, cashDiscount);
+  const discountLimit=discountMode==='percent'?100:subtotal;
+  const discountIssue=!validStoredMoney(requestedDiscount)?'Enter a nonnegative discount with up to two decimals.':
+    requestedDiscount>discountLimit?'Discount is limited to '+(discountMode==='percent'?'100%':'the item subtotal')+'.':
+    cashDiscount>1e9?'Reduce the invoice discount to Rs. 1 billion or less.':'';
+  const chargeIssue=isWholesaleShop&&[wholesaleMetaDraft.transportCharges,wholesaleMetaDraft.deliveryCharges].some(
+    amount=>!validStoredMoney(Number(amount||0))||Number(amount)>1e9)
+    ?'Check transport and delivery. Use nonnegative amounts up to Rs. 1 billion with up to two decimals.':'';
+  const invalidLine=cart.find(item=>!validStoredMoney(item.discount)||item.discount>100||
+    getLinePricing(item).rupeeDiscount!==(item.discountAmount??0));
+  const itemIssue=invalidLine?invalidLine.product.name+' · Check the item discounts. The fixed amount cannot exceed the price after the percentage discount.':'';
+  const reviewIssue=discountIssue||chargeIssue||(!validStoredMoney(total)?'Reduce the bill amount.':
+    billingMode&&total<=0?'Check the invoice total before payment.':'');
   let tender={paid:total,change:0},tenderError='';
   if(billingMode&&paymentMethod==='Cash'){
     try{tender=cashTender(wholesaleMetaDraft.cashTendered||'',total);}
@@ -1202,6 +1220,7 @@ export default function POSView({
   }
   const minimumLines=cart.filter(item=>underMinimum(item.product.saleRules,baseCount(item),getLinePricing(item).lineTotal,subtotal,cashDiscount));
   const pricingIssue=()=>{
+    if(itemIssue)return itemIssue;
     if(!billingMode)return '';
     try{
       for(const line of cart){
@@ -1209,7 +1228,6 @@ export default function POSView({
         if(!current)throw Error('Product is no longer available.');
         checkBillRate(priceSource(current,line.variantId,line.sellingUnitId),billingMode,line);
       }
-      if(total<=0)return 'Check the invoice total before payment.';
     }catch(e){return (e as Error).message;}
     return '';
   };
@@ -1272,12 +1290,10 @@ export default function POSView({
   const receiptOutstandingBalance = Number(receiptCustomerRecord?.creditBalance || 0);
   const receiptCreditLimit = Number(receiptCustomerRecord?.creditLimit || 0);
   const receiptAvailableCredit = Math.max(0, receiptCreditLimit - receiptOutstandingBalance);
-  const receiptPaymentArrangement=receiptModel?readCheckoutPaymentSummary(receiptModel.wholesaleMeta?.checkoutPaymentSummary,receiptModel.total):undefined;
+  const receiptPaymentArrangement=receiptModel?issueAmounts(receiptModel):undefined;
   // A live customer balance already includes recorded activity. Do not add
   // this invoice again, or infer historical payments from the current balance.
-  const receiptCurrentPayment = receiptPaymentArrangement
-    ? sumMoney([receiptPaymentArrangement.cash,receiptPaymentArrangement.bankTransfer])
-    : null;
+  const receiptCurrentPayment = receiptPaymentArrangement?.received??null;
   const receiptRemainingBalance = receiptPaymentArrangement?.outstandingAtIssue??null;
   const receiptPaymentStatus = receiptModel ? resolvePaymentStatus(receiptModel) : 'PAID';
   const receiptPaymentStatusClass = receiptPaymentStatus === 'PAID'
@@ -1849,7 +1865,7 @@ export default function POSView({
     if(!draftCanCheckout||savedAction.current){notify.warning('Resolve the saved invoice draft before checkout.');return;}
     const issue = stockIssue(cart);
     if (issue) { notify.warning(issue); setIsReviewOpen(false); return; }
-    const billingIssue=pricingIssue()||tenderError;
+    const billingIssue=pricingIssue()||reviewIssue||tenderError;
     const exception=wholesaleMetaDraft.minimumReason?.trim();
     if(minimumLines.length&&(currentRole!=='Super Admin'||!exception)){notify.warning('Owner approval and a reason are required below minimum price.');return;}
     try{paperEntry(wholesaleMetaDraft.paperReference,wholesaleMetaDraft.paperDate,reportDay(new Date()));}
@@ -2323,14 +2339,15 @@ export default function POSView({
           )}
 
           <div className="mb-2 flex flex-wrap items-center gap-2">
-            <div role="group" aria-label="Billing prices" className="flex flex-1 gap-1 rounded-xl bg-slate-100 p-1">
+            <strong role="status" className="rounded-lg bg-amber-100 px-3 py-2 text-sm text-[#182a45]">{billingMode?modeLabel+' prices':'Item prices'}</strong>
+            <div role="group" aria-label="Billing prices"  className="flex flex-1 gap-1 rounded-xl bg-slate-100 p-1">
               {billingModes.map(mode=><button type="button" key={mode} aria-pressed={billingMode===mode}
                 disabled={billingPaused||isSubmitting||checkoutUncertain||savedBusy||(!isAdminSeller&&mode!=='retail')}
                 onClick={()=>void switchMode(mode)}
                 className={'flex-1 rounded-lg px-2 py-2 text-sm font-semibold capitalize disabled:opacity-50 '+(billingMode===mode?'bg-[#182a45] text-white border-b-2 border-amber-400':'text-slate-700 hover:bg-white')}>
                 {billingMode===mode?'✓ ':''}{mode}</button>)}
             </div>
-            {billingMode?epson.selector(isSubmitting||checkoutUncertain||savedBusy):<span className="text-xs text-slate-600">Using item prices</span>}
+            {billingMode?epson.selector(isSubmitting||checkoutUncertain||savedBusy):null}
           </div>
           {selectedCustomer.billingMode&&selectedCustomer.billingMode!=='retail'&&!billingMode&&
             <p role="alert" className="mb-2 rounded-lg bg-amber-50 p-2 text-sm font-semibold text-amber-900">This customer uses {selectedCustomer.billingMode} prices. {isAdminSeller?'Choose the pricing above before checkout.':'Ask a manager to apply trade pricing.'}</p>}
@@ -2498,7 +2515,7 @@ export default function POSView({
                     <label className="flex flex-col gap-0.5 min-w-0"><span className={wideInvoice ? (wholesaleLayout?"2xl:sr-only":"lg:sr-only") : "text-[10px] text-slate-500"}>Disc %</span><input
                         type="number"
                         min="0"
-                        max="100"
+                        max="100" step="0.01"
                         aria-label={`Percentage discount for ${item.product.name}`}
                         value={item.discount}
                         onChange={(e) => updateItemDiscount(lineKey, Number(e.target.value))}
@@ -2515,6 +2532,7 @@ export default function POSView({
                       /></label>
                     <div className="text-right min-w-[76px] font-mono font-bold text-slate-900">
                       {formatMoney(pricing.lineTotal)}
+                      {pricing.percentDiscount>item.discount&&<span className="block text-xs text-emerald-800">Bulk {pricing.percentDiscount}%</span>}
                       <button
                         type="button"
                         aria-label={`Remove ${item.product.name} from invoice`}
@@ -2538,6 +2556,7 @@ export default function POSView({
             )}
           </div>
 
+        {itemIssue&&<p role="alert" className="mb-2 text-sm font-semibold text-rose-800">{itemIssue}</p>}
         {currentStockIssue && <div role="alert" className="shrink-0 mb-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"><strong>Stock correction required:</strong> {currentStockIssue}</div>}
         <div className="bill-total shrink-0 border-t border-slate-200 bg-white pt-2 lg:flex lg:items-center lg:gap-4">
           <div className="flex flex-1 items-center justify-between gap-3 pb-2 lg:pb-0">
@@ -2545,7 +2564,7 @@ export default function POSView({
               <strong id="pos-total-price" className="text-xl font-bold text-slate-900">{formatMoney(total)}</strong></div>
             <span role="status" className={'rounded-lg px-3 py-1.5 text-[11px] font-semibold '+(durableDraftMatches&&!checkoutUncertain&&!savedBusy&&!savedError?'bg-emerald-50 text-emerald-800':'bg-slate-100 text-slate-700')}>{draftStatusText}</span>
           </div>
-          <button type="button" id="pos-review-trigger" disabled={cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout}
+          <button type="button" id="pos-review-trigger" disabled={!!itemIssue || cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout}
             onClick={() => {
               const problem=pricingIssue();if(problem){notify.warning(problem);return;}
               if (!walkIn&&(!selectedCustomer.id || selectedCustomer.id === 'cust-walkin' ||
@@ -2848,7 +2867,7 @@ export default function POSView({
                     <div className="text-emerald-800"><span>Item discounts</span><strong>−{formatMoney(itemDiscountTotal)}</strong></div>
                     <div><span>Subtotal</span><strong>{formatMoney(subtotal)}</strong></div>
                   </>}
-                  {taxConfig.taxRate>0&&<div><span>Sales tax ({taxConfig.taxRate}%)</span><strong>{formatMoney(tax)}</strong></div>}
+                  {taxRate>0&&<div><span>Sales tax ({taxRate}%)</span><strong>{formatMoney(tax)}</strong></div>}
                 </div>
             {/* One invoice-level discount: switch between fixed rupees and percentage. */}
             <div className="review-discount" id="pos-invoice-discount">
@@ -2872,7 +2891,7 @@ export default function POSView({
               <div className="review-discount-field">
                 <input id="pos-cart-discount-input" type="number" min="0" step="0.01"
                   max={discountMode === 'percent' ? 100 : subtotal}
-                  value={discountInput}
+                  value={discountInput} aria-invalid={!!discountIssue}
                   onChange={e => setDiscountInput(e.target.value)}
                   className="min-w-0 w-32 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold tabular-nums outline-none focus:border-indigo-500"
                   aria-label={discountMode === 'percent' ? 'Invoice discount percentage' : 'Invoice discount amount in rupees'}/>
@@ -2881,14 +2900,10 @@ export default function POSView({
                   <strong className="font-mono text-emerald-700">{formatMoney(cashDiscount)}</strong>
                 </span>
               </div>
-              {normalizedDiscountInput > (discountMode === 'percent' ? 100 : subtotal) && (
-                <p role="status" className="text-xs text-amber-800">
-                  Discount is limited to {discountMode === 'percent' ? '100%' : 'the item subtotal'}.
-                </p>
-              )}
+              {reviewIssue&&<p role="alert" className="text-xs font-semibold text-rose-800">{reviewIssue}</p>}
             </div>
 
-          {isAdminSeller&&subtotal-cashDiscount<sumMoney(cart.map(line=>moneyTimesQuantity(line.unitCostPrice??line.product.costPrice,line.quantity)))&&
+          {isAdminSeller&&sumMoney([subtotal,-cashDiscount])<sumMoney(cart.map(line=>moneyTimesQuantity(line.unitCostPrice??line.product.costPrice,line.quantity)))&&
             <p role="alert" className="rounded-lg bg-red-50 p-2 text-sm font-semibold text-red-800">Below cost after discounts. Check prices before confirming.</p>}
           {minimumLines.length>0&&<div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">
             Below minimum · {minimumLines.map(l=>l.product.name).join(', ')}
@@ -2904,6 +2919,7 @@ export default function POSView({
               </summary>
               <div className="mt-3 space-y-2">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <p className="col-span-full text-xs text-slate-600">Transport and delivery are recorded separately and excluded from the invoice total.</p>
                 <label className="min-w-0 space-y-1 text-xs font-semibold text-slate-700"><span>Transport Charges</span>
                 <input
                   type="number"
@@ -3075,12 +3091,12 @@ export default function POSView({
           <div className="review-actions">
           <button type="button" disabled={!draftCanCheckout||isSubmitting||checkoutUncertain} onClick={()=>void saveEditableDraft()} className="rounded-lg border border-indigo-200 px-4 py-2.5 text-sm font-semibold text-indigo-800 disabled:opacity-40">Save draft</button>
           <button type="button" id="pos-save-only-trigger"
-            disabled={!!tenderError||cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
+            disabled={!!reviewIssue||!!tenderError||cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
             onClick={()=>void handleCheckout(false)}
             className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-900 disabled:opacity-40">Save invoice</button>
           <button
             id="pos-pay-trigger" type="button"
-            disabled={!!tenderError||epson.checking || cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
+            disabled={!!reviewIssue||!!tenderError||epson.checking || cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
             onClick={()=>void handleCheckout(true)}
             className={`w-full sm:w-auto px-5 py-2.5 rounded-lg text-sm font-sans font-bold transition flex items-center justify-center gap-2 shadow-sm ${
               billingPaused || cart.length === 0 || isSubmitting || checkoutUncertain || (paymentMethod === 'Credit Account' && !creditAccountAllowed)
@@ -3184,8 +3200,6 @@ export default function POSView({
                         </div>
                         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px]">
                           <p className="font-semibold uppercase tracking-wide text-slate-700 mb-1">Business Information</p>
-                          <p className="flex justify-between"><span>Transport Charges</span><strong>{formatMoney(Number(receiptModel.wholesaleMeta?.transportCharges || 0))}</strong></p>
-                          <p className="flex justify-between"><span>Delivery Charges</span><strong>{formatMoney(Number(receiptModel.wholesaleMeta?.deliveryCharges || 0))}</strong></p>
                           <p className="flex justify-between"><span>Warranty Information</span><strong>{receiptModel.wholesaleMeta?.warrantyInformation || '-'}</strong></p>
                           <p className="flex justify-between"><span>Dispatch Method</span><strong>{receiptModel.wholesaleMeta?.dispatchMethod || '-'}</strong></p>
                           <p className="flex justify-between"><span>Vehicle Number</span><strong>{receiptModel.wholesaleMeta?.vehicleNumber || '-'}</strong></p>

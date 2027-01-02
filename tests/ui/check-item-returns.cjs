@@ -9,7 +9,7 @@ async function fixture(){
  const calls=[],history=[];
  window.fetch=async(url,init)=>{
    if(url==='/api/item-returns/inv1')return Response.json({invoice:invoice.invoiceNumber,posted:true,status:invoice.status,
-     lines:[{lineIndex:0,name:'Hammer',sold:2,factor:1,returned:history.length?2:0}],history});
+     lines:[{lineIndex:0,name:'Hammer',unit:'Box',stockUnit:'Piece',sold:1,factor:12,returned:history.length?12:10}],history});
    const body=JSON.parse(init.body);
    if(body.items.length!==1||body.items[0].baseQuantity!==2||body.items[0].damaged!==1)throw Error('Incorrect inspection');
    calls.push(url);
@@ -28,6 +28,7 @@ async function fixture(){
  (await button('Return items')).click();
  const dialog=await wait(()=>document.querySelector('dialog[open]'),'modal');
  await wait(()=>dialog.querySelector('input[type=number]'),'item');
+ if(!dialog.textContent.includes('1 Box = 12 Pieces')||!dialog.textContent.includes('Available to return 2 Pieces'))throw Error('Return unit mismatch');
  const [good,bad,reason]=dialog.querySelectorAll('input');
  const edit=async(input,v)=>{
    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,v);

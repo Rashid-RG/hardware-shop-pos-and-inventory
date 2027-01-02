@@ -1,10 +1,11 @@
+import {packDescription,stockCount} from '../utils/productPacks';
 import React,{useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import type {SalesTransaction} from '../types';
 import {reportDay} from '../utils/reporting';
 
 type Props={launch?:object;key?:string;token:string;shopId:string;invoices:SalesTransaction[];onRefresh:()=>unknown;single?:boolean};
-type Row={lineIndex:number;name:string;variant?:string;unit?:string;factor:number;sold:number;returned:number};
+type Row={lineIndex:number;name:string;variant?:string;unit?:string;stockUnit?:string;factor:number;sold:number;returned:number};
 type Entry={id:string;day:string;reason:string;total:number;damaged:number;refund:number;reduction:number};
 type Detail={invoice:string;day:string;posted:boolean;status:string;lines:Row[];history:Entry[]|null};
 type Review={review:string;summary:{total:string;payout:string;debtReduction:string;outstandingAfter:string;
@@ -139,8 +140,9 @@ export function ItemReturns({launch,token,shopId,invoices,onRefresh,single}:Prop
        </div>:<>
         <p>Enter the units received in each condition. Damaged units are written off and stay out of sellable stock.</p>
         {rows.map(r=><div key={r.lineIndex} className="grid items-center gap-3 rounded-xl border bg-slate-50 p-3 sm:grid-cols-[1fr_7rem_7rem]">
-         <div><strong>{r.name} {r.variant}</strong><p>Sold {r.sold} {r.unit} {r.factor>1?'× '+r.factor+' base units':''} · Returned {r.returned}</p>
-          <p className="font-semibold text-teal-800">Available to return {max(r)} {r.factor>1?'base units':'units'}</p></div>
+         <div><strong>{r.name} {r.variant}</strong><p>Sold {stockCount(r.sold,r.unit)} · Returned {stockCount(r.returned,r.stockUnit||(r.factor===1?r.unit:undefined))}</p>
+          {r.factor>1&&<p>{packDescription(r.unit||'pack',r.factor,r.stockUnit)}</p>}
+          <p className="font-semibold text-teal-800">Available to return {stockCount(max(r),r.stockUnit||(r.factor===1?r.unit:undefined))}</p></div>
          {(['good','bad'] as const).map(k=><label key={k}>{k==='good'?'Restock':'Damaged'}<input type="number" min="0" max={max(r)} placeholder="0" className={field} value={counts[r.lineIndex]?.[k]??''} disabled={busy}
           onChange={e=>edit({...counts,[r.lineIndex]:{...counts[r.lineIndex],[k]:e.target.value}})}/></label>)}
         </div>)}

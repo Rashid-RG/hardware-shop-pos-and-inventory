@@ -42,11 +42,11 @@ test('history filters by text, record type and date with reset action', () => {
 test('full customer file lets staff open invoice items and price breakdown', () => {
   assert.match(customer, /setSelectedInvoiceId\(row\.id\)/);
   assert.match(customer, /Selected customer invoice details/);
-  assert.match(customer, /selectedInvoice\.items\.map/);
-  assert.match(customer, /item\.invoiceDescription/);
-  assert.match(customer, /selectedInvoice\.discountAmount/);
-  assert.match(customer, /selectedInvoice\.tax/);
-  assert.match(customer, /selectedInvoice\.total/);
+  assert.match(customer, /<SavedInvoice tx=\{selectedInvoice\}/);
+  const invoice=readFileSync(new URL('../src/components/SavedInvoice.tsx',import.meta.url),'utf8');
+  for(const value of ['tx.items.map','item.invoiceDescription','tx.discountAmount','tx.tax','tx.total']){
+    assert.ok(invoice.includes(value),value);
+  }
 });
 
 test('customer contact editing is a dedicated manager-only modal', () => {
@@ -127,7 +127,7 @@ test('customer details use the reusable responsive side panel without changing r
   assert.match(panel,/min-h-0 flex-1 overflow-y-auto/);
   assert.match(panel,/CustomerLedgerPanel customer=\{selectedCustomer\}/);
   assert.match(panel,/historyRows\.map/);
-  assert.match(panel,/selectedInvoice\.items\.map/);
+  assert.match(panel,/<SavedInvoice tx=\{selectedInvoice\}/);
   assert.match(panel,/MixedInvoiceRefundPanel/);
   assert.match(panel,/report=\{customerStatementReport\}/);
   assert.match(panel,/canOnboard && selectedCustomer\.id !== 'cust-walkin'/);

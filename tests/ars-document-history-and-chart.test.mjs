@@ -22,12 +22,14 @@ test('historical invoice tax display uses saved tax rather than current rate',()
  assert.match(pos,/<SavedInvoice tx=\{receiptModel\}/);
  assert.match(preview,/<dt>Tax \(saved amount\)<\/dt><dd>\{rupees\(tx.tax\)\}/);
  assert.doesNotMatch(preview,/taxConfig|taxRate/);
- assert.match(pos,/invoiceTotals\(subtotal, taxConfig.taxRate, cashDiscount\)/);
+ assert.match(pos,/const taxRate=activeShopProfile\?\.taxRate\?\?taxConfig\.taxRate/);
+  assert.match(pos,/invoiceTotals\(subtotal, taxRate, cashDiscount\)/);
 });
 test('receipt separates the current customer account from immutable issue-time amounts',()=>{
  const s=read('src/components/POSView.tsx');
  assert.match(s,/receiptRemainingBalance = receiptPaymentArrangement\?\.outstandingAtIssue\?\?null/);
- assert.match(s,/receiptCurrentPayment = receiptPaymentArrangement\s*\? sumMoney\(\[receiptPaymentArrangement.cash,receiptPaymentArrangement.bankTransfer\]\)\s*: null/);
+ assert.match(s,/receiptCurrentPayment = receiptPaymentArrangement\?\.received\?\?null/);
+ assert.match(s,/issueAmounts\(receiptModel\)/);
  assert.doesNotMatch(s,/receiptOutstandingBalance \+ Number\(receiptModel.total/);
  assert.match(s,/receiptRemainingBalance===null\?'Not recorded':formatMoney\(receiptRemainingBalance\)/);
  assert.match(s,/receiptCurrentPayment===null\?'Not recorded':formatMoney\(receiptCurrentPayment\)/);

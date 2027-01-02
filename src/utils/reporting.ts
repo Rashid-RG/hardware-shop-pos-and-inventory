@@ -29,7 +29,11 @@ export function lineRevenue(item: SaleLine, version?:number): number {
 }
 
 export function lineProfit(item: SaleLine, costs: ReadonlyMap<string, number>, version?:number): number {
-  const unitCost = item.costPrice ?? costs.get(item.productId) ?? item.sellingPrice;
+  // A saved cost is already per selling unit. Catalog cost is per stock unit.
+  const factor=item.sellingUnitId?item.baseUnitsPerSaleUnit:1;
+  const catalog=item.variantId?undefined:costs.get(item.productId);
+  const unitCost = item.costPrice ?? (catalog!==undefined&&factor&&Number.isSafeInteger(factor)&&factor>0
+    ?moneyTimesQuantity(catalog,factor):item.sellingPrice);
   return version===1?sumMoney([lineRevenue(item,version),-moneyTimesQuantity(unitCost,item.quantity)]):lineRevenue(item) - unitCost * item.quantity;
 }
 

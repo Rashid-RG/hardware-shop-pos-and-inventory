@@ -262,6 +262,7 @@ export default function AccountingSettingsView({
   const switchFinancialWorkspace=(id:string)=>{
     if(id===financeWorkspace||!financialNavigationReady())return;
     if(document.querySelector('[aria-modal="true"],dialog[open]')){notify.warning('Close the current editor before switching.');return;}
+    if(id==='payables'&&links?.allowed.includes('outstandings')){links.open('suppliers');return;}
     // Route new cheque work to the shared queue. The original panels remain
     // available for resuming an older unfinished accounting entry.
     if(links?.allowed.includes('outstandings')&&(id==='cheques'||id==='suppliercheques')){
@@ -528,8 +529,9 @@ export default function AccountingSettingsView({
       {/* RENDER TAB 1: FINANCIAL LEDGER */}
       {activeTab === 'accounting' && (
         <div className="space-y-3">
-          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <nav aria-label="Finance categories" className="flex gap-1 overflow-x-auto p-2">
+          <details open className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <summary className="cursor-pointer px-3 py-2 text-sm font-semibold">Accounting sections · {financeItem.label}</summary>
+            <nav aria-label="Finance categories"  className="flex gap-1 overflow-x-auto p-2">
               {financeGroups.map(group=>{
                 const Icon=financeIcons[group.id as keyof typeof financeIcons]||BookOpen;
                 const selected=financeGroup.id===group.id;
@@ -540,7 +542,7 @@ export default function AccountingSettingsView({
               <div className="flex items-center gap-2 text-xs text-slate-500"><span>{financeGroup.label}</span>{financeGroup.items.length>1&&<><ChevronRight className="h-3 w-3" aria-hidden="true"/><strong className="text-slate-800">{financeItem.label}</strong></>}</div>
               {financeGroup.items.length>1&&<label className="flex items-center gap-2 text-xs font-semibold text-slate-600">Section<select aria-label="Financial workspaces" value={financeWorkspace} onChange={e=>switchFinancialWorkspace(e.target.value)} className="max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900">{financeGroup.items.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}
             </div>
-          </div>
+          </details>
           {financeWorkspace==='logins' && currentRole==='Super Admin' && <RepresentativeLoginsPanel authToken={authToken} shopId={financialShopId || taxConfig.activeShopId || toDefaultShopProfiles(taxConfig)[0].id} />}
           {financeWorkspace==='handover' && isManager && financialOwner && <CashHandoversPanel manager authToken={authToken} owner={financialOwner} shopId={financialShopId || taxConfig.activeShopId || toDefaultShopProfiles(taxConfig)[0].id} />}
           {financeWorkspace==='repaccounts' && isManager && <RepresentativeAccountsPanel authToken={authToken} shopId={financialShopId || taxConfig.activeShopId || toDefaultShopProfiles(taxConfig)[0].id} />}
@@ -965,7 +967,10 @@ export default function AccountingSettingsView({
       )}
 
       {activeTab === 'settings' && settingsWorkspace==='support' && ['Super Admin', 'Store Manager'].includes(currentRole) && (
-        <SupportHealthPanel authToken={authToken} />
+        <details className="ars-sheet p-3">
+          <summary className="cursor-pointer font-semibold">Advanced system diagnostics</summary>
+          <SupportHealthPanel authToken={authToken} />
+        </details>
       )}
 
       {expensePending&&isManager&&<div className="rounded border border-amber-300 bg-amber-50 p-3 text-sm"><strong>Unconfirmed expense</strong><p>{expensePending.desc} · Rs. {expensePending.amount.toFixed(2)}</p><p>Retry the original request; do not enter another expense.</p>{expenseError&&<p role="alert">{expenseError}</p>}<button type="button" disabled={expenseBusy} className="rounded bg-slate-900 text-white px-3 py-2" onClick={()=>void sendExpense(expensePending)}>Retry exact expense</button></div>}

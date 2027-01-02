@@ -1,6 +1,7 @@
+import {SavedInvoice} from './SavedInvoice';
 import {useReceipts} from '../utils/useReceipts';
 import {summarizeCollections} from '../utils/collectionHistory';
-import {arrangementLabel,invoiceSplit,retainedByMethod} from '../utils/receiptMetrics';
+import {arrangementLabel,invoiceSplit,retainedByMethod,savedCharges,chargeNote} from '../utils/receiptMetrics';
 import {TaskLink,useListState} from './WorkflowLinks';
 import {InvoiceCopyLink} from './ShopFinder';
 import {useResumeForm} from './WorkspaceResume';
@@ -67,7 +68,7 @@ export default function ReportsView({ financial=false, customerCreditPayments, t
   const customerName=customerOptions.find(([id])=>id===selectedCustomer)?.[1]||'';
 
 
-  const productCostMap = useMemo(() => new Map(products.map((p) => [p.id, p.costPrice])), [products]);
+  const productCostMap = useMemo(() => new Map(products.filter(p=>p.shopId===taxConfig.activeShopId).map((p) => [p.id, p.costPrice])), [products,taxConfig.activeShopId]);
 
   const filteredTx = useMemo(() => {
     return transactions.filter(t => inReportPeriod(t.date, fromDate, toDate)&&(!selectedCustomer||t.customerId===selectedCustomer)&&t.shopId===taxConfig.activeShopId);
@@ -79,7 +80,7 @@ export default function ReportsView({ financial=false, customerCreditPayments, t
   // payment may have been made months after issue. Never infer a receivable
   // from gross collections without complete return/refund reconciliation.
   const invoicePayments=selectedInvoice&&selectedInvoice.customerId?customerCreditPayments.filter(p=>p.shopId===selectedInvoice.shopId&&p.customerId===selectedInvoice.customerId&&p.invoiceId===selectedInvoice.id).sort((a,b)=>reportDay(b.date).localeCompare(reportDay(a.date))):[];
-  const invoicePaymentTotal=invoicePayments.reduce((sum,p)=>sum+Number(p.amount),0);
+  const invoicePaymentTotal=sumMoney(invoicePayments.map(p=>p.amount));
   React.useEffect(()=>{
     if(!selectedInvoice)return;
     const onKey=(event:KeyboardEvent)=>{
@@ -108,16 +109,18 @@ export default function ReportsView({ financial=false, customerCreditPayments, t
 
   // Product performance
   const productSales = useMemo(() => {
-    const map = new Map<string, { name: string; unit: string; factor: number | null; qty: number; revenue: number; profit: number }>();
+    const map = new Map<string, { name: string; unit: string; stockUnit:string; factor: number | null; qty: number; revenue: number; profit: number }>();
     filteredTx.filter((t) => t.status !== 'Refunded').forEach((t) => {
       t.items.forEach((item) => {
         const unit = savedSaleUnit(item) || 'Unknown unit';
         const factor = item.sellingUnitId && Number.isSafeInteger(item.baseUnitsPerSaleUnit) && Number(item.baseUnitsPerSaleUnit)>0 ? Number(item.baseUnitsPerSaleUnit) : null;
-        const key = JSON.stringify([item.productId,item.variantId ?? null,item.sellingUnitId ?? null,unit,factor]);
-        const existing = map.get(key) || { name: item.productName, unit, factor, qty: 0, revenue: 0, profit: 0 };
+        const recorded=t.wholesaleMeta?.stockUnitLabels?.[item.productId];
+        const stockUnit=typeof recorded==='string'&&recorded.trim()?recorded:factor===1?unit:'Unverified';
+        const key = JSON.stringify([item.productId,item.variantId ?? null,item.sellingUnitId ?? null,unit,factor,stockUnit]);
+        const existing = map.get(key) || { name: item.productName, unit, stockUnit, factor, qty: 0, revenue: 0, profit: 0 };
         const rev = lineRevenue(item,t.wholesaleMeta?.lineMathVersion);
         map.set(key, {
-          name: item.productName, unit, factor,
+          name: item.productName, unit, stockUnit, factor,
           qty: existing.qty + item.quantity,
           revenue: sumMoney([existing.revenue,rev]),
           profit: sumMoney([existing.profit,lineProfit(item, productCostMap,t.wholesaleMeta?.lineMathVersion)]),
@@ -137,8 +140,9 @@ export default function ReportsView({ financial=false, customerCreditPayments, t
 
   const filteredReport = (): BusinessReport => {
     const base = {filename:'ars-'+activeTab+'-'+fromDate+'-to-'+toDate,period:fromDate+' to '+toDate+(selectedCustomer?' | Customer: '+(customerName||selectedCustomer):' | All customers')};
-    if(!financial)return {...base,title:'Sales transactions',headers:['Invoice','Date','Customer','Total (LKR)','Payment at issue','Status'],
-      rows:filteredTx.map(t=>[t.invoiceNumber,reportDay(t.date),t.customerName,t.total,arrangementLabel(t),t.status||'Completed']),moneyColumns:[3],
+    if(!financial)return {...base,title:'Sales transactions',period:base.period.slice(0,230)+' | '+chargeNote,csvPreamble:[['Charges',chargeNote]],
+      headers:['Invoice','Date','Customer','Subtotal (LKR)','Tax (LKR)','Invoice discount (LKR)','Transport (LKR)','Delivery (LKR)','Total (LKR)','Payment at issue','Status'],
+      rows:filteredTx.map(t=>[t.invoiceNumber,reportDay(t.date),t.customerName,t.subtotal,t.tax,t.discountAmount,...savedCharges(t),t.total,arrangementLabel(t),t.status||'Completed']),moneyColumns:[3,4,5,6,7,8],
       summary:[{label:'Recorded billing excluding full refunds (LKR)',value:totalRevenue}]};
     if(activeTab==='collections')return {...base,title:'Customer payment collections',
       period:base.period+' | Original receipt dates. Review rows excluded from retained receipts.',
@@ -146,9 +150,10 @@ export default function ReportsView({ financial=false, customerCreditPayments, t
       rows:collections.map(p=>[reportDay(p.date),p.id,p.customerName,p.receiptSnapshot?.invoiceNumber||p.invoiceId||'Account payment',p.paymentMethod,p.classification,p.createdBy||'Not recorded',p.amount,
         p.classification==='Received'||p.classification==='Partially refunded'?sumMoney([p.amount,-p.itemRefund]):p.classification==='Review'?'':0]),
       moneyColumns:[7,8],summary:[{label:'Retained receipts (LKR)',value:totals.received},{label:'Refunds (LKR)',value:totals.refunded},{label:'Advance allocations (LKR)',value:totals.allocated},{label:'Review required',value:totals.reviewCount}]};
-    const operationalNote='Operational estimate: excludes fully refunded invoices from totals; partial returns not deducted; missing historical costs may use catalogue estimates. Not reconciled accounting profit.';
-    if(activeTab==='sales') return {...base,title:'Sales performance report',period:base.period+' | '+operationalNote,csvPreamble:[['Scope',operationalNote]],headers:['Invoice','Date','Customer','Sales Representative','Items','Subtotal (LKR)','Tax (LKR)','Discount (LKR)','Invoice total incl. tax (LKR)','Estimated profit (LKR)','Payment','Status','Billing prices','Paper reference','Original date'],rows:filteredTx.map(t=>[t.invoiceNumber,reportDay(t.date),t.customerName,t.salesRepName||'Not recorded',t.items.length,t.subtotal,t.tax,t.discountAmount,t.total,calcProfit(t),arrangementLabel(t),t.status||'Completed',t.wholesaleMeta?.billingMode||'Item prices',t.wholesaleMeta?.paperReference||'',t.wholesaleMeta?.paperDate||'']),moneyColumns:[5,6,7,8,9],summary:[{label:'Invoice value incl. tax (LKR, excluding full refunds)',value:totalRevenue},{label:'Estimated gross profit (LKR)',value:totalProfit},{label:'Refunded invoices',value:refundCount},{label:'Invoices in report',value:filteredTx.length}]};
-    if(activeTab==='products')return {...base,title:'Product performance report',period:base.period+' | '+operationalNote+' Before invoice-wide discounts.',csvPreamble:[['Scope',operationalNote+' Before invoice-wide discounts.']],headers:['Product','U/M','Qty Sold','Base Qty','Line sales (LKR)','Estimated profit (LKR)'],rows:productSales.map(p=>[p.name,p.unit,p.qty,p.factor===null?'Unverified':p.qty*p.factor,p.revenue,p.profit]),moneyColumns:[4,5],summary:[{label:'Product / unit groups',value:productSales.length},{label:'Product revenue before invoice discounts (LKR)',value:productSales.reduce((s,p)=>s+p.revenue,0)}]};
+    // Leave space for the scope note within the 300-character PDF heading.
+    const operationalNote='Estimates exclude full refunds, omit partial returns and may use catalogue costs.'+(activeTab==='sales'?' '+chargeNote:'');
+    if(activeTab==='sales') return {...base,title:'Sales performance report',period:base.period.slice(0,130)+' | '+operationalNote,csvPreamble:[['Scope',operationalNote]],headers:['Invoice','Date','Customer','Sales Representative','Items','Subtotal (LKR)','Tax (LKR)','Invoice discount (LKR)','Transport (LKR)','Delivery (LKR)','Invoice total incl. tax (LKR)','Estimated profit (LKR)','Payment','Status','Billing prices','Paper ref / date'],rows:filteredTx.map(t=>[t.invoiceNumber,reportDay(t.date),t.customerName,t.salesRepName||'Not recorded',t.items.length,t.subtotal,t.tax,t.discountAmount,...savedCharges(t),t.total,calcProfit(t),arrangementLabel(t),t.status||'Completed',t.wholesaleMeta?.billingMode||'Item prices',[t.wholesaleMeta?.paperReference,t.wholesaleMeta?.paperDate].filter(Boolean).join(' · ')]),moneyColumns:[5,6,7,8,9,10,11],summary:[{label:'Invoice value incl. tax (LKR, excluding full refunds)',value:totalRevenue},{label:'Estimated gross profit (LKR)',value:totalProfit},{label:'Refunded invoices',value:refundCount},{label:'Invoices in report',value:filteredTx.length}]};
+    if(activeTab==='products')return {...base,title:'Product performance report',period:base.period.slice(0,130)+' | '+operationalNote+' Before invoice-wide discounts.',csvPreamble:[['Scope',operationalNote+' Before invoice-wide discounts.']],headers:['Product','U/M','Qty Sold','Stock qty','Stock unit','Line sales (LKR)','Estimated profit (LKR)'],rows:productSales.map(p=>[p.name,p.unit,p.qty,p.factor===null?'Unverified':p.qty*p.factor,p.stockUnit,p.revenue,p.profit]),moneyColumns:[5,6],summary:[{label:'Product / unit groups',value:productSales.length},{label:'Product revenue before invoice discounts (LKR)',value:sumMoney(productSales.map(p=>p.revenue))}]};
     return {...base,title:'Expense report',headers:['Date','Description','Category','Amount (LKR)'],rows:filteredExpenses.map(e=>[reportDay(e.date),e.desc,e.category,e.amount]),moneyColumns:[3],summary:[{label:'Total expenses (LKR)',value:totalExpenses},{label:'Expense records',value:filteredExpenses.length}]};
   };
 
@@ -193,12 +198,12 @@ export default function ReportsView({ financial=false, customerCreditPayments, t
       <button type="button" aria-expanded={summaryOpen} onClick={()=>setSummaryOpen(v=>!v)} className="text-xs font-semibold text-indigo-700">{summaryOpen?"Hide financial summary":"Show financial summary"}</button>
       <div className={summaryOpen?(selectedCustomer?"grid grid-cols-1 sm:grid-cols-3 gap-3":"grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3"):"hidden"}>
         {[
-          { label: 'Recorded billing', value: `${currencySymbol}${totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: 'text-indigo-600', bg: 'bg-indigo-50' },
-          { label: 'Estimated gross profit', value: `${totalProfit >= 0 ? '+' : ''}${currencySymbol}${totalProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600', bg: 'bg-emerald-50' },
-          { label: 'Total Expenses', value: `${currencySymbol}${totalExpenses.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: 'text-amber-600', bg: 'bg-amber-50' },
-          { label: 'Operating estimate', value: `${netProfit >= 0 ? '+' : ''}${currencySymbol}${netProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: netProfit >= 0 ? 'text-emerald-700' : 'text-rose-600', bg: netProfit >= 0 ? 'bg-emerald-50' : 'bg-rose-50' },
-          { label: 'Transactions', value: `${filteredTx.length} (${refundCount} refunded)`, color: 'text-slate-700', bg: 'bg-slate-50' },
-        ].filter(kpi=>financial||['Recorded billing','Transactions'].includes(kpi.label)).filter(kpi=>!selectedCustomer||!['Total Expenses','Operating estimate'].includes(kpi.label)).map((kpi) => (
+          { show:true, label: 'Recorded billing', value: `${currencySymbol}${totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: 'text-indigo-600', bg: 'bg-indigo-50' },
+          { show:financial, label: 'Estimated gross profit', value: `${totalProfit >= 0 ? '+' : ''}${currencySymbol}${totalProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600', bg: 'bg-emerald-50' },
+          { show:financial&&!selectedCustomer, label: 'Total Expenses', value: `${currencySymbol}${totalExpenses.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: 'text-amber-600', bg: 'bg-amber-50' },
+          { show:financial&&!selectedCustomer, label: 'Operating estimate', value: `${netProfit >= 0 ? '+' : ''}${currencySymbol}${netProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: netProfit >= 0 ? 'text-emerald-700' : 'text-rose-600', bg: netProfit >= 0 ? 'bg-emerald-50' : 'bg-rose-50' },
+          { show:true, label: 'Transactions', value: `${filteredTx.length} (${refundCount} refunded)`, color: 'text-slate-700', bg: 'bg-slate-50' },
+        ].filter(kpi=>kpi.show).map((kpi) => (
           <div key={kpi.label} className={`${kpi.bg} border border-slate-100 rounded-xl p-3`}>
             <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{kpi.label}</p>
             <p className={`text-base font-bold ${kpi.color} mt-1 leading-tight`}>{kpi.value}</p>
@@ -243,7 +248,7 @@ export default function ReportsView({ financial=false, customerCreditPayments, t
                   <th className="px-3 py-2">Customer</th>
                   <th className="px-3 py-2">Sales Representative</th>
                   <th className="px-3 py-2 text-right">Invoice total</th>
-                  {financial&&<th className="px-3 py-2 text-right">Estimated profit</th>}
+                  {financial&&<th className="px-3 py-2 text-right">Estimated profit <small className="block normal-case">Before partial returns</small></th>}
                   <th className="px-3 py-2">Payment</th>
                   <th className="px-3 py-2">Status</th>
                 </tr>
@@ -254,13 +259,17 @@ export default function ReportsView({ financial=false, customerCreditPayments, t
                 )}
                 {filteredTx.slice(0,visibleRows).map((t) => {
                   const p = calcProfit(t);
+                  const [transport,delivery]=savedCharges(t);
+                  const fee=(v:number|string)=>typeof v==='number'?amount(v):v;
                   return (
                     <tr key={t.id} className="hover:bg-slate-50/50">
                       <td className="px-4 py-2.5 font-mono text-indigo-600 font-semibold"><button type="button" aria-label={`View invoice ${t.invoiceNumber}`} onClick={()=>{if(taxConfig.activeShopId&&t.shopId===taxConfig.activeShopId)setInvoiceSelection({id:t.id,shopId:taxConfig.activeShopId});}} className="rounded text-left underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-indigo-500">{t.invoiceNumber}</button></td>
                       <td className="px-4 py-2.5 text-slate-500">{reportDay(t.date)}</td>
                       <td className="px-4 py-2.5 font-medium text-slate-800">{t.customerName}<div className="text-xs capitalize text-slate-500">{t.wholesaleMeta?.billingMode||'Item prices'}</div>{t.wholesaleMeta?.paperReference&&<small>Paper {t.wholesaleMeta.paperReference} · {t.wholesaleMeta.paperDate}</small>}</td>
                       <td className="px-4 py-2.5 text-slate-500">{t.salesRepName || 'Not recorded'}</td>
-                      <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-slate-900">Rs. {amount(t.total)}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-slate-900">Rs. {amount(t.total)}
+                        {(transport!==0||delivery!==0)&&<small className="block font-normal text-slate-600">Separate · Transport {fee(transport)} · Delivery {fee(delivery)}</small>}
+                      </td>
                       {financial&&<td className={`px-4 py-2.5 text-right tabular-nums font-semibold ${p >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>
                         {t.status === 'Refunded' ? '—' : `${p >= 0 ? '+' : ''}Rs. ${amount(p)}`}
                       </td>}
@@ -284,22 +293,22 @@ export default function ReportsView({ financial=false, customerCreditPayments, t
               <thead className="sticky top-0 z-10 bg-slate-100 text-slate-600 uppercase tracking-wide text-xs">
                 <tr>
                   <th className="px-3 py-2">Product</th>
-                  <th className="px-3 py-2 text-right">U/M</th><th className="px-3 py-2 text-right">Qty Sold</th><th className="px-3 py-2 text-right">Base Qty</th>
+                  <th className="px-3 py-2 text-right">U/M</th><th className="px-3 py-2 text-right">Qty Sold</th><th className="px-3 py-2 text-right">Stock qty</th><th className="px-3 py-2 text-right">Stock unit</th>
                   <th className="px-3 py-2 text-right">Revenue</th>
-                  <th className="px-3 py-2 text-right">Profit</th>
+                  <th className="px-3 py-2 text-right">Estimated profit <small className="block normal-case">Before partial returns</small></th>
                   <th className="px-3 py-2 text-right">Margin %</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-50">
                 {productSales.length === 0 && (
-                  <tr><td colSpan={7} className="text-center py-10 text-slate-500">No sales in selected range</td></tr>
+                  <tr><td colSpan={8} className="text-center py-10 text-slate-500">No sales in selected range</td></tr>
                 )}
                 {productSales.slice(0,visibleRows).map((p, i) => {
                   const margin = p.revenue > 0 ? (p.profit / p.revenue) * 100 : 0;
                   return (
                     <tr key={i} className="hover:bg-slate-50/50">
                       <td className="px-4 py-2.5 font-medium text-slate-800">{p.name}</td>
-                      <td className="px-4 py-2.5 text-right text-slate-700">{p.unit}</td><td className="px-4 py-2.5 text-right tabular-nums text-slate-700">{p.qty}</td><td className="px-4 py-2.5 text-right tabular-nums text-slate-700">{p.factor===null?<span className="text-xs text-slate-500" title="Original conversion not recorded">Unverified</span>:p.qty*p.factor}</td>
+                      <td className="px-4 py-2.5 text-right text-slate-700">{p.unit}</td><td className="px-4 py-2.5 text-right tabular-nums text-slate-700">{p.qty}</td><td className="px-4 py-2.5 text-right tabular-nums text-slate-700">{p.factor===null?<span className="text-xs text-slate-500" title="Original conversion not recorded">Unverified</span>:p.qty*p.factor}</td><td className="px-3 py-2 text-right">{p.stockUnit}</td>
                       <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-slate-900">Rs. {amount(p.revenue)}</td>
                       <td className={`px-4 py-2.5 text-right tabular-nums font-semibold ${p.profit >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>
                         {p.profit >= 0 ? '+' : ''}Rs. {amount(p.profit)}
@@ -395,14 +404,8 @@ export default function ReportsView({ financial=false, customerCreditPayments, t
             <button type="button" onClick={()=>setInvoiceSelection(null)} className="rounded-lg border px-3 py-2 text-sm font-semibold"><ReturnLabel destination="reports"/></button>
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3">
-            <dl className="grid gap-3 rounded-xl border bg-white p-4 sm:grid-cols-2">
-              <div><dt className="text-xs text-slate-500">Customer</dt><dd className="font-semibold break-words">{selectedInvoice.customerName}</dd></div>
-              <div><dt className="text-xs text-slate-500">Sales Representative</dt><dd className="font-semibold">{selectedInvoice.salesRepName||'Not recorded'}</dd></div>
-              <div><dt className="text-xs text-slate-500">Original payment arrangement</dt><dd className="font-semibold">{selectedInvoice.paymentMethod}</dd></div>
-              <div><dt className="text-xs text-slate-500">Recorded invoice total</dt><dd className="font-bold">Rs. {amount(selectedInvoice.total)}</dd></div>
-            </dl>
-            <section className="rounded-xl border bg-white p-3"><h3 className="mb-2 text-sm font-bold">Saved invoice items ({selectedInvoice.items.length} lines)</h3><div className="overflow-x-auto"><table className="w-full min-w-[580px] text-left text-sm"><thead className="bg-slate-100 text-xs text-slate-600"><tr><th className="p-2">Product / description</th><th className="p-2">U/M</th><th className="p-2 text-right">Qty</th><th className="p-2 text-right">Rate (LKR)</th><th className="p-2 text-right">Discount</th></tr></thead><tbody>{selectedInvoice.items.map((item,index)=><tr key={index} className="border-t"><td className="p-2"><strong>{item.productName}{item.variantName?' · '+item.variantName:''}</strong>{item.invoiceDescription&&<p className="text-xs text-slate-600">{item.invoiceDescription}</p>}</td><td className="p-2">{savedSaleUnit(item)||'Not recorded'}{item.sellingUnitId&&Number.isSafeInteger(item.baseUnitsPerSaleUnit)&&Number(item.baseUnitsPerSaleUnit)>0&&<p className="text-xs text-slate-500">{item.baseUnitsPerSaleUnit} base units / U/M</p>}</td><td className="p-2 text-right">{item.quantity}</td><td className="p-2 text-right">{amount(item.sellingPrice)}</td><td className="p-2 text-right">{Number(item.discount||0)}%{Number(item.discountAmount||0)>0?' + Rs. '+amount(Number(item.discountAmount)):''}</td></tr>)}</tbody></table></div></section>
-            <dl className="space-y-2 rounded-xl border bg-white p-4 text-sm"><div className="flex justify-between"><dt>Saved subtotal</dt><dd>Rs. {amount(selectedInvoice.subtotal)}</dd></div><div className="flex justify-between"><dt>Saved invoice discount</dt><dd>Rs. {amount(selectedInvoice.discountAmount)}</dd></div><div className="flex justify-between"><dt>Saved tax</dt><dd>Rs. {amount(selectedInvoice.tax)}</dd></div><div className="flex justify-between border-t pt-2 font-bold"><dt>Recorded total</dt><dd>Rs. {amount(selectedInvoice.total)}</dd></div></dl>
+            <p className="text-xs text-slate-600">Sales Representative · {selectedInvoice.salesRepName||'Not recorded'}</p>
+            <SavedInvoice tx={selectedInvoice}/>
             {selectedInvoice.status==='Refunded'&&<section aria-label="Recorded invoice refund" className="rounded-xl border border-slate-200 bg-white p-4 text-sm"><h3 className="font-bold">Refunded invoice</h3><p className="mt-1 text-xs text-slate-600">The original invoice is retained. Refund date: {selectedInvoice.refundedAt?reportDay(selectedInvoice.refundedAt):'Not recorded'}</p>{selectedInvoice.refundReason&&<p className="mt-1 break-words">Recorded reason: {selectedInvoice.refundReason}</p>}</section>}
             <section aria-label="Invoice-linked recorded collections" className="rounded-xl border border-slate-200 bg-white p-3">
               <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-bold">Invoice-linked recorded collections ({invoicePayments.length})</h3><strong className="text-sm tabular-nums">Rs. {amount(invoicePaymentTotal)}</strong></div>

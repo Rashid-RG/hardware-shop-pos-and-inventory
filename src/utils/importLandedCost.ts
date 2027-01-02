@@ -1,3 +1,4 @@
+import {decimalRatio,roundedRatio,moneyTimesQuantity,sumMoney} from './invoiceTotals.ts';
 /**
  * Pure import cost estimator. No inventory or accounting writes occur here.
  * Currency and exchange rate are explicit so historical rates are preserved
@@ -30,7 +31,17 @@ export function isEmptyImportEstimate(fields: Record<string, unknown>) {
       typeof line.description === 'string' && !line.description.trim() && line.quantity === 1 && line.unitForeign === 0);
 }
 
-const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+// Keep fractional foreign costs and exchange rates until the line is in LKR.
+function convertedCost(unit:number, quantity:number, rate:number){
+  const a=decimalRatio(unit), b=decimalRatio(rate);
+  return Number(roundedRatio(a.numerator*BigInt(quantity)*b.numerator*100n,a.denominator*b.denominator))/100;
+}
+function totalCharges(charges:number[]){
+  const parts=charges.map(decimalRatio);
+  const scale=parts.reduce((d,v)=>d>v.denominator?d:v.denominator,1n);
+  const total=parts.reduce((n,v)=>n+v.numerator*(scale/v.denominator),0n);
+  return Number(roundedRatio(total*100n,scale))/100;
+}
 const valid = (n: number) => Number.isFinite(n) && n >= 0 && n <= 1_000_000_000;
 
 export function estimateImportLandedCost(input: ImportEstimateInput) {
@@ -45,14 +56,14 @@ export function estimateImportLandedCost(input: ImportEstimateInput) {
       throw new Error('Enter a valid SKU, quantity and foreign unit cost.');
     }
     const lineForeign = line.unitForeign * quantity;
-    const baseLkr = round2(lineForeign * input.exchangeRateLkr);
+    const baseLkr = convertedCost(line.unitForeign,quantity,input.exchangeRateLkr);
     if (!valid(lineForeign) || !valid(baseLkr)) throw new Error('Import line exceeds maximum value.');
-    return { sku: String(line.sku).trim(), description: String(line.description || '').trim(), quantity, lineForeign: round2(lineForeign), baseLkr };
+    return { sku: String(line.sku).trim(), description: String(line.description || '').trim(), quantity, lineForeign: moneyTimesQuantity(line.unitForeign,quantity), baseLkr };
   });
-  const goodsTotalLkr = round2(rows.reduce((sum, row) => sum + row.baseLkr, 0));
+  const goodsTotalLkr = sumMoney(rows.map(row=>row.baseLkr));
   if (goodsTotalLkr <= 0) throw new Error('Goods value must be greater than zero.');
-  const chargesTotalLkr = round2(charges.reduce((sum, value) => sum + value, 0));
-  if (!valid(chargesTotalLkr) || !valid(goodsTotalLkr + chargesTotalLkr)) throw new Error('Import total is too large.');
+  const chargesTotalLkr = totalCharges(charges);
+  if (!valid(chargesTotalLkr) || !valid(sumMoney([goodsTotalLkr,chargesTotalLkr]))) throw new Error('Import total is too large.');
   // Allocate in integer cents by largest remainder. BigInt keeps exact
   // proportional shares even for large supported invoice totals.
   const totalCents=BigInt(Math.round(chargesTotalLkr*100));
@@ -66,9 +77,9 @@ export function estimateImportLandedCost(input: ImportEstimateInput) {
   for(const row of ranked){if(remaining===0n)break;row.cents++;remaining--;}
   const detail=rows.map((row,index)=>{
     const allocatedChargesLkr=Number(allocations[index].cents)/100;
-    const landedTotalLkr=round2(row.baseLkr+allocatedChargesLkr);
-    return {...row,allocatedChargesLkr,landedTotalLkr,landedUnitCostLkr:round2(landedTotalLkr/row.quantity)};
+    const landedTotalLkr=sumMoney([row.baseLkr,allocatedChargesLkr]);
+    return {...row,allocatedChargesLkr,landedTotalLkr,landedUnitCostLkr:Number(roundedRatio(BigInt(Math.round(landedTotalLkr*100)),BigInt(row.quantity)))/100};
   });
   return { currency: input.currency, exchangeRateLkr: input.exchangeRateLkr,
-    goodsTotalLkr, chargesTotalLkr, grandTotalLkr: round2(goodsTotalLkr + chargesTotalLkr), detail };
+    goodsTotalLkr, chargesTotalLkr, grandTotalLkr: sumMoney([goodsTotalLkr,chargesTotalLkr]), detail };
 }

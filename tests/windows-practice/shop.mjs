@@ -8,7 +8,7 @@ export async function prepare(shopServer,db,port,verifyReturns=false) {
  let ready;
  for(let i=0;i<120&&!ready;i++){
    if(!shopServer.pid||shopServer.exitCode!=null)throw Error('Practice server stopped.');
-   try{ready=await verifyInstalledRelease('1.1.20',shopServer.pid,port,{businessOnly:true});}
+   try{ready=await verifyInstalledRelease('1.1.21',shopServer.pid,port,{businessOnly:true});}
    catch(e){if(e.name!=='RetryableReadinessError'&&e.constructor.name!=='RetryableReadinessError')throw e;await delay(1000);}
  }
  assert.ok(ready,'No practice server available');

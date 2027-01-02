@@ -1,6 +1,6 @@
 // Decimal arithmetic for invoice monetary totals. Convert the finite number's
 // shortest decimal representation to a ratio before multiplying or rounding.
-function decimalRatio(value: number): { numerator: bigint; denominator: bigint } {
+export function decimalRatio(value: number): { numerator: bigint; denominator: bigint } {
   const [mantissa, exponent='0'] = String(value).toLowerCase().split('e');
   const negative = mantissa.startsWith('-');
   const [whole, fraction=''] = mantissa.replace(/^-/, '').split('.');
@@ -13,7 +13,7 @@ function decimalRatio(value: number): { numerator: bigint; denominator: bigint }
 
 // Nearest cent, ties toward positive infinity (preserves Math.round's signed
 // tie direction; positive currency values use ordinary decimal half-up).
-function roundedRatio(numerator: bigint, denominator: bigint): bigint {
+export function roundedRatio(numerator: bigint, denominator: bigint): bigint {
   const q = numerator / denominator;
   const r = numerator % denominator;
   if (r >= 0n) return r * 2n >= denominator ? q + 1n : q;

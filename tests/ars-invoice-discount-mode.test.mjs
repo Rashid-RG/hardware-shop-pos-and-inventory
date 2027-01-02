@@ -19,7 +19,8 @@ test('discount percentage becomes money before API checkout and cannot exceed th
   assert.match(pos,/Math\.min\(100, normalizedDiscountInput\)/);
   assert.match(pos,/const cashDiscount = appliedInvoiceDiscount\(subtotal,/);
   assert.match(pos,/moneyPercent\(subtotal, Math\.min\(100, normalizedDiscountInput\)\)/);
-  assert.match(pos,/invoiceTotals\(subtotal, taxConfig.taxRate, cashDiscount\)/);
+  assert.match(pos,/const taxRate=activeShopProfile\?\.taxRate\?\?taxConfig\.taxRate/);
+  assert.match(pos,/invoiceTotals\(subtotal, taxRate, cashDiscount\)/);
   assert.match(pos,/discountAmount: cashDiscount/);
   assert.match(server,/const expectedAmount = moneyPercent\(subtotal, percent\)/);
   assert.match(server,/const appliedDiscount=appliedInvoiceDiscount\(subtotal,requestedInvoiceDiscount\)/);

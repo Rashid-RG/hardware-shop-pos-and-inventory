@@ -1111,7 +1111,7 @@ export default function ProductManagementView({
     <div className="space-y-3 min-w-0 max-w-full">
       {/* Control Filters Toolbar */}
       <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-3 [&_select]:max-w-full [&_button]:whitespace-normal">
-        <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="text-sm font-semibold text-slate-900">Product catalogue</h3><p className="text-xs text-slate-600">{filtered.length} matching products</p></div><div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="text-sm font-semibold text-slate-900">Product catalogue</h3><p className="text-xs text-slate-600">{filtered.length} matching products · Set prices and selling units here. Use Stock Management for adjustments.</p></div><div className="flex flex-wrap items-center gap-2">
           {canModify && <button id="btn-add-product" type="button" onClick={handleOpenAdd} className="flex items-center gap-1.5 rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white"><Plus className="h-4 w-4"/> Add Product</button>}
           {canModify && canManageCategories && (
             <button

@@ -13,9 +13,17 @@ export function reportColumnWidths(report:BusinessReport,width:number,measure:(v
  const initial=weights.map(w=>width*w/sum);
  const mins=report.headers.map((h,i)=>{
   const important=report.moneyColumns?.includes(i)||/date|^bill no\.|^invoice no\.?$|^invoice number$|^bill reference$|^invoice reference$/i.test(h);
-  if(!important)return Math.min(initial[i],35);
-  let required=35;
-  for(const row of report.rows)required=Math.max(required,measure(formatReportValue(report,row[i]??'',i))+9);
+  // Keep the words in wide sales headings intact when the page permits it.
+  const sales=report.title==='Sales performance report';
+  const words=sales?h.split(/\s+/):[];
+  const minimum=sales?Math.max(28,...words.map(word=>measure(word)*1.12+10)):35;
+  if(!important&&!sales)return Math.min(initial[i],35);
+  let required=minimum;
+  for(const row of report.rows){
+    const value=formatReportValue(report,row[i]??'',i);
+    if(important)required=Math.max(required,measure(value)+9);
+    else for(const word of value.split(/\s+/))required=Math.max(required,Math.min(80,measure(word)+10));
+  }
   return Math.min(required,width*.23);
  });
  const total=mins.reduce((a,b)=>a+b,0);

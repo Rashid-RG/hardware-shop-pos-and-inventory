@@ -239,7 +239,7 @@ export default function InventoryView({
             Stock overview
           </h3>
           <p className="text-[11px] text-slate-500 mb-4">
-            Search products, check available stock and record authorized adjustments.
+            Check quantities and record authorized adjustments. Edit prices and selling units in Products.
           </p>
 
           {onlyProduct&&<button className="ars-outline mb-2" onClick={()=>setOnlyProduct('')}>Selected item · Show all stock ×</button>}

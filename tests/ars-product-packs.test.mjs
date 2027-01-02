@@ -44,7 +44,7 @@ test('saved invoice is read only and uses original units, rates, tax and payment
       {productName:'Bolt',quantity:2,sellingPrice:250,variantUnit:'Piece',discount:0,invoiceDescription:'<test>'}],
     wholesaleMeta:{lineMathVersion:1,checkoutPaymentSummary:{cash:200,bankTransfer:300,pendingCheques:2500,otherCredit:300,outstandingAtIssue:2800}}};
   const html=renderToStaticMarkup(createElement(SavedInvoice,{tx}));
-  for(const part of ['Box','12 base units each','Piece','2,800.00','250.00','500.00','&lt;test&gt;','Rs. 3,300.00','Tax (saved amount)','Rs. 10.00','Includes pending cheques','Rs. 2,500.00'])assert.ok(html.includes(part),part);
+  for(const part of ['Box','1 Box = 12 individual units','Piece','2,800.00','250.00','500.00','&lt;test&gt;','Rs. 3,300.00','Tax (saved amount)','Rs. 10.00','Includes pending cheques','Rs. 2,500.00'])assert.ok(html.includes(part),part);
   assert.match(html,/Received at issue<\/dt><dd>Rs. 500.00/);
   assert.doesNotMatch(html,/Wrong|iframe|<button|<object|<embed/);
   tx.wholesaleMeta.checkoutPaymentSummary.otherCredit=0;
@@ -54,7 +54,7 @@ test('saved invoice is read only and uses original units, rates, tax and payment
   const legacy=renderToStaticMarkup(createElement(SavedInvoice,{tx}));
   assert.match(legacy,/Unit not recorded/);
   assert.doesNotMatch(legacy,/Received at issue|NaN|Tax \(saved amount\)|Subtotal/);
-  for(const name of ['POSView','ShopFinder']){
+  for(const name of ['POSView','ShopFinder','CustomerEmployeeView','ReportsView']){
     const source=readFileSync(new URL('../src/components/'+name+'.tsx',import.meta.url),'utf8');
     assert.match(source,/<SavedInvoice tx=/);
     assert.doesNotMatch(source,/<iframe|A4InvoicePreview/);

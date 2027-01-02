@@ -3,7 +3,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {blockedDraftReader} from '../scripts/invoice-draft-read-probe.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {heldRevision,moveInvoiceDraft,readInvoiceDraft,saveInvoiceDraft,discardInvoiceDraft} from '../backend/invoiceDraftStore.mjs';
+import {initInvoiceDraftStore,heldRevision,moveInvoiceDraft,readInvoiceDraft,saveInvoiceDraft,discardInvoiceDraft} from '../backend/invoiceDraftStore.mjs';
 import {shiftCash} from '../backend/shiftCash.ts';
 const url=new URL(process.env.DATABASE_URL||'postgresql://invalid/invalid');
 if(!['localhost','127.0.0.1'].includes(url.hostname)||url.pathname!=='/hardware_pos_ci')throw Error('Requires isolated test database');
@@ -11,6 +11,7 @@ const {pool,initDbTables,addCustomerCreditPayment}=await import('../backend/db.t
 
 test('collection methods, shift boundaries and held invoices',async t=>{
  await initDbTables();
+ await initInvoiceDraftStore(pool);
  try{
   await t.test('draft cancellation probe identifies only the reader blocked by its own table lock',async()=>{
    const scope={ownerId:randomUUID(),ownerCreatedAt:new Date().toISOString(),shopId:randomUUID()};

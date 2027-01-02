@@ -87,10 +87,10 @@ test('a paid invoice confirmation cannot cross a billing pause, even after recon
  const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
  assert.match(app,/onPause:\(\)=>\{pauseGeneration\.current\+\+/);
  assert.match(app,/pauseGeneration=\{pauseGeneration\}/);
- for(const scenario of ['normal','paused','resumed','uncertain']){
+ for(const scenario of ['normal','paused','resumed','uncertain','invalidDiscount']){
   let submitted=0,confirm,warning='';
   const deps={
-   wholesaleMetaDraft:{},minimumLines:[],paperEntry:()=>undefined,reportDay:()=>'',billingMode:undefined,walkIn:false,retail:false,tender:{paid:10,change:0},tenderError:'',pricingIssue:()=>'',
+   wholesaleMetaDraft:{},minimumLines:[],paperEntry:()=>undefined,reportDay:()=>'',billingMode:undefined,walkIn:false,retail:false,tender:{paid:10,change:0},tenderError:'',pricingIssue:()=>'',reviewIssue:scenario==='invalidDiscount'?'Invalid discount':'',
    billingPaused:scenario==='paused',pauseGeneration:{current:0},cart:[{}],isSubmitting:false,
    checkoutUncertain:scenario==='uncertain',checkoutLock:{current:false},draftCanCheckout:true,
    prepareCheckout:async()=>({revision:'test'}),savedAction:{current:false},notify:{warning:text=>{warning=text;}},stockIssue:()=>null,
@@ -119,6 +119,7 @@ test('a paid invoice confirmation cannot cross a billing pause, even after recon
   confirm?.(true);
   await pending;
   assert.equal(submitted,scenario==='normal'?1:0);
+  if(scenario==='invalidDiscount')assert.equal(warning,'Invalid discount');
   if(scenario==='resumed')assert.match(warning,/payment already received/);
  }
 });

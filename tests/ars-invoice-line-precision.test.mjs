@@ -51,7 +51,7 @@ test('new checkout and quotation paths share math and guard financial writes',()
  assert.match(pos,/<SavedInvoice tx=\{receiptModel\}/);
  const preview=readFileSync(new URL('../src/components/SavedInvoice.tsx',import.meta.url),'utf8');
  assert.match(preview,/savedInvoiceLinePricing\(item,tx.wholesaleMeta\?\.lineMathVersion\)/);
- assert.match(quote,/sumMoney\(quoteItems.map\(item=>invoiceLinePricing/);
+ assert.match(quote,/sumMoney\(ratedItems.map\(item=>invoiceLinePricing/);
  assert.match(pdf,/lineMathVersion===1\?savedInvoiceLinePricing\(item,1\).lineTotal:Math.round/);
 });
 

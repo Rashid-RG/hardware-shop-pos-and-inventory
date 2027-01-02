@@ -951,3 +951,21 @@ dialog.ars-finder[open] {display:flex;flex-direction:column}
   .review-body[data-detailed=true] .review-discount { padding-block:4px; }
   .review-payment .review-cheque input { padding-block:5px; }
 }
+
+.ars-quote-lines td { overflow-wrap: anywhere; }
+.ars-quote-lines select { max-width: 100%; }
+@media (max-width: 700px) {
+  .ars-quote-lines, .ars-quote-lines tbody { display: block; }
+  .ars-quote-lines thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ars-quote-lines tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
+  .ars-quote-lines td:first-child { grid-column: 1 / -1; }
+  .ars-quote-lines td::before { display: block; font: 600 12px/1.6 sans-serif; color: #475569; }
+  .ars-quote-lines td:nth-child(2)::before { content: "Quantity"; }
+  .ars-quote-lines td:nth-child(3)::before { content: "Unit price"; }
+  .ars-quote-lines td:nth-child(4)::before { content: "Discount %"; }
+  .ars-quote-lines td:nth-child(5)::before { content: "Line total"; }
+  .ars-quote-lines td:last-child { grid-column: 1 / -1; padding-top: 0; }
+  .ars-quote-lines td:last-child button::after { content: "Remove"; }
+  .ars-quote-lines td:last-child button { display: flex; align-items: center; gap: .4rem; }
+  .ars-quote-lines input { width: 100%; }
+}

@@ -78,6 +78,23 @@ async function fixture(){
  }
  const save=await wait('#pos-save-only-trigger:not(:disabled)');
  await wait('#pos-pay-trigger:not(:disabled)');
+ const amount=dialog.querySelector('#pos-cart-discount-input');
+ const enterDiscount=async value=>{
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(amount,value);
+   amount.dispatchEvent(new Event('input',{bubbles:true}));
+   await new Promise(r=>setTimeout(r,40));
+ };
+ dialog.querySelector('#pos-discount-percent').click();
+ await wait('#pos-discount-percent[aria-pressed=true]');
+ for(const value of ['101','-1','1.001']){
+   await enterDiscount(value);
+   check(save.disabled&&dialog.querySelector('#pos-pay-trigger').disabled&&amount.getAttribute('aria-invalid')==='true','invalid discount accepted');
+ }
+ await enterDiscount('0');await wait('#pos-pay-trigger:not(:disabled)');
+ dialog.querySelector('#pos-discount-amount').click();
+ await wait('#pos-discount-amount[aria-pressed=true]');
+ await enterDiscount('999999');check(save.disabled,'excessive fixed discount accepted');
+ await enterDiscount('0');await wait('#pos-pay-trigger:not(:disabled)');
  function checkLayout(){
   for(const panel of dialog.querySelectorAll('.review-bill,.review-payment')){
    check(panel.scrollHeight<=panel.clientHeight+1,'Scrolling in '+panel.className+' at '+innerWidth+'x'+innerHeight+' ('+panel.scrollHeight+' > '+panel.clientHeight+')');

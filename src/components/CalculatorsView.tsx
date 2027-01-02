@@ -1,3 +1,7 @@
+import {businessEstimate,sellingEstimate,tileCount,tileOrder,paintEstimate,timberEstimate,orderEstimate} from '../utils/estimates';
+import {moneyTimesQuantity,sumMoney,validStoredMoney} from '../utils/invoiceTotals';
+import {billingModes,isBillingMode,type BillingMode} from '../utils/billingMode';
+import {unitCount} from '../utils/productPacks';
 import {useResumeForm} from './WorkspaceResume';
 import React, { useState } from 'react';
 import { Paintbrush, Hammer, Layers, ShieldAlert, BadgePercent, Coins, ClipboardList } from 'lucide-react';
@@ -8,14 +12,17 @@ export type EstimateDraft = { item: QuotationItem; notes: string };
 
 interface CalculatorsViewProps {
   products?: Product[];
+  canSelectPriceTier?: boolean;
   onQuote?: (draft: EstimateDraft) => void;
   taxConfig?: {
     taxRate: number;
+    activeShopId?:string;
+    shopProfiles?:Array<{id:string;taxRate?:number}>;
     currency: string;
   };
 }
 
-export default function CalculatorsView({ products = [], onQuote, taxConfig = { taxRate: 18, currency: 'LKR' } }: CalculatorsViewProps) {
+export default function CalculatorsView({ products = [], canSelectPriceTier=false, onQuote, taxConfig = { taxRate: 18, currency: 'LKR' } }: CalculatorsViewProps) {
   const [subTab, setSubTab] = useState<'tile' | 'concrete' | 'paint' | 'brick-steel-timber' | 'business'>('tile');
 
   // --- 1. Tile Calculator States ---
@@ -24,12 +31,20 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
   const [tileSizePreset, setTileSizePreset] = useState<string>('2x2'); // '1x1', '2x2', '2x4', '4x2', '12x24', '24x24', 'custom'
   const [customTileLength, setCustomTileLength] = useState<number>(2); // in feet
   const [customTileWidth, setCustomTileWidth] = useState<number>(2); // in feet
-  const [tilesPerBox, setTilesPerBox] = useState<number>(4);
+  const [manualSize, setTilesPerBox] = useState<number>(4);
   const [productId, setProductId] = useState('');
   const [stockUnit, setStockUnit] = useState<'' | 'box' | 'tile'>('');
-  const catalog = products.filter(product => product.status !== 'Inactive' && !product.variants?.length);
+  const shopTax=taxConfig.shopProfiles?.find(shop=>shop.id===taxConfig.activeShopId)?.taxRate??taxConfig.taxRate;
+  const catalog = products.filter(product => (!taxConfig.activeShopId||product.shopId===taxConfig.activeShopId)&&product.status !== 'Inactive' && !product.variants?.length && !product.saleRules?.measure);
   const product = catalog.find(entry => entry.id === productId);
-  const unitPrice = product && (product.wholesalePrice || product.sellingPrice);
+  const [chosenUnit,chooseUnit]=useState('');
+  const [tier,setTier]=useState<BillingMode>('retail');
+  const [discountKind,setDiscountKind]=useState<'invoice'|'item'>('invoice');
+  const units=product?.sharedStockUnits?.units;
+  const unit=chosenUnit?units?.find(u=>u.id===chosenUnit):
+    units?.find(u=>/^box(es)?$/i.test(u.label.trim()))??units?.find(u=>u.baseUnits===1);
+  const tilesPerBox=unit?.baseUnits??manualSize;
+  const mode=canSelectPriceTier?tier:'retail';
   const [manualPrice, setPricePerBox] = useState<number>(2500);
   const [tileWaste, setTileWaste] = useState<number>(10); // in percent
   const [tileDeductions, setTileDeductions] = useState<number>(0); // non-tiled areas (sq.ft)
@@ -68,7 +83,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
   // --- 5. Business Calculator States ---
   const [basePrice, setBasePrice] = useState<number>(1500);
   const [discountPct, setDiscountPct] = useState<number>(10);
-  const [vatPct, setVatPct] = useState<number>(taxConfig.taxRate);
+  const [vatPct, setVatPct] = useState<number>(shopTax);
 
   const [costPrice, setCostPrice] = useState<number>(1000);
   const [marginPct, setMarginPct] = useState<number>(25);
@@ -80,7 +95,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
   const [leadTimeDays, setLeadTimeDays] = useState<number>(7);
   useResumeForm({
     subTab,roomLength,roomWidth,tileSizePreset,customTileLength,customTileWidth,
-    tilesPerBox,productId,stockUnit,manualPrice,tileWaste,tileDeductions,
+    tilesPerBox:manualSize,productId,stockUnit,manualPrice,chosenUnit,tier,discountKind,tileWaste,tileDeductions,
     slabLength,slabWidth,slabThickness,concreteRatio,wallHeight,wallPerimeter,
     doorsCount,windowsCount,paintCoats,paintCoverage,wallL,wallH,
     wallT,brickL,brickW,brickH,steelDiameter,steelLength,
@@ -90,6 +105,9 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
   },s=>{
     setSubTab(s.subTab);setRoomLength(s.roomLength);setRoomWidth(s.roomWidth);
     setTileSizePreset(s.tileSizePreset);setCustomTileLength(s.customTileLength);setCustomTileWidth(s.customTileWidth);
+    chooseUnit(s.chosenUnit||'');
+    setTier(canSelectPriceTier&&isBillingMode(s.tier)?s.tier:'retail');
+    setDiscountKind(s.discountKind==='item'?'item':'invoice');
     setTilesPerBox(s.tilesPerBox);setProductId(s.productId);setStockUnit(s.stockUnit);
     setPricePerBox(s.manualPrice);setTileWaste(s.tileWaste);setTileDeductions(s.tileDeductions);
     setSlabLength(s.slabLength);setSlabWidth(s.slabWidth);setSlabThickness(s.slabThickness);
@@ -122,19 +140,22 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
   else if (tileSizePreset === '24x24') { tileLength = 2; tileWidth = 2; } // 24x24 in is 2x2 ft
 
   const tileArea = tileLength * tileWidth; // sq.ft
-  const rawTilesRequired = tileArea > 0 ? roomArea / tileArea : 0;
-  const netTiles = Math.ceil(rawTilesRequired);
-  const totalTilesRequired = Math.ceil(rawTilesRequired * (100 + tileWaste) / 100);
-  const tileWasteQty = totalTilesRequired - netTiles;
-  const pricePerBox = product
-    ? (unitPrice ?? 0) * (stockUnit === 'tile' ? tilesPerBox : 1)
-    : manualPrice;
-  const boxesRequired = tilesPerBox > 0 ? Math.ceil(totalTilesRequired / tilesPerBox) : 0;
-  const tileTotalCost = boxesRequired * pricePerBox;
-  const remainingStock = (boxesRequired * tilesPerBox) - totalTilesRequired;
-
-  const stockNeeded = stockUnit === 'tile' ? boxesRequired * tilesPerBox : boxesRequired;
-  const priceReady = !product || !!stockUnit;
+  const required=(extra:number)=>tileCount(roomLength,roomWidth,tileDeductions,tileLength,tileWidth,extra);
+  const netTiles=required(0), totalTilesRequired=required(tileWaste);
+  const tileWasteQty=Math.max(0,totalTilesRequired-netTiles);
+  const boxesRequired=tilesPerBox>0?Math.ceil(totalTilesRequired/tilesPerBox):0;
+  const remainingStock=boxesRequired*tilesPerBox-totalTilesRequired;
+  let order:ReturnType<typeof tileOrder>|undefined,problem='';
+  if(product){
+    try{order=tileOrder(product,totalTilesRequired,mode,canSelectPriceTier,unit?.id||'',stockUnit,manualSize,shopTax);}
+    catch(error){problem=(error as Error).message;}
+  }else if(productId)problem='Product unavailable. Select another product or a manual estimate.';
+  else if(!totalTilesRequired||!Number.isSafeInteger(boxesRequired)||!Number.isSafeInteger(manualSize)||manualSize<1||!Number.isSafeInteger(boxesRequired*manualSize)||!validStoredMoney(manualPrice)||manualPrice>1e9||
+    !validStoredMoney(moneyTimesQuantity(manualPrice,boxesRequired)))problem='Check dimensions, whole pack size and price (up to two decimals).';
+  const priceReady=!problem;
+  const pricePerBox=order?.packPrice??manualPrice;
+  const tileTotalCost=order?.total??moneyTimesQuantity(manualPrice,boxesRequired);
+  const stockLabel=product?.sharedStockUnits?.baseUnit??(stockUnit==='box'?'Box':'Piece');
 
   // Adhesive & Grout Estimates (Standard builders' formula)
   // Thinset mortar / adhesive: ~0.15 bags per sq.ft (25kg bags)
@@ -166,8 +187,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
   const netWallArea = Math.max(0, grossWallArea - doorArea - windowArea);
   const totalPaintArea = netWallArea * paintCoats;
   // 1 Gallon of paint covers ~350-400 sq.ft
-  const paintGallons = paintCoverage > 0 ? Math.ceil(totalPaintArea / paintCoverage) : 0;
-  const paintLiters = Math.ceil(paintGallons * 3.78541); // gallons to liters
+  const paint=paintEstimate(wallPerimeter,wallHeight,doorsCount,windowsCount,paintCoats,paintCoverage);
 
   // 4a. Brick calculations
   const wallVolumeCft = wallL * wallH * (wallT / 12);
@@ -187,23 +207,18 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
   // 4c. Timber volume
   const singleTimberCft = (timberL * (timberW / 12) * (timberH / 12));
   const totalTimberCft = singleTimberCft * timberQty;
-  const timberTotalCost = totalTimberCft * timberPriceCft;
+  const timberTotalCost=timberEstimate(timberL,timberW,timberH,timberQty,timberPriceCft);
 
   // 5. Business calculations
-  const discountVal = basePrice * (discountPct / 100);
-  const priceAfterDiscount = basePrice - discountVal;
-  const vatVal = priceAfterDiscount * (vatPct / 100);
-  const totalInvoicePrice = priceAfterDiscount + vatVal;
+  const bill=businessEstimate(basePrice,discountPct,vatPct,discountKind);
+  const costFromMargin=sellingEstimate(costPrice,marginPct,'margin');
+  const costFromMarkup=sellingEstimate(costPrice,markupPct,'markup');
 
-  const costFromMargin = costPrice / (1 - marginPct / 100);
-  const costFromMarkup = costPrice * (1 + markupPct / 100);
-
-  // EOQ Formula: sqrt(2 * Demand * OrderingCost / HoldingCost)
-  const eoq = holdingCost > 0 ? Math.ceil(Math.sqrt((2 * annualDemand * orderingCost) / holdingCost)) : 0;
-  // Reorder Level = (Average Daily Demand * Lead Time) + Safety Stock
-  const dailyDemand = annualDemand / 365;
-  const avgSafetyStock = Math.ceil(dailyDemand * 3); // 3 days safety stock simulation
-  const reorderPoint = Math.ceil((dailyDemand * leadTimeDays) + avgSafetyStock);
+  const inventory=orderEstimate(annualDemand,orderingCost,holdingCost,leadTimeDays);
+  const validDimensions=(...args:number[])=>args.every(x=>x>0&&x<=1e9);
+  const concreteOK=validDimensions(slabLength,slabWidth,slabThickness)&&[cementBags,sandVolumeCft,aggVolumeCft].every(Number.isSafeInteger);
+  const brickOK=validDimensions(wallL,wallH,wallT)&&[bricksCount,brickCementBags,brickSandCft].every(Number.isSafeInteger);
+  const steelOK=validDimensions(steelDiameter,steelLength)&&steelWeightKg<=Number.MAX_SAFE_INTEGER;
 
   return (
     <div className="w-full min-w-0 space-y-2 text-slate-800">
@@ -263,20 +278,20 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
       {subTab === 'tile' && (
         <section aria-label="Tile order estimate" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
           <div>
-            <h2 className="text-base font-bold">{boxesRequired} boxes · {boxesRequired * tilesPerBox} tiles</h2>
-            <p className="text-sm text-slate-700">{priceReady
-              ? `${taxConfig.currency} ${tileTotalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} before tax and transport`
-              : 'Select the stock unit to calculate the price.'}</p>
-            {product && stockUnit && <p className="mt-1 text-sm">
-              {product.wholesalePrice ? 'Wholesale price' : 'Selling price'} · {product.quantity} {stockUnit === 'box' ? 'boxes' : 'tiles'} in stock · {Math.max(0, stockNeeded - product.quantity)} short
+            <h2 className="text-base font-bold">{problem?'Check tile estimate':unitCount(boxesRequired,unit?.label||'Box')+' · '+(boxesRequired*tilesPerBox)+' tiles'}</h2>
+            {problem?<p role="alert">{problem}</p>:<p className="text-sm text-slate-700">
+              {taxConfig.currency} {tileTotalCost.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})} before tax and transport
+            </p>}
+            {product && order && <p className="mt-1 text-sm">
+              <strong className="capitalize">{mode} price</strong>{order.bulkDiscount>0&&<span> · {order.bulkDiscount}% bulk discount included</span>} · {unitCount(product.quantity,stockLabel)} in stock · {unitCount(Math.max(0,order.stock-product.quantity),stockLabel)} short
             </p>}
           </div>
-          {onQuote && product && stockUnit && (
-            <button type="button" disabled={!Number.isSafeInteger(stockNeeded) || stockNeeded < 1 || stockNeeded > 1e9 || !Number.isFinite(tileTotalCost) || tileTotalCost > 9e9}
-              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+          {onQuote && product && order && (
+            <button type="button"
+              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white"
               onClick={() => onQuote({
-                item: { productId: product.id, productName: product.name, quantity: stockNeeded, sellingPrice: unitPrice ?? 0, discount: 0 },
-                notes: `Tile estimate. Quantity and unit price are per ${stockUnit}. Pack size: ${tilesPerBox} tiles per box.`,
+                item:order.item,
+                notes:'Original tile estimate · '+totalTilesRequired+' tiles needed. '+tilesPerBox+' per '+(unit?.label||'box')+'. Quoted per '+(unit?.label||stockUnit)+'.',
               })}>Add to quotation</button>
           )}
         </section>
@@ -295,12 +310,24 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
               <label className="block space-y-1 text-xs text-slate-700">
                 <span>Stock product</span>
                 <select className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900"
-                  value={product?.id ?? ''} onChange={event => { setProductId(event.target.value); setStockUnit(''); }}>
+                  aria-label="Stock product" value={productId} onChange={event => { chooseUnit(''); setProductId(event.target.value); setStockUnit(''); }}>
                   <option value="">Manual estimate</option>
+                  {productId&&!product&&<option value={productId}>Unavailable product</option>}
                   {catalog.map(entry => <option key={entry.id} value={entry.id}>{entry.name} · {entry.sku}</option>)}
                 </select>
               </label>
-              {product && (
+              {product&&canSelectPriceTier&&<label className="block text-sm">Pricing
+                <select aria-label="Estimate pricing" className="ml-2 rounded border p-2 capitalize" value={mode} onChange={e=>setTier(e.target.value as BillingMode)}>
+                  {billingModes.map(m=><option key={m} value={m}>{m}</option>)}
+                </select>
+              </label>}
+              {units&&<label className="block text-sm">Selling unit
+                <select aria-label="Estimate selling unit" className="ml-2 rounded border p-2" value={unit?.id||''} onChange={e=>chooseUnit(e.target.value)}>
+                  {!unit&&<option value="">Select selling unit</option>}
+                  {units.map(u=><option key={u.id} value={u.id}>{u.label} · {unitCount(u.baseUnits,stockLabel)}</option>)}
+                </select>
+              </label>}
+              {product && !units && (
                 <label className="block space-y-1 text-xs text-slate-700">
                   <span>How is this product counted in stock?</span>
                   <select className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900"
@@ -317,7 +344,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <input id="ars-calc-room-length-ft"
                     type="number"
                     value={roomLength}
-                    onChange={(e) => setRoomLength(Math.max(1, Number(e.target.value)))}
+                    onChange={(e) => setRoomLength(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -326,7 +353,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <input id="ars-calc-room-width-ft"
                     type="number"
                     value={roomWidth}
-                    onChange={(e) => setRoomWidth(Math.max(1, Number(e.target.value)))}
+                    onChange={(e) => setRoomWidth(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -357,7 +384,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                       type="number"
                       step="0.1"
                       value={customTileLength}
-                      onChange={(e) => setCustomTileLength(Math.max(0.1, Number(e.target.value)))}
+                      onChange={(e) => setCustomTileLength(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -367,7 +394,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                       type="number"
                       step="0.1"
                       value={customTileWidth}
-                      onChange={(e) => setCustomTileWidth(Math.max(0.1, Number(e.target.value)))}
+                      onChange={(e) => setCustomTileWidth(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -376,11 +403,11 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label htmlFor="ars-calc-tiles-per-box" className="text-xs text-slate-700">Tiles Per Box</label>
+                  <label htmlFor="ars-calc-tiles-per-box" className="text-xs text-slate-700">Tiles per {unit?.label||'Box'}</label>
                   <input id="ars-calc-tiles-per-box"
                     type="number"
-                    value={tilesPerBox}
-                    onChange={(e) => setTilesPerBox(Math.max(1, Math.floor(Number(e.target.value))))}
+                    readOnly={!!units} value={units&&!unit?'':tilesPerBox}
+                    onChange={(e) => setTilesPerBox(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -389,7 +416,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <input id="ars-calc-waste-factor"
                     type="number"
                     value={tileWaste}
-                    onChange={(e) => setTileWaste(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) => setTileWaste(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -397,12 +424,12 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label htmlFor="ars-calc-price-per-box" className="text-xs text-slate-700">Price Per Box ({taxConfig.currency})</label>
+                  <label htmlFor="ars-calc-price-per-box" className="text-xs text-slate-700">Price per {unit?.label||'Box'} ({taxConfig.currency})</label>
                   <input id="ars-calc-price-per-box"
                     type="number"
-                    value={priceReady ? pricePerBox : ''}
+                    value={priceReady||!product ? pricePerBox : ''}
                     readOnly={!!product}
-                    onChange={(e) => setPricePerBox(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) => setPricePerBox(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -411,7 +438,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <input id="ars-calc-deduction-doors-pillars-sq-ft"
                     type="number"
                     value={tileDeductions}
-                    onChange={(e) => setTileDeductions(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) => setTileDeductions(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                     placeholder="e.g. 21"
                   />
@@ -429,7 +456,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <input id="ars-calc-slab-length-ft"
                     type="number"
                     value={slabLength}
-                    onChange={(e) => setSlabLength(Math.max(1, Number(e.target.value)))}
+                    onChange={(e) => setSlabLength(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -438,7 +465,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <input id="ars-calc-slab-width-ft"
                     type="number"
                     value={slabWidth}
-                    onChange={(e) => setSlabWidth(Math.max(1, Number(e.target.value)))}
+                    onChange={(e) => setSlabWidth(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -449,7 +476,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 <input id="ars-calc-slab-thickness-inches"
                   type="number"
                   value={slabThickness}
-                  onChange={(e) => setSlabThickness(Math.max(1, Number(e.target.value)))}
+                  onChange={(e) => setSlabThickness(Number(e.target.value))}
                   className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                 />
               </div>
@@ -478,7 +505,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <input id="ars-calc-wall-perimeter-total-length-in-ft"
                     type="number"
                     value={wallPerimeter}
-                    onChange={(e) => setWallPerimeter(Math.max(1, Number(e.target.value)))}
+                    onChange={(e) => setWallPerimeter(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -487,7 +514,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <input id="ars-calc-wall-height-ft"
                     type="number"
                     value={wallHeight}
-                    onChange={(e) => setWallHeight(Math.max(1, Number(e.target.value)))}
+                    onChange={(e) => setWallHeight(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -499,7 +526,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <input id="ars-calc-number-of-doors"
                     type="number"
                     value={doorsCount}
-                    onChange={(e) => setDoorsCount(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) => setDoorsCount(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -508,7 +535,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <input id="ars-calc-number-of-windows"
                     type="number"
                     value={windowsCount}
-                    onChange={(e) => setWindowsCount(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) => setWindowsCount(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -520,16 +547,16 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <input id="ars-calc-number-of-coats"
                     type="number"
                     value={paintCoats}
-                    onChange={(e) => setPaintCoats(Math.max(1, Number(e.target.value)))}
+                    onChange={(e) => setPaintCoats(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label htmlFor="ars-calc-coverage-sq-ft-gal" className="text-xs text-slate-700">Coverage (sq.ft/gal)</label>
+                  <label htmlFor="ars-calc-coverage-sq-ft-gal" className="text-xs text-slate-700">Coverage (sq.ft/US gallon)</label>
                   <input id="ars-calc-coverage-sq-ft-gal"
                     type="number"
                     value={paintCoverage}
-                    onChange={(e) => setPaintCoverage(Math.max(1, Number(e.target.value)))}
+                    onChange={(e) => setPaintCoverage(Number(e.target.value))}
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
@@ -549,7 +576,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-wall-length-ft"
                       type="number"
                       value={wallL}
-                      onChange={(e) => setWallL(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setWallL(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -558,7 +585,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-wall-height-ft-alt"
                       type="number"
                       value={wallH}
-                      onChange={(e) => setWallH(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setWallH(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -585,7 +612,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-diameter-mm"
                       type="number"
                       value={steelDiameter}
-                      onChange={(e) => setSteelDiameter(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setSteelDiameter(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -594,7 +621,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-total-length-ft"
                       type="number"
                       value={steelLength}
-                      onChange={(e) => setSteelLength(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setSteelLength(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -610,7 +637,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-length-ft"
                       type="number"
                       value={timberL}
-                      onChange={(e) => setTimberL(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setTimberL(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -619,7 +646,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-width-in"
                       type="number"
                       value={timberW}
-                      onChange={(e) => setTimberW(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setTimberW(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -628,7 +655,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-thickness-in-alt"
                       type="number"
                       value={timberH}
-                      onChange={(e) => setTimberH(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setTimberH(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -639,7 +666,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-quantity"
                       type="number"
                       value={timberQty}
-                      onChange={(e) => setTimberQty(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setTimberQty(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -648,7 +675,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-price-cft"
                       type="number"
                       value={timberPriceCft}
-                      onChange={(e) => setTimberPriceCft(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setTimberPriceCft(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -662,32 +689,38 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
             <div className="space-y-6">
               {/* Discount/VAT */}
               <div className="space-y-2 border-b border-slate-200 pb-4">
-                <h3 className="text-xs font-bold text-indigo-800 uppercase tracking-wide">Retail Price, Discount & Tax</h3>
+                <h3 className="text-xs font-bold text-indigo-800 uppercase tracking-wide">Price, discount & tax</h3>
+                <label className="block text-sm">Discount type
+                  <select aria-label="Discount type" className="ml-2 rounded border p-2" value={discountKind} onChange={e=>setDiscountKind(e.target.value as typeof discountKind)}>
+                    <option value="invoice">Invoice discount</option><option value="item">Item discount</option>
+                  </select>
+                </label>
+                <p className="text-xs">{discountKind==='invoice'?'Tax uses the subtotal before the invoice discount.':'The item discount reduces the taxable subtotal.'}</p>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1">
                     <label htmlFor="ars-calc-base-price" className="text-xs text-slate-700">Base Price</label>
-                    <input id="ars-calc-base-price"
+                    <input id="ars-calc-base-price" min="0" step="0.01"
                       type="number"
                       value={basePrice}
-                      onChange={(e) => setBasePrice(Math.max(0, Number(e.target.value)))}
+                      onChange={(e) => setBasePrice(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
                   <div className="space-y-1">
                     <label htmlFor="ars-calc-discount" className="text-xs text-slate-700">Discount (%)</label>
-                    <input id="ars-calc-discount"
+                    <input id="ars-calc-discount" min="0" step="0.01" max="100"
                       type="number"
                       value={discountPct}
-                      onChange={(e) => setDiscountPct(Math.max(0, Number(e.target.value)))}
+                      onChange={(e) => setDiscountPct(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
                   <div className="space-y-1">
                     <label htmlFor="ars-calc-vat" className="text-xs text-slate-700">VAT (%)</label>
-                    <input id="ars-calc-vat"
+                    <input id="ars-calc-vat" min="0" step="0.01" max="100"
                       type="number"
                       value={vatPct}
-                      onChange={(e) => setVatPct(Math.max(0, Number(e.target.value)))}
+                      onChange={(e) => setVatPct(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -700,28 +733,28 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1">
                     <label htmlFor="ars-calc-cost-price" className="text-xs text-slate-700">Cost Price</label>
-                    <input id="ars-calc-cost-price"
+                    <input id="ars-calc-cost-price" min="0" step="0.01"
                       type="number"
                       value={costPrice}
-                      onChange={(e) => setCostPrice(Math.max(0, Number(e.target.value)))}
+                      onChange={(e) => setCostPrice(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
                   <div className="space-y-1">
                     <label htmlFor="ars-calc-margin" className="text-xs text-slate-700">Margin (%)</label>
-                    <input id="ars-calc-margin"
+                    <input id="ars-calc-margin" min="0" step="0.01" max="99.99"
                       type="number"
                       value={marginPct}
-                      onChange={(e) => setMarginPct(Math.max(0, Number(e.target.value)))}
+                      onChange={(e) => setMarginPct(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
                   <div className="space-y-1">
                     <label htmlFor="ars-calc-markup" className="text-xs text-slate-700">Markup (%)</label>
-                    <input id="ars-calc-markup"
+                    <input id="ars-calc-markup" min="0" step="0.01"
                       type="number"
                       value={markupPct}
-                      onChange={(e) => setMarkupPct(Math.max(0, Number(e.target.value)))}
+                      onChange={(e) => setMarkupPct(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -737,7 +770,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-annual-demand-units"
                       type="number"
                       value={annualDemand}
-                      onChange={(e) => setAnnualDemand(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setAnnualDemand(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -746,7 +779,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-ordering-cost-per-order"
                       type="number"
                       value={orderingCost}
-                      onChange={(e) => setOrderingCost(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setOrderingCost(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -757,7 +790,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-holding-cost-unit-yr"
                       type="number"
                       value={holdingCost}
-                      onChange={(e) => setHoldingCost(Math.max(0.1, Number(e.target.value)))}
+                      onChange={(e) => setHoldingCost(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -766,7 +799,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     <input id="ars-calc-lead-time-days"
                       type="number"
                       value={leadTimeDays}
-                      onChange={(e) => setLeadTimeDays(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => setLeadTimeDays(Number(e.target.value))}
                       className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -780,7 +813,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
         <div className="lg:col-span-7 space-y-3 lg:max-h-[70dvh] lg:overflow-y-auto overscroll-contain">
 
           {/* Results Summary Box */}
-          <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-sm space-y-3">
+          <div className="min-w-0 [overflow-wrap:anywhere] bg-white border border-slate-200 rounded-xl p-3 shadow-sm space-y-3">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-semibold text-slate-800 flex items-center gap-2">
                 <Coins className="w-5 h-5 text-indigo-800" />
@@ -790,11 +823,11 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
             </div>
 
             {/* TILE CALCULATOR RESULTS */}
-            {subTab === 'tile' && (
+            {subTab === 'tile' && priceReady && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1 p-3 bg-slate-50 rounded-lg border border-slate-200">
                   <p className="text-xs text-slate-600">Room Area (Gross / Tiled)</p>
-                  <p className="text-xl font-bold text-slate-900">{rawRoomArea} sq.ft / {roomArea} sq.ft</p>
+                  <p className="text-xl font-bold text-slate-900">{rawRoomArea.toLocaleString('en-US')} sq.ft / {roomArea.toLocaleString('en-US')} sq.ft</p>
                   {tileDeductions > 0 && <p className="text-[10px] text-rose-800 font-medium">- {tileDeductions} sq.ft deduction applied</p>}
                 </div>
                 <div className="space-y-1 p-3 bg-slate-50 rounded-lg border border-slate-200">
@@ -828,7 +861,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
             )}
 
             {/* CONCRETE CALCULATOR RESULTS */}
-            {subTab === 'concrete' && (
+            {subTab === 'concrete' && (!concreteOK?<p role="alert">Check the slab dimensions.</p>:
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1 p-3 bg-slate-50 rounded-lg border border-slate-200">
                   <p className="text-xs text-slate-600">Wet Concrete Volume</p>
@@ -865,11 +898,11 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
             )}
 
             {/* PAINT CALCULATOR RESULTS */}
-            {subTab === 'paint' && (
+            {subTab === 'paint' && (!paint?<p role="alert">Check the dimensions, coverage and whole counts. Openings cannot exceed the wall area.</p>:
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1 p-3 bg-slate-50 rounded-lg border border-slate-200">
                   <p className="text-xs text-slate-600">Total Wall Surface Area</p>
-                  <p className="text-lg font-bold text-slate-800">{grossWallArea} sq.ft</p>
+                  <p className="text-lg font-bold text-slate-800">{grossWallArea.toLocaleString('en-US')} sq.ft</p>
                 </div>
                 <div className="space-y-1 p-3 bg-slate-50 rounded-lg border border-slate-200">
                   <p className="text-xs text-slate-600">Deductions (Doors & Windows)</p>
@@ -877,12 +910,12 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 </div>
                 <div className="space-y-1 p-3 bg-slate-50 rounded-lg border border-slate-200">
                   <p className="text-xs text-slate-600">Net Painting Area ({paintCoats} Coats)</p>
-                  <p className="text-lg font-bold text-slate-800">{totalPaintArea} sq.ft</p>
+                  <p className="text-lg font-bold text-slate-800">{totalPaintArea.toLocaleString('en-US')} sq.ft</p>
                 </div>
                 <div className="space-y-1 p-3 bg-indigo-500/5 rounded-lg border border-indigo-500/20">
                   <p className="text-xs text-indigo-800 font-semibold">Total Paint Required</p>
-                  <p className="text-2xl font-black text-indigo-800">~{paintLiters} Liters</p>
-                  <p className="text-[10px] text-slate-600 font-mono mt-1">({paintGallons} Gallons)</p>
+                  <p className="text-2xl font-black text-indigo-800">{paint?.liters} L</p>
+                  <p className="text-[10px] text-slate-600 font-mono mt-1">or {paint?.gallons} whole US gallon(s)</p>
                 </div>
               </div>
             )}
@@ -893,6 +926,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 {/* Bricks results */}
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
                   <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">Brick Masonry Estimate</h4>
+                  {brickOK?
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-center">
                     <div className="p-2 bg-slate-50 rounded">
                       <p className="text-[10px] text-slate-600">Wall Volume</p>
@@ -910,7 +944,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                       <p className="text-[10px] text-slate-600">Sand (Mortar)</p>
                       <p className="text-sm font-bold text-indigo-800">{brickSandCft} cft</p>
                     </div>
-                  </div>
+                  </div>:<p role="alert">Check the wall dimensions.</p>}
                 </div>
 
                 {/* Steel results */}
@@ -923,7 +957,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     </div>
                     <div className="text-right">
                       <p className="text-[10px] text-slate-600">Calculated Weight</p>
-                      <p className="text-lg font-black text-indigo-800">{steelWeightKg.toFixed(2)} kg</p>
+                      <p className="text-lg font-black text-indigo-800">{steelOK?steelWeightKg.toFixed(2)+' kg':'Check diameter and length'}</p>
                     </div>
                   </div>
                 </div>
@@ -931,6 +965,7 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 {/* Timber results */}
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
                   <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">Timber Volume & Cost</h4>
+                  {timberTotalCost!==null?
                   <div className="grid grid-cols-3 gap-2 text-center">
                     <div className="p-2 bg-slate-50 rounded">
                       <p className="text-[10px] text-slate-600">Volume / Unit</p>
@@ -942,9 +977,9 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     </div>
                     <div className="p-2 bg-slate-50 rounded">
                       <p className="text-[10px] text-slate-600">Total Cost</p>
-                      <p className="text-xs font-bold text-indigo-800">{taxConfig.currency} {timberTotalCost.toLocaleString()}</p>
+                      <p className="text-xs font-bold text-indigo-800">{taxConfig.currency} {timberTotalCost?.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}</p>
                     </div>
-                  </div>
+                  </div>:<p role="alert">Check dimensions, whole quantity and price (up to two decimals).</p>}
                 </div>
               </div>
             )}
@@ -954,21 +989,23 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
               <div className="space-y-4">
                 {/* Discount/VAT */}
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
-                  <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">VAT & Discount Calculation</h4>
+                  <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">Tax and discount</h4>
+                  {!bill?<p role="alert">Check the price. Discount and tax must be 0–100%, with up to two decimals.</p>:<>
+                  <p className="text-sm capitalize">{discountKind} discount · Rs. {bill.discount.toFixed(2)}</p>
                   <div className="grid grid-cols-3 gap-2 text-center text-xs">
                     <div className="p-2 bg-slate-50 rounded">
-                      <span className="text-slate-600 block">Net Price</span>
-                      <strong className="text-slate-700">Rs.{priceAfterDiscount.toFixed(2)}</strong>
+                      <span className="text-slate-600 block">Taxable subtotal</span>
+                      <strong className="text-slate-700">Rs.{bill.subtotal.toFixed(2)}</strong>
                     </div>
                     <div className="p-2 bg-slate-50 rounded">
                       <span className="text-slate-600 block">VAT Amount</span>
-                      <strong className="text-slate-700">Rs.{vatVal.toFixed(2)}</strong>
+                      <strong className="text-slate-700">Rs.{bill.tax.toFixed(2)}</strong>
                     </div>
                     <div className="p-2 bg-slate-50 rounded">
                       <span className="text-slate-600 block">Total Due</span>
-                      <strong className="text-indigo-800">Rs.{totalInvoicePrice.toFixed(2)}</strong>
+                      <strong className="text-indigo-800">Rs.{bill.total.toFixed(2)}</strong>
                     </div>
-                  </div>
+                  </div></>}
                 </div>
 
                 {/* Margins */}
@@ -977,13 +1014,13 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   <div className="grid grid-cols-2 gap-3 text-xs">
                     <div className="p-3 bg-slate-50 rounded">
                       <span className="text-slate-600 block">Selling Price from Margin ({marginPct}%)</span>
-                      <strong className="text-sm text-indigo-800">Rs.{costFromMargin.toFixed(2)}</strong>
-                      <span className="text-[9px] text-slate-600 block mt-1">Profit: Rs.{(costFromMargin - costPrice).toFixed(2)}</span>
+                      {costFromMargin===null?<p role="alert">Use a margin from 0 to 99.99% and a valid cost.</p>:<><strong className="text-sm text-indigo-800">Rs.{costFromMargin.toFixed(2)}</strong>
+                      <span className="text-[9px] text-slate-600 block mt-1">Profit: Rs.{sumMoney([costFromMargin,-costPrice]).toFixed(2)}</span></>}
                     </div>
                     <div className="p-3 bg-slate-50 rounded">
                       <span className="text-slate-600 block">Selling Price from Markup ({markupPct}%)</span>
-                      <strong className="text-sm text-indigo-800">Rs.{costFromMarkup.toFixed(2)}</strong>
-                      <span className="text-[9px] text-slate-600 block mt-1">Profit: Rs.{(costFromMarkup - costPrice).toFixed(2)}</span>
+                      {costFromMarkup===null?<p role="alert">Check cost and markup. Use up to two decimals.</p>:<><strong className="text-sm text-indigo-800">Rs.{costFromMarkup.toFixed(2)}</strong>
+                      <span className="text-[9px] text-slate-600 block mt-1">Profit: Rs.{sumMoney([costFromMarkup,-costPrice]).toFixed(2)}</span></>}
                     </div>
                   </div>
                 </div>
@@ -991,22 +1028,23 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 {/* EOQ */}
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
                   <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">Inventory optimization indices</h4>
-                  <div className="grid grid-cols-2 gap-3 text-xs">
-                    <div className="p-2.5 bg-slate-50 rounded flex justify-between items-center">
+                  {inventory?
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                    <div className="p-2.5 bg-slate-50 rounded flex flex-wrap gap-2 justify-between items-center">
                       <div>
                         <span className="text-slate-600 block">Economic Order Quantity (EOQ)</span>
                         <span className="text-[9px] text-slate-600 font-mono">Replenishment optimization size</span>
                       </div>
-                      <strong className="text-lg text-indigo-800 font-black">{eoq} Units</strong>
+                      <strong className="text-lg text-indigo-800 font-black">{inventory.eoq} Units</strong>
                     </div>
-                    <div className="p-2.5 bg-slate-50 rounded flex justify-between items-center">
+                    <div className="p-2.5 bg-slate-50 rounded flex flex-wrap gap-2 justify-between items-center">
                       <div>
                         <span className="text-slate-600 block">Suggested Reorder Level</span>
-                        <span className="text-[9px] text-slate-600 font-mono">Lead time safety (inc. {avgSafetyStock} ss)</span>
+                        <span className="text-[9px] text-slate-600 font-mono">Includes {inventory.safety} units for 3 days of safety stock</span>
                       </div>
-                      <strong className="text-lg text-indigo-800 font-black">{reorderPoint} Units</strong>
+                      <strong className="text-lg text-indigo-800 font-black">{inventory.point} Units</strong>
                     </div>
-                  </div>
+                  </div>:<p role="alert">Enter whole demand and lead days, and a positive holding cost. Check cost precision and quantity limits.</p>}
                 </div>
               </div>
             )}

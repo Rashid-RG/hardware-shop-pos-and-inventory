@@ -2130,10 +2130,11 @@ export default function App() {
 
               {activeTab === 'calculators' && (
                 <CalculatorsView
+                  canSelectPriceTier={['Super Admin','Store Manager'].includes(currentRole)}
                   onQuote={['Super Admin', 'Store Manager', 'Cashier'].includes(currentRole) ? draft => {
                     requestNavigation(()=>{setEstimateDraft(draft);setActiveTab('quotations');});
                   } : undefined}
-                  products={products}
+                  products={products.filter(p=>p.shopId===taxConfig.activeShopId)}
                   taxConfig={taxConfig}
                 />
               )}

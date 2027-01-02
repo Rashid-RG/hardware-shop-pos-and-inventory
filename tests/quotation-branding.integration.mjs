@@ -27,3 +27,13 @@ test('saved quotation contains official ARS and RS Nextward artwork, A4 and mixe
  assert.ok(html.includes('not a tax invoice or proof of payment'));
  assert.throws(()=>buildQuotationHtml({...quotation,shopId:'other'},settings,logo),/active shop/);
 });
+
+test('new quotation reprints use the exact saved pricing version and leave legacy documents alone',()=>{
+ const render=(sellingPrice,discount,lineMathVersion,discountAmount=0)=>{
+   const line={...quotation.items[0],sellingPrice,discount,lineMathVersion,discountAmount};
+   return buildQuotationHtml({...quotation,items:[line]},settings,'').split('<tbody>')[1].split('</tbody>')[0];
+ };
+ assert.match(render(11.95,10,1),/>10\.76<\/td><\/tr>/);
+ assert.match(render(11.95,10,undefined),/>10\.75<\/td><\/tr>/);
+ assert.match(render(10.15,30,1,.01),/>7\.10<\/td><\/tr>/);
+});

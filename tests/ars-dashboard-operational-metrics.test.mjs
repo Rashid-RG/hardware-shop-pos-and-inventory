@@ -41,5 +41,6 @@ test('dashboard and sales exports use aligned operational terminology and marked
  assert.match(r,/Invoice total incl. tax \(LKR\)/);
  assert.match(r,/csvPreamble:\[\['Scope',operationalNote\]\]/);
  assert.match(r,/label: 'Operating estimate'/);
- assert.match(r,/\['Total Expenses','Operating estimate'\].includes/);
+ assert.equal((r.match(/show:financial&&!selectedCustomer/g)||[]).length,2);
+ assert.match(r,/filter\(kpi=>kpi.show\)/);
 });

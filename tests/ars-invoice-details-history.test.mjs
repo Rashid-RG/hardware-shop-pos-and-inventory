@@ -5,9 +5,12 @@ const read=name=>readFileSync(new URL('../src/components/'+name+'.tsx',import.me
 const reports=read('ReportsView'),customers=read('CustomerEmployeeView');
 test('invoice details preserve historical unit information and do not infer units from current catalogue',()=>{
  for(const source of [reports,customers]){
-  assert.match(source,/savedSaleUnit\(item\)\|\|'Not recorded'/);
-  assert.match(source,/item.sellingUnitId&&Number.isSafeInteger\(item.baseUnitsPerSaleUnit\)&&Number\(item.baseUnitsPerSaleUnit\)>0/);
-  assert.match(source,/item.baseUnitsPerSaleUnit\} base units \/ U\/M/);
+  assert.match(source,/<SavedInvoice tx=\{selectedInvoice\}/);
+  const shared=read('SavedInvoice');
+  assert.match(shared,/savedSaleUnit\(item\)/);
+  assert.match(shared,/item\.baseUnitsPerSaleUnit/);
+  assert.match(shared,/packDescription\(/);
+  assert.doesNotMatch(shared,/sharedStockUnits|products\.find/);
   assert.match(source,/selectedInvoice.refundedAt\?reportDay\(selectedInvoice.refundedAt\):'Not recorded'/);
   assert.match(source,/selectedInvoice.refundReason/);
  }
@@ -23,8 +26,8 @@ test('report side panel has safe close actions and retains read-only boundaries'
  const start=reports.indexOf('<SidePanelFrame aria-label="Saved sales invoice details"'),end=reports.indexOf('</SidePanelFrame>',start);
  assert.ok(start>=0&&end>start);
  const panel=reports.slice(start,end);
- assert.match(panel,/selectedInvoice.items.map/);
- assert.match(panel,/amount\(item.sellingPrice\)/);
+ assert.match(panel,/<SavedInvoice tx=\{selectedInvoice\}/);
+ assert.match(read("SavedInvoice"),/amount.format\(item.sellingPrice\)/);
  assert.match(panel,/amount\(selectedInvoice.total\)/);
  assert.match(panel,/invoicePayments.map/);
  assert.match(panel,/shrink-0 flex flex-wrap justify-between/);

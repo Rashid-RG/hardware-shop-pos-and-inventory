@@ -64,6 +64,7 @@ test('five units share stock through checkout, retry, price changes, reload, pri
   for(const loaded of [sale,(await loadStateFromNormalized()).transactions.find(t=>t.id===raw.id)]){
     assert.deepEqual(loaded.items.map(i=>i.sellingUnitId),raw.items.map(i=>i.sellingUnitId));
     assert.equal(loaded.total,9930);
+    assert.equal(loaded.wholesaleMeta.stockUnitLabels[id],'Piece');
   }
   assert.equal(state.products.find(p=>p.id===id).sellingPrice,105);
   const html=renderToStaticMarkup(createElement(SavedInvoice,{tx:sale}));

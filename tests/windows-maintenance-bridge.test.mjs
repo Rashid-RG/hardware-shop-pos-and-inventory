@@ -92,17 +92,17 @@ test('updated update dialog retains original verified status, preparation and co
  assert.match(update,/--confirmation "INSTALL VERIFIED UPDATE"/);
 });
 
-test('1.1.20 owner dialog requires a held session and independent original verifier without using the normal launcher',()=>{
+test('1.1.21 owner dialog requires a held session and independent original verifier without using the normal launcher',()=>{
  const bridge=read('scripts/open-windows-registered-maintenance.ps1');
  const route=bridge.slice(bridge.indexOf('$held112='),bridge.indexOf('} elseif ($bridgeProject -ine $original)'));
  assert.match(route,/\$OwnerReview -and -not \$held112/);
- assert.match(route,/prepared-releases\\1\.1\.20/);
+ assert.match(route,/prepared-releases\\1\.1\.21/);
  assert.match(route,/\.ars-writer-loss\.json/);
  assert.match(route,/Join-Path \$original 'scripts\\windows-installed-release-review\.ps1'/);
  assert.match(route,/\$terminal\.journal\.phase -cne 'completed'/);
  assert.match(route,/\$pointer,\$terminal\.release,\$ownerProof/);
  const files=route.indexOf("scripts\\windows-owner-review.ps1','scripts\\windows-owner-entry.mjs");
- const verify=route.indexOf("Get-ArsInstalledReleaseReview $bridgeProject '1.1.20' 'candidate'");
+ const verify=route.indexOf("Get-ArsInstalledReleaseReview $bridgeProject '1.1.21' 'candidate'");
  const again=route.indexOf('Owner review changed.');
  const launch=route.indexOf('$launchEntry=Join-Path $bridgeProject');
  assert.ok(files>0&&verify>files&&again>verify&&launch>again);

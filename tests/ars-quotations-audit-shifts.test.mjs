@@ -73,7 +73,7 @@ test('quotation unit selection must finish before saving and single-unit product
  assert.match(ui,/if \(unitProduct\) return notify.warning/);
  assert.match(ui,/appendLines\(product,\[\{quantity:1\}\]\)/);
  assert.match(ui,/quoteRate\(product,quoteMode,canSelectPriceTier,id\)/);
- assert.match(quotes,/catalogRate\(product,raw.priceTier\)!==unitPrice/);
+ assert.match(quotes,/catalogRate\(product,raw.priceTier\?\?'retail'\)!==unitPrice/);
  assert.match(quotes,/catalogRate\(product,line.priceTier\)!==line.sellingPrice/);
 });
 

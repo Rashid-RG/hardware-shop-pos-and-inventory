@@ -22,6 +22,8 @@ export interface WholesaleInvoiceMeta {
   /** Original whole-invoice discount entry, retained for audited reprints. */
   invoiceDiscountMode?: 'amount' | 'percent';
   invoiceDiscountPercent?: number;
+  /** Stock labels captured from the locked product at checkout, keyed by product ID. */
+  stockUnitLabels?: Record<string,string>;
   transportCharges?: number;
   deliveryCharges?: number;
   warrantyInformation?: string;

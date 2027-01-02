@@ -21,6 +21,16 @@ export function unitCount(count:number,unit:string) {
   return count+' '+label;
 }
 
+export function stockCount(count:number,unit?:string){
+  if(!unit)return count+(count===1?' individual unit':' individual units');
+  const text=unitCount(count,unit);
+  return text.replace(/^(\d+ )([a-z])/,(_,n,c)=>n+c.toUpperCase());
+}
+
+export function packDescription(label:string,factor:number,base?:string){
+  return '1 '+label+' = '+stockCount(factor,base);
+}
+
 export function packChoices(base:StockUnit):StockUnit[] {
   if(base==='Piece')return ['Pair','Box','Dozen','Carton'];
   if(base==='Pair')return ['Box','Dozen','Carton'];

@@ -1888,6 +1888,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       const duplicate=await client.query("SELECT 1 FROM sales_transactions WHERE shop_id=$1 AND (upper(wholesale_meta->>'paperReference')=upper($2) OR upper(invoice_number)=upper($2)) LIMIT 1",[tx.shopId,entry.paperReference]);
       if(duplicate.rowCount)throw Error('This paper bill is already recorded.');
     }
+    const stockLabels=new Map<string,string>();
     const sharedSnapshots = new Map<SalesTransaction['items'][number], SharedSaleSnapshot>();
     // 1) Verify and update stock using SELECT FOR UPDATE to lock rows
     for (const item of tx.items) {
@@ -1958,6 +1959,8 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         if (quotationId && (snapshot.baseUnitsPerSaleUnit!==item.baseUnitsPerSaleUnit || snapshot.sellingUnitLabel!==item.sellingUnitLabel)) throw new Error('Quotation packaging changed. Issue a new quotation.');
         item.costPrice = snapshot.costPrice;
         item.variantUnit = snapshot.sellingUnitLabel;
+        const stockLabel=dbProduct.shared_stock_units?.baseUnit;
+        if(typeof stockLabel==='string'&&stockLabel.trim())stockLabels.set(item.productId,stockLabel.trim());
         sharedSnapshots.set(item, snapshot);
         stockOut = snapshot.baseQuantity;
       } else if (item.variantId) {
@@ -2015,6 +2018,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       const rows=checkoutCheques?normalizeCheckoutCheques(checkoutCheques,day):checkoutCheque?[{...normalizeCheckoutCheque(checkoutCheque,day),amount:tx.total}]:[];
       savedWholesaleMeta={...tx.wholesaleMeta,checkoutPaymentSummary:checkoutPaymentSummary(tx.total,normalizedImmediate||[],rows)};
     }
+    if(stockLabels.size)savedWholesaleMeta={...savedWholesaleMeta,stockUnitLabels:Object.fromEntries(stockLabels)};
     // 2) Save main Transaction row
     await client.query(
       `INSERT INTO sales_transactions (id, shop_id, invoice_number, date, customer_id, customer_name, customer_phone, customer_address, cashier_name, subtotal, tax, discount_amount, total, cash_received, change_due, payment_method, payment_status, wholesale_meta, status, sales_rep_id, sales_rep_name)

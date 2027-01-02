@@ -34,7 +34,7 @@ test('failed or cancelled review cannot mark an invoice as saved',()=>{
   assert.match(pos,/onClick=\{\(\) => setIsReviewOpen\(false\)\}/);
   assert.match(pos,/onClick=\{\(\)=>void handleCheckout\(true\)\}/);
   assert.match(pos,/onClick=\{\(\)=>void handleCheckout\(false\)\}/);
-  assert.match(pos,/disabled=\{cart.length === 0 \|\| isSubmitting \|\|/);
+  assert.match(pos,/id="pos-review-trigger" disabled=\{!!itemIssue \|\| cart.length === 0 \|\| isSubmitting \|\|/);
 });
 test('empty state distinguishes missing catalog records from filtering',()=>{
   assert.match(pos,/No products registered yet/);

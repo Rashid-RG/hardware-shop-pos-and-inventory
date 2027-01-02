@@ -14,7 +14,8 @@ import {useDraftParent,useWorkCopy} from './WorkRecovery';
 import {useEntryDraft} from '../utils/useEntryDraft';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { SidePanelFrame } from './SidePanelFrame';
-import { reportDay, savedSaleUnit } from '../utils/reporting';
+import {SavedInvoice} from './SavedInvoice';
+import { reportDay } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
 import React, { useState, useRef, useEffect } from 'react';
@@ -1196,32 +1197,7 @@ export default function CustomerEmployeeView({
                       <button type="button" onClick={() => setSelectedInvoiceId(null)}
                         className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold">Close invoice details</button>
                     </div>
-                    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-                      <table className="w-full min-w-[600px] text-left text-sm">
-                        <thead className="bg-slate-100 text-xs uppercase text-slate-600"><tr>
-                          <th className="p-2">Product</th><th className="p-2">Description</th><th className="p-2">U/M</th>
-                          <th className="p-2 text-right">Qty</th><th className="p-2 text-right">Price</th>
-                          <th className="p-2 text-right">Discount</th>
-                        </tr></thead>
-                        <tbody>{selectedInvoice.items.map((item, index) => (
-                          <tr key={`${item.productId}-${index}`} className="border-t border-slate-100">
-                            <td className="p-2 font-semibold">{item.productName}{item.variantName ? ` · ${item.variantName}` : ''}</td>
-                            <td className="p-2 text-slate-600">{item.invoiceDescription || '—'}</td>
-                            <td className="p-2">{savedSaleUnit(item)||'Not recorded'}{item.sellingUnitId&&Number.isSafeInteger(item.baseUnitsPerSaleUnit)&&Number(item.baseUnitsPerSaleUnit)>0&&<p className="text-xs text-slate-500">{item.baseUnitsPerSaleUnit} base units / U/M</p>}</td>
-                            <td className="p-2 text-right">{item.quantity}</td>
-                            <td className="p-2 text-right">{formatMoney(Number(item.sellingPrice || 0))}</td>
-                            <td className="p-2 text-right">{Number(item.discount || 0)}%{Number(item.discountAmount || 0) > 0 ? ` + ${formatMoney(Number(item.discountAmount))}` : ''}</td>
-                          </tr>
-                        ))}</tbody>
-                      </table>
-                    </div>
-                    <div className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
-                      <p>Subtotal: <strong>{formatMoney(Number(selectedInvoice.subtotal || 0))}</strong></p>
-                      <p>Invoice discount: <strong>{formatMoney(Number(selectedInvoice.discountAmount || 0))}</strong></p>
-                      <p>Tax: <strong>{formatMoney(Number(selectedInvoice.tax || 0))}</strong></p>
-                      <p>Total: <strong>{formatMoney(Number(selectedInvoice.total || 0))}</strong></p>
-                    </div>
-                    <p className="mt-2 text-xs text-slate-600">Saved invoice amounts and selling units reflect the original transaction, not today's product prices or stock configuration.</p>
+                    <SavedInvoice tx={selectedInvoice}/>
                     {selectedInvoice.status==='Refunded'&&<div className="mt-3 rounded-lg border bg-white p-3 text-sm"><strong>Refunded invoice</strong><p className="text-xs text-slate-600">Refund date: {selectedInvoice.refundedAt?reportDay(selectedInvoice.refundedAt):'Not recorded'}</p>{selectedInvoice.refundReason&&<p className="break-words text-xs">Recorded reason: {selectedInvoice.refundReason}</p>}</div>}
                     {selectedCollectionSummary&&<div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2"><strong>Payment status: {selectedCollectionSummary.status}</strong>

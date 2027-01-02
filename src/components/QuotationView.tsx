@@ -1,6 +1,6 @@
 import {useListState,useTask} from './WorkflowLinks';
 import {billingModes,isBillingMode,type BillingMode} from '../utils/billingMode';
-import {quoteRate,reviewRates} from '../utils/quotationRates';
+import {quoteRate,reviewRates,quoteLine,quotationIssue} from '../utils/quotationRates';
 import {rupees} from '../utils/shopFinder';
 import {InvoiceCopyLink} from './ShopFinder';
 import {useResumeForm} from './WorkspaceResume';
@@ -10,7 +10,7 @@ import { arsDisplayName } from '../utils/arsPrintLogo';
 import { reportDay } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
-import { invoiceTotals, roundMoney, appliedInvoiceDiscount, invoiceLinePricing, sumMoney } from '../utils/invoiceTotals';
+import { invoiceTotals, appliedInvoiceDiscount, invoiceLinePricing, sumMoney } from '../utils/invoiceTotals';
 import { notify } from '../utils/notifications';
 
 import {ConfirmationDialog,useConfirmationDialog} from './ConfirmationDialog';
@@ -69,7 +69,7 @@ export default function QuotationView({
 }: QuotationViewProps) {
   const currencySymbol = 'Rs.';
   const confirmation=useConfirmationDialog();
-  const activeShopProfile = (taxConfig.shopProfiles || []).find((s) => s.id === taxConfig.activeShopId) || taxConfig.shopProfiles?.[0];
+  const activeShopProfile = (taxConfig.shopProfiles || []).find((s) => s.id === taxConfig.activeShopId);
   const shopName = arsDisplayName(activeShopProfile?.name || taxConfig.storeName);
   const shopAddress = activeShopProfile?.address || '';
   const shopPhone = activeShopProfile?.phone || '';
@@ -110,7 +110,7 @@ export default function QuotationView({
   const quotationSaveLock=React.useRef(false);
   const quotationCloseLock=React.useRef(false);
   const [quoteCloseBusy,setQuoteCloseBusy]=useState(false);
-  const [quoteMode,setQuoteMode]=useState<BillingMode>('retail');
+  const [quoteMode,setQuoteMode]=useState<BillingMode>(canSelectPriceTier&&initialDraft?.item.priceTier||'retail');
   const [checking,setChecking]=useState('');
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [selectedSalesRepId, setSelectedSalesRepId] = useState('');
@@ -229,10 +229,16 @@ export default function QuotationView({
 
   const removeItem = (idx: number) => setQuoteItems((prev) => prev.filter((_, i) => i !== idx));
 
+  const ratedItems=useMemo(()=>quoteItems.map(line=>quoteLine(line,products.find(p=>
+    p.shopId===taxConfig.activeShopId&&p.id===line.productId))),[quoteItems,products,taxConfig.activeShopId]);
   const { subtotal, tax, total } = useMemo(() => {
-    const sub = sumMoney(quoteItems.map(item=>invoiceLinePricing(item.sellingPrice,item.quantity,item.discount,item.discountAmount).lineTotal));
+    const sub = sumMoney(ratedItems.map(item=>invoiceLinePricing(item.sellingPrice,item.quantity,item.discount,item.discountAmount).lineTotal));
     return invoiceTotals(sub, taxRate, quoteDiscount);
-  }, [quoteItems, quoteDiscount, taxRate]);
+  }, [ratedItems, quoteDiscount, taxRate]);
+  const staleIndex=reviewRates(quoteItems,products,taxConfig.activeShopId||'').findIndex(Boolean);
+  const quoteIssue=staleIndex>=0?'Line '+(staleIndex+1)+' changed. Remove it and add the product again.':
+    quotationIssue(ratedItems,subtotal,quoteDiscount,total,
+      id=>products.find(p=>p.shopId===taxConfig.activeShopId&&p.id===id)?.saleRules);
   const effectiveQuoteDiscount=appliedInvoiceDiscount(subtotal,quoteDiscount);
 
   const handleSave = async () => {
@@ -240,6 +246,7 @@ export default function QuotationView({
     if (!selectedCustomer?.id) return notify.warning('Choose a registered customer first.');
     if (unitProduct) return notify.warning('Add or cancel the pending selling-unit selection before saving.');
     if (quoteItems.length === 0) return notify.warning('Add at least one product to the quote.');
+    if(quoteIssue)return notify.warning(quoteIssue);
     quotationSaveLock.current=true;setIsSaving(true);
     try {
       await authFetch('/api/quotations', {
@@ -248,7 +255,7 @@ export default function QuotationView({
           customerName: selectedCustomer?.name || 'Walk-in Customer',
           customerId: selectedCustomer?.id,
           customerPhone: selectedCustomer?.phone,
-          items: quoteItems,
+          items: ratedItems,
           subtotal, tax,
           discountAmount: effectiveQuoteDiscount,
           total, validUntil: validUntil || undefined,
@@ -445,7 +452,7 @@ export default function QuotationView({
               <h3 className="font-semibold text-slate-900">New Quotation</h3>
               <button type="button" aria-label="Close quotation" disabled={isSaving||quoteCloseBusy} onClick={()=>void requestQuotationClose()} className="p-1 rounded hover:bg-slate-100 disabled:opacity-50"><X className="w-4 h-4" /></button>
             </div>
-            <fieldset disabled={isSaving||quoteCloseBusy} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-3">
+            <fieldset disabled={isSaving||quoteCloseBusy} className="min-w-0 min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-3">
               {/* Customer picker */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Customer</label>
@@ -479,8 +486,8 @@ export default function QuotationView({
                   <input type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-200" />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Discount (Rs.)</label>
-                  <input type="number" min="0" value={quoteDiscount} onChange={(e) => setQuoteDiscount(Number(e.target.value))} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-200" />
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Invoice discount (Rs.)</label>
+                  <input aria-label="Invoice discount in rupees" type="number" step="0.01" min="0" max={subtotal} value={quoteDiscount} onChange={(e) => setQuoteDiscount(Number(e.target.value))} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-200" />
                 </div>
               </div>
               {/* Product search + add */}
@@ -504,14 +511,15 @@ export default function QuotationView({
               {unitProduct?.sharedStockUnits&&<section className="rounded-xl border p-3 space-y-2"><div className="flex justify-between"><strong>{unitProduct.name}</strong><button type="button" onClick={()=>setUnitProduct(null)}>Cancel</button></div><p className="text-xs text-slate-500">Enter quantities for one or more units. Quotations do not reserve stock. Availability is checked when invoicing.</p><div className="grid grid-cols-2 gap-2">{unitProduct.sharedStockUnits.units.map(unit=><label key={unit.id} className="text-xs">{unit.label} ({unit.baseUnits}) · {priceLabel(unitProduct,unit.id)}<input type="number" min="0" step="1" value={unitQuantities[unit.id]||''} onChange={e=>setUnitQuantities(old=>({...old,[unit.id]:e.target.value}))} placeholder="0" className="block w-full rounded border p-2"/></label>)}</div><button type="button" onClick={addSelectedQuoteUnits} className="w-full rounded bg-[#182a45] p-2 text-xs font-bold text-white">Add selected units</button></section>}
               {/* Items table */}
               {quoteItems.length > 0 && (
-                <div className="border border-slate-100 rounded-lg overflow-hidden">
-                  <table className="w-full text-xs">
+                <div className="border border-slate-100 rounded-lg overflow-x-auto">
+                  <table className="ars-quote-lines w-full text-xs">
                     <thead className="bg-slate-50 text-slate-400 text-[10px] uppercase">
                       <tr><th className="px-3 py-2 text-left">Product</th><th className="px-3 py-2">Qty</th><th className="px-3 py-2">Price</th><th className="px-3 py-2">Disc%</th><th className="px-3 py-2 text-right">Total</th><th className="px-3 py-2"></th></tr>
                     </thead>
                     <tbody className="divide-y divide-slate-50">
                       {quoteItems.map((item, idx) => {
-                        const lineTotal = invoiceLinePricing(item.sellingPrice,item.quantity,item.discount,item.discountAmount).lineTotal;
+                        const effective=ratedItems[idx].discount;
+                        const lineTotal = invoiceLinePricing(item.sellingPrice,item.quantity,effective,item.discountAmount).lineTotal;
                         const source=products.find(p=>p.id===item.productId&&p.shopId===taxConfig.activeShopId);
                         const changeRate=(mode:BillingMode,id?:string)=>{
                           if(!source)return;
@@ -525,23 +533,23 @@ export default function QuotationView({
                           <tr key={idx}>
                             <td className="px-3 py-2 font-medium text-slate-800">{item.productName}{source?.sharedStockUnits&&<select aria-label="Quotation U/M" value={item.sellingUnitId||''} onChange={e=>changeRate(item.priceTier||'retail',e.target.value)} className="block rounded border p-1 text-xs">
                               {source.sharedStockUnits.units.map(u=><option key={u.id} value={u.id}>{u.label} ({u.baseUnits})</option>)}</select>}</td>
-                            <td className="px-3 py-2"><input aria-label={item.productName+' quantity, line '+(idx+1)} type="number" min="1" value={item.quantity} onChange={(e) => updateItem(idx, { quantity: Math.max(1, Number(e.target.value)) })} className="w-14 border border-slate-200 rounded px-1 py-0.5 text-center outline-none" /></td>
+                            <td className="px-3 py-2"><input aria-label={item.productName+' quantity, line '+(idx+1)} type="number" min="1" value={item.quantity} onChange={(e) => updateItem(idx, { quantity: Number(e.target.value) })} className="w-20 border border-slate-200 rounded px-1 py-1 text-center focus:ring-2 focus:ring-indigo-400" /></td>
                             <td className="px-3 py-2 font-mono text-slate-700">Rs.{item.sellingPrice.toFixed(2)}{canSelectPriceTier&&source&&<select aria-label="Quotation price tier" value={item.priceTier||'retail'} onChange={e=>changeRate(e.target.value as BillingMode,item.sellingUnitId)} className="block rounded border p-1 text-xs capitalize">
                               {billingModes.map(mode=><option key={mode} value={mode}>{mode}</option>)}</select>}</td>
-                            <td className="px-3 py-2"><input aria-label={item.productName+' discount percent, line '+(idx+1)} type="number" min="0" max="100" value={item.discount} onChange={(e) => updateItem(idx, { discount: roundMoney(Math.min(100, Math.max(0, Number(e.target.value)))) })} className="w-14 border border-slate-200 rounded px-1 py-0.5 text-center outline-none" /></td>
-                            <td className="px-3 py-2 text-right font-mono font-bold text-slate-900">Rs.{lineTotal.toFixed(2)}</td>
-                            <td className="px-3 py-2"><button type="button" aria-label={'Remove '+item.productName+' line '+(idx+1)} onClick={() => removeItem(idx)} className="text-rose-400 hover:text-rose-600"><X className="w-3 h-3" /></button></td>
+                            <td className="px-3 py-2"><input aria-label={item.productName+' discount percent, line '+(idx+1)} type="number" min="0" step="0.01" max="100" value={item.discount} onChange={(e) => updateItem(idx, { discount: Number(e.target.value) })} className="w-20 border border-slate-200 rounded px-1 py-1 text-center focus:ring-2 focus:ring-indigo-400" />{effective>item.discount&&<span className="block font-semibold text-emerald-800">Bulk {effective}% applied</span>}</td>
+                            <td className="px-3 py-2 text-right font-mono font-bold text-slate-900">{quoteIssue?'—':'Rs.'+lineTotal.toFixed(2)}</td>
+                            <td className="px-3 py-2"><button type="button" aria-label={'Remove '+item.productName+' line '+(idx+1)} onClick={() => removeItem(idx)} className="rounded p-2 text-rose-700 hover:bg-rose-50"><X className="w-3 h-3" /></button></td>
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
-                  <div className="text-right px-3 py-3 bg-slate-50/50 space-y-1 text-xs">
+                  {!quoteIssue&&<div className="text-right px-3 py-3 bg-slate-50/50 space-y-1 text-xs">
                     <div className="text-slate-600">Subtotal: Rs.{subtotal.toFixed(2)}</div>
                     {effectiveQuoteDiscount > 0 && <div className="text-slate-500">Discount: -Rs.{effectiveQuoteDiscount.toFixed(2)}</div>}
                     <div className="text-slate-600">Tax ({activeShopProfile?.taxRate ?? taxConfig.taxRate}%): Rs.{tax.toFixed(2)}</div>
                     <div className="font-bold text-slate-900 text-sm">Total: Rs.{total.toFixed(2)}</div>
-                  </div>
+                  </div>}
                 </div>
               )}
               {/* Less frequently needed details stay collapsed without discarding values. */}
@@ -551,10 +559,11 @@ export default function QuotationView({
                 <textarea rows={2} value={quoteNotes} onChange={(e) => setQuoteNotes(e.target.value)} placeholder="Terms, conditions, delivery notes..." className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-200 resize-none" />
               </details>
             </fieldset>
-            <div className="flex shrink-0 items-center justify-between gap-3 px-3 py-2 sm:px-5 border-t border-slate-100 bg-white">
-              <span className="text-xs font-semibold text-slate-600">{quoteItems.length} product(s) · Rs.{total.toFixed(2)}</span>
+            <div className="flex flex-wrap shrink-0 items-center justify-between gap-2 px-3 py-2 sm:px-5 border-t border-slate-100 bg-white">
+              {quoteIssue?<span role="alert" className="text-xs font-semibold text-rose-800">{quoteIssue}</span>:
+                <span className="text-xs font-semibold text-slate-600">{quoteItems.length} product(s) · Rs.{total.toFixed(2)}</span>}
               <div className="flex items-center gap-2"><button type="button" disabled={isSaving||quoteCloseBusy} onClick={()=>void requestQuotationClose()} className="px-4 py-2 text-xs text-slate-600 hover:bg-slate-100 rounded-lg transition disabled:opacity-50">Cancel</button>
-              <button onClick={handleSave} disabled={isSaving || quoteCloseBusy || quoteItems.length === 0} className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition disabled:opacity-50">
+              <button onClick={handleSave} disabled={isSaving || quoteCloseBusy || quoteItems.length === 0 || !!quoteIssue} className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition disabled:opacity-50">
                 <Check className="w-3.5 h-3.5" /> {isSaving ? 'Saving...' : 'Save Quotation'}
               </button></div>
             </div>

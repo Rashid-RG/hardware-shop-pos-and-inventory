@@ -134,9 +134,11 @@ test('saved invoice details are read-only, shop scoped and use historical line v
   assert.match(reports,/invoiceSelection\?\.shopId===taxConfig\.activeShopId\?filteredTx\.find/);
   assert.match(reports,/useEffect\(\(\)=>setInvoiceSelection\(null\),\[taxConfig\.activeShopId\]\)/);
   const panel=reports.slice(reports.indexOf('<SidePanelFrame aria-label="Saved sales invoice details"'),reports.indexOf('</SidePanelFrame>'));
-  assert.match(panel,/selectedInvoice\.items\.map/);
-  assert.match(panel,/savedSaleUnit\(item\)/);
-  assert.match(panel,/amount\(item\.sellingPrice\)/);
+  const invoice=readFileSync(new URL('../src/components/SavedInvoice.tsx',import.meta.url),'utf8');
+  assert.match(panel,/<SavedInvoice tx=\{selectedInvoice\}/);
+  assert.match(invoice,/tx\.items\.map/);
+  assert.match(invoice,/savedSaleUnit\(item\)/);
+  assert.match(invoice,/amount.format\(item\.sellingPrice\)/);
   assert.match(panel,/amount\(selectedInvoice\.total\)/);
   assert.match(panel,/not the current receivable balance/);
   assert.doesNotMatch(panel,/\bfetch\(|onRefund|onEdit|onPrint|handleCheckout/);
