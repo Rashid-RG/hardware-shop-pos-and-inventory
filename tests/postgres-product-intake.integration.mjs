@@ -17,11 +17,16 @@ test('product registration saves stock and audit atomically and rolls back dupli
     costPrice: 20, sellingPrice: 35, wholesalePrice: 30, dealerPrice: 25,
     quantity: 12, reorderLevel: 2, warranty: 'None', description: 'Isolated test fixture',
     variants: [{ id: 'v-' + uid, name: 'M6', unit: 'Piece', sku: 'CI-M6-' + uid,
-      quantity: 12, costPrice: 20, sellingPrice: 35, reorderLevel: 2 }],
+      quantity: 12, costPrice: 20, sellingPrice: 35, wholesalePrice:30, reorderLevel: 2 }],
   });
   try {
     await initDbTables();
     const firstId = 'ci-product-' + uid;
+    for(const variants of [undefined,[{...fixture(firstId).variants[0],wholesalePrice:0}]]){
+      const missing={...fixture(firstId),variants,wholesalePrice:variants?30:0};
+      await assert.rejects(createProductWithIntake(missing,'CI Manager','Store Manager','CI Shop'),/wholesale price/);
+      assert.equal((await pool.query('SELECT id FROM products WHERE id=$1',[firstId])).rowCount,0);
+    }
     await createProductWithIntake(fixture(firstId), 'CI Manager', 'Store Manager', 'CI Shop');
     const product = await pool.query('SELECT quantity, variants_json, shop_id FROM products WHERE id=$1', [firstId]);
     assert.equal(Number(product.rows[0].quantity), 12);

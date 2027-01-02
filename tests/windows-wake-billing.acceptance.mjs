@@ -170,7 +170,7 @@ try{
  }
  const version=JSON.parse(fs.readFileSync(path.join(project,'package.json'),'utf8')).version;
  await open();
- const suffix=randomUUID(),product=await request('/api/products','POST',{name:'Live recovery product '+suffix,sku:'LR-'+suffix,barcode:'LR-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,quantity:10,reorderLevel:2});
+ const suffix=randomUUID(),product=await request('/api/products','POST',{name:'Live recovery product '+suffix,sku:'LR-'+suffix,barcode:'LR-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,wholesalePrice:80,quantity:10,reorderLevel:2});
  const customer=await request('/api/customers','POST',{name:'Live recovery customer '+suffix,creditLimit:100000});
  const rep=await request('/api/employees','POST',{name:'Live recovery rep '+suffix,role:'Cashier',salary:0},201);
  const invoice={requestId:target,cartItems:[{product:{id:product.id,name:product.name},quantity:2,discount:0}],customerId:customer.id,salesRepId:rep.id,paymentMethod:'Credit Account',discountAmount:0};

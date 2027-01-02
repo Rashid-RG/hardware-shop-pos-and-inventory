@@ -629,17 +629,61 @@
 }
 
 @media screen {
+  /* Keep the actions reachable on narrow, tall screens. At high zoom the whole dialog can still scroll. */
+  @media (max-width:480px) and (min-height:600px) {
+    #product-modal-root [data-ars-editor] { overflow:hidden; }
+    #ars-product-editor, #ars-product-editor > .flex-1 { flex:1 1 auto; min-height:0; }
+    #ars-product-editor > .flex-1 { overflow-y:auto; }
+    #ars-product-editor > .shrink-0.border-t { gap:.5rem; }
+    #ars-product-editor > .shrink-0.border-t button { padding-inline:.5rem; }
+  }
+  .ars-product-progress { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:.4rem }
+  .ars-product-progress [aria-current=step] {color:white;background:#182a45}
+  .ars-product-progress button:disabled {opacity:1;cursor:default}
+  .ars-product-review {display:grid;grid-template-columns:1.4fr repeat(5,minmax(0,1fr));gap:.6rem}
+  @media (min-width:768px) {
+    .ars-product-review[data-dealer=false] {grid-template-columns:1.4fr repeat(4,minmax(0,1fr))}
+    #ars-product-tab-quick > .grid > details:not([open]):has(#input-prod-image),
+    #ars-product-tab-quick > .grid > details:not([open]):has(select) {grid-column:span 1;}
+    #ars-product-tab-quick > .grid > details:has(+ details[open]) {grid-column:span 2;}
+    #ars-product-tab-quick > .grid > details[open] + details:not([open]):has(#input-prod-image) {grid-column:span 2;}
+  }
+  @media (min-width:768px) and (max-height:780px) {
+    #ars-product-editor .ars-price-row { padding-block:.35rem; }
+    #ars-product-editor .ars-price-row label > span:last-child { margin-top:.125rem; }
+    #ars-product-editor .ars-stock-guide { padding-block:.35rem; }
+    #ars-product-editor .ars-review-panel li { padding-block:.375rem; }
+  }
+  @media (min-width:768px) and (max-height:700px) {
+    #product-modal-root [data-ars-editor]:has(.ars-product-progress) > header p:first-child {display:none}
+    #ars-product-editor .ars-product-progress { padding-block:.25rem; }
+    #ars-product-editor .ars-price-table > :is(header,p) {padding-block:.25rem;}
+    #ars-product-editor .ars-price-row {padding-block:.25rem;}
+    #ars-product-editor .ars-stock-guide {padding-block:.25rem;}
+    #ars-product-editor .ars-stock-guide p {display:inline;margin-left:.5rem;font-size:.75rem;}
+    #ars-product-editor .ars-review-panel li {padding-block:.25rem;}
+  }
+  .ars-product-review small {font-size:.75rem;display:block;color:#475569}
+  .ars-stock-guide {display:grid;grid-template-columns:1fr 1.55fr 1fr 1fr;gap:1rem;align-items:center}
+  .ars-stock-guide input {width:100%;padding:.5rem;border:1px solid #96aabd;border-radius:.5rem}
+  .ars-stock-guide .mobile-label {display:none}
+  @media(max-width:680px) {
+    .ars-product-progress button {flex-direction:column;gap:.2rem;font-size:.7rem;padding:.25rem}
+    .ars-product-review {grid-template-columns:repeat(3,minmax(0,1fr))}
+    .ars-stock-guide {grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
+    .ars-stock-guide .mobile-label {display:block;font-size:.75rem}
+    .ars-stock-guide.ars-stock-head {display:none}
+  }
   .ars-price-table { container-type:inline-size; }
-  .ars-price-row { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items:start; gap:.65rem; padding:.55rem .75rem; }
-  .ars-price-table:is([data-stock=true],[data-expanded=true]) .ars-price-row {grid-template-columns:1fr 1.5fr 1fr 1.25fr}
-  .ars-price-table[data-stock=true][data-expanded=true] .ars-price-row {grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) repeat(4,minmax(0,1.1fr))}
+  .ars-price-row { display:grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items:start; gap:.65rem; padding:.55rem .75rem; }
+  .ars-price-table[data-expanded=true] .ars-price-row {grid-template-columns:repeat(4,minmax(0,1fr))}
   .ars-price-row > * {min-width:0}
   .ars-price-row input {font-size:14px;min-width:0}
   .ars-price-row input:focus-visible, .ars-stock-setup :focus-visible {outline:2px solid #4338ca;outline-offset:2px}
   .ars-price-head { padding-block:.45rem; }
   .ars-price-caption { display:none; }
   .ars-price-row :is(label,span,strong,p) { overflow-wrap:anywhere; }
-  @container (max-width: 42rem) {
+  @container (max-width: 34rem) {
     .ars-price-table .ars-price-row { grid-template-columns: repeat(2,minmax(0,1fr)) !important; }
     .ars-price-head { display:none; }
     .ars-price-caption { display:block; margin-bottom:.25rem; }

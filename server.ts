@@ -1,3 +1,4 @@
+import {registrationPriceIssue} from './src/utils/productPricing.ts';
 import {shiftCash} from './backend/shiftCash';
 import {workspaceRecords} from './backend/workspaceAccess';
 import {arrangementLabel} from './src/utils/receiptMetrics';
@@ -7181,6 +7182,8 @@ app.post('/api/products', requireRole(['Super Admin', 'Store Manager', 'Inventor
   if(!(normalizedPayload.sellingPrice>0)||normalizedPayload.variants?.some(v=>!(v.sellingPrice>0))||
     normalizedPayload.sharedStockUnits?.units.some(u=>!(u.sellingPrice>0)))
     return res.status(400).json({error:'New products require positive retail prices.'});
+  const priceIssue=registrationPriceIssue(req.body,normalizedPayload.sharedStockUnits);
+  if(priceIssue)return res.status(400).json({error:priceIssue});
   const payloadError = validateProductPayload(normalizedPayload);
   if (payloadError) {
     return res.status(400).json({ error: payloadError });

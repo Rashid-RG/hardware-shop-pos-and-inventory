@@ -108,9 +108,15 @@ async function fixture(){
  root.render(h(Products,{...props,key:'new'}));
  (await wait('add product',()=>!q('[aria-label="Packaging units"]')&&q('#btn-add-product'))).click();
  const stockUnit=await wait('stock unit',()=>Array.from(document.querySelectorAll('#ars-product-tab-quick select')).find(s=>s.textContent.includes('Carton')));
+ input(q('#input-prod-name'),'Steel bolts');input(q('#input-prod-category'),'Hardware');
  choose(stockUnit,'Piece');
  (await wait('box option',()=>button('Box'))).click();
- await wait('retail first',()=>document.querySelectorAll('.ars-price-table input[data-price]').length===2);
+ await wait('selected box',()=>button('Box').getAttribute('aria-pressed')==='true');
+ q('#btn-submit-prod').click();
+ input(await wait('size',()=>q('[aria-label="Pieces per box"]')),'8');
+ await pause(50);q('#btn-submit-prod').click();
+ await wait('wholesale and retail',()=>document.querySelectorAll('.ars-price-table input[data-price]').length===4);
+ assert(q('.ars-price-table input[data-price]').dataset.price==='wholesale','Wholesale first');
  q('.ars-price-table button[aria-expanded=false]').click();
  await wait('new price table',()=>document.querySelectorAll('.ars-price-table input[data-price]').length===6);
  const vault=await openVault(secret,localStorage);

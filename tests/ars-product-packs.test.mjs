@@ -11,7 +11,7 @@ import {readFileSync} from 'node:fs';
 
 const {SavedInvoice}=await tsImport('../src/components/SavedInvoice.tsx',import.meta.url);
 const {parsePackagingDraft,parseNewPackaging}=await tsImport('../backend/packagingDrafts.ts',import.meta.url);
-const pack=(label,factor,retail,count=0)=>({label,factor:String(factor),retail:String(retail),count,wholesale:'',dealer:''});
+const pack=(label,factor,retail,count=0)=>({label,factor:String(factor),retail:String(retail),count,wholesale:String(Number(retail)*0.9),dealer:''});
 const packs=[pack('Pair',2,180,1),pack('Box',8,700,1),pack('Dozen',12,950,1),pack('Carton',96,8000,1)];
 test('five units share stock and preserve separate rates, quantities and returns',()=>{
   const config=parseNewPackaging(newStockConfig('Piece',100,'90','80',packs));
@@ -33,8 +33,10 @@ test('dozen counts the selected base, including pairs. No unknown, duplicate or 
     assert.throws(()=>openingStock('Pair',0,[pack(label,factor,500)]));
   assert.throws(()=>openingStock('Piece',0,[packs[0],packs[0]]));
   assert.throws(()=>openingStock('Piece',2147483647,packs));
-  assert.throws(()=>newStockConfig('Piece',10,'','',[pack('Box',20,'')]));
-  for(const base of stockUnits)assert.equal(parsePackagingDraft(newStockConfig(base,10,'','',[])).units[0].label,base);
+  assert.throws(()=>newStockConfig('Piece',10,'','',[]),/wholesale/);
+  assert.throws(()=>newStockConfig('Piece',10,'9','',[{...pack('Box',20,170),wholesale:''}]),/wholesale/);
+  assert.throws(()=>newStockConfig('Piece',10,'9','',[{...pack('Box',20,''),wholesale:'145'}]),/retail/);
+  for(const base of stockUnits)assert.equal(parsePackagingDraft(newStockConfig(base,10,'9','',[])).units[0].label,base);
 });
 test('saved invoice is read only and uses original units, rates, tax and payment split',()=>{
   const tx={customerName:'Sample',date:'2027-01-01',paymentMethod:'Credit Account',subtotal:3300,total:3300,tax:10,discountAmount:10,
@@ -82,7 +84,7 @@ test('new configurations enforce aliases, base identity, whole pack sizes and va
 });
 
 test('a dozen pairs consumes twelve pairs and uses its own tier prices',()=>{
-  const config=newStockConfig('Pair',100,'','',[{...pack('Dozen',12,1000),wholesale:'900',dealer:'840'}]);
+  const config=newStockConfig('Pair',100,'90','',[{...pack('Dozen',12,1000),wholesale:'900',dealer:'840'}]);
   const select=(tier,canOverride)=>planSharedUnitAddition(config,13,[],[
     {unitId:config.units[1].id,quantity:'1',rate:'',tier}
   ],canOverride);

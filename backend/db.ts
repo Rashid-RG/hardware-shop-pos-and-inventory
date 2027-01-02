@@ -1,3 +1,4 @@
+import {newProductPriceIssue} from '../src/utils/productPricing.ts';
 import {randomUUID} from 'node:crypto';
 import {reportDay} from '../src/utils/reporting';
 import {parseRules,lineDiscount,underMinimum,paperEntry} from '../src/utils/hardwareSales';
@@ -1199,6 +1200,8 @@ export const createProductWithIntake = async (
     if(!Number.isFinite(product.costPrice)||product.costPrice<0||product.costPrice>9999999999.99||Math.abs(product.costPrice*100-Math.round(product.costPrice*100))>0.00001)throw Error('Invalid base buying cost.');
     if(product.quantity>2147483647)throw Error('Opening stock exceeds the supported range.');
   }
+  const priceIssue=newProductPriceIssue(product);
+  if(priceIssue)throw Error(priceIssue);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');

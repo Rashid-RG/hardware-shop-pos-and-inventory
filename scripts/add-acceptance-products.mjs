@@ -53,8 +53,8 @@ try{
    await api('/api/products/'+encodeURIComponent(legacy.id),'PUT',{...legacy,sku,reason:'Acceptance sample SKU correction'});
    console.log('Updated sample code',legacySku,'to',sku);continue;
  }
- const product=await api('/api/products','POST',{name:'[TEST] '+name,sku,barcode:'99090000'+String(j+1).padStart(4,'0'),brand:'Test sample',category,description:'Acceptance test only',costPrice:cost,sellingPrice:price,quantity:0,reorderLevel:factor,variants:[]});
- const configuration={baseUnit:'Piece',units:[{id:'piece',label:'Piece',baseUnits:1,sellingPrice:price},{id:'box',label:'Box',baseUnits:factor,sellingPrice:Math.round(price*factor*0.95)}]};
+ const product=await api('/api/products','POST',{name:'[TEST] '+name,sku,barcode:'99090000'+String(j+1).padStart(4,'0'),brand:'Test sample',category,description:'Acceptance test only',costPrice:cost,sellingPrice:price,wholesalePrice:price,quantity:0,reorderLevel:factor,variants:[]});
+ const configuration={baseUnit:'Piece',units:[{id:'piece',label:'Piece',baseUnits:1,sellingPrice:price,wholesalePrice:price},{id:'box',label:'Box',baseUnits:factor,sellingPrice:Math.round(price*factor*0.95),wholesalePrice:Math.round(price*factor*0.9)}]};
  const path='/api/products/'+encodeURIComponent(product.id);
  await api(path+'/packaging-draft','PUT',{configuration});
  await api(path+'/packaging-activate','POST',{confirmed:true});

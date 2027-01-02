@@ -30,7 +30,7 @@ try{
  assert.ok(token);
  await request('/api/profile');
  for(const endpoint of ['/api/financial-accounts','/api/receivable-aging','/api/supplier-payable-aging','/api/inventory-valuation','/api/financial-position']) await request(endpoint);
- const product=await request('/api/products','POST',{name:'Native CI product '+suffix,sku:'NC-'+suffix,barcode:'NC-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,quantity:10,reorderLevel:2,description:'Synthetic CI'});
+ const product=await request('/api/products','POST',{name:'Native CI product '+suffix,sku:'NC-'+suffix,barcode:'NC-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,wholesalePrice:80,quantity:10,reorderLevel:2,description:'Synthetic CI'});
  const customer=await request('/api/customers','POST',{name:'Native CI customer '+suffix,creditLimit:100000});
  const rep=await request('/api/employees','POST',{name:'Native CI representative '+suffix,role:'Cashier',salary:0},201);
  const account=await request('/api/financial-accounts','POST',{name:'Native CI cash '+suffix,kind:'Office Cash'},201);

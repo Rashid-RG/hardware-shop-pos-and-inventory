@@ -166,7 +166,7 @@ try{
  const originalIds=[];
  let product,invoice;
  if(!customerOnly){
-  product=await request('/api/products','POST',{name:'Disposable product '+suffix,sku:'LR-'+suffix,barcode:'LR-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,quantity:10,reorderLevel:2});
+  product=await request('/api/products','POST',{name:'Disposable product '+suffix,sku:'LR-'+suffix,barcode:'LR-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,wholesalePrice:80,quantity:10,reorderLevel:2});
   const rep=await request('/api/employees','POST',{name:'Disposable rep '+suffix,role:'Cashier',salary:0},201);
   invoice={requestId:target,cartItems:[{product:{id:product.id,name:product.name},quantity:2,discount:0}],customerId:customer.id,salesRepId:rep.id,paymentMethod:'Credit Account',discountAmount:0};
   const prior=await request('/api/transactions','POST',invoice);

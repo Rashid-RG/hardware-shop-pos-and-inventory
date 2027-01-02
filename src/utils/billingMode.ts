@@ -1,5 +1,5 @@
 import type {CartItem, Product} from '../types';
-export const billingModes = ['retail','wholesale','dealer'] as const;
+export const billingModes = ['wholesale','retail','dealer'] as const;
 export type BillingMode = typeof billingModes[number];
 export function isBillingMode(x:unknown):x is BillingMode {
   return billingModes.some(mode=>mode===x);

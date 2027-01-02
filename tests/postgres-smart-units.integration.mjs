@@ -26,8 +26,8 @@ test('five units share stock through checkout, retry, price changes, reload, pri
   await initFinancialAccounts(pool);
   const shopId=randomUUID(),id=randomUUID(),customerId=randomUUID();
   const packs=[['Pair',2,180],['Box',8,700],['Dozen',12,950],['Carton',96,8000]]
-    .map(([label,factor,retail])=>({label,factor:String(factor),retail:String(retail),wholesale:'',dealer:'',count:label==='Carton'?2:0}));
-  const config=newStockConfig('Piece',100,'','',packs);
+    .map(([label,factor,retail])=>({label,factor:String(factor),retail:String(retail),wholesale:String(retail*0.9),dealer:'',count:label==='Carton'?2:0}));
+  const config=newStockConfig('Piece',100,'90','',packs);
   const stock=async()=>Number((await pool.query('SELECT quantity FROM products WHERE shop_id=$1 AND id=$2',[shopId,id])).rows[0].quantity);
   const product={id,shopId,name:'Steel bolts',sku:'BTEST',barcode:id,brand:'TEST',category:'Hardware',
     description:'Sample',warranty:'None',costPrice:50,sellingPrice:100,reorderLevel:1,
@@ -39,6 +39,10 @@ test('five units share stock through checkout, retry, price changes, reload, pri
     await assert.rejects(savePackagingDraft(pool,shopId,id,'Test',invalid.sharedStockUnits),/must contain|at least 2|positive whole/);
     assert.equal((await pool.query('SELECT id FROM products WHERE id=$1',[id])).rowCount,0);
   }
+  const missing=structuredClone(product);
+  delete missing.sharedStockUnits.units[2].wholesalePrice;
+  await assert.rejects(createProductWithIntake(missing,'Test','Store Manager','Sample'),/Box needs a positive wholesale price/);
+  assert.equal((await pool.query('SELECT id FROM products WHERE id=$1',[id])).rowCount,0);
   await createProductWithIntake(product,'Test','Store Manager','Sample');
   assert.equal(await stock(),195);
   await pool.query("INSERT INTO customers(id,shop_id,name,loyalty_balance,purchase_count,credit_limit,credit_balance) VALUES($1,$2,'Test Buyer',0,0,0,0)",[customerId,shopId]);

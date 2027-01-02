@@ -1843,8 +1843,8 @@ export default function POSView({
     if(billingPaused)return;
     const atConfirmation=pauseGeneration?.current;
     if (cart.length === 0 || isSubmitting || checkoutUncertain || checkoutLock.current) return;
-    if(!billingMode&&selectedCustomer.billingMode&&selectedCustomer.billingMode!=='retail'&&!isAdminSeller){
-      notify.warning('This customer has trade pricing. Ask a manager or select Retail explicitly.');return;
+    if(!billingMode&&selectedCustomer.billingMode&&selectedCustomer.billingMode!=='retail'){
+      notify.warning(isAdminSeller?'Select the customer’s pricing before checkout.':'This customer has trade pricing. Ask a manager or select Retail explicitly.');return;
     }
     if(!draftCanCheckout||savedAction.current){notify.warning('Resolve the saved invoice draft before checkout.');return;}
     const issue = stockIssue(cart);
@@ -2332,6 +2332,8 @@ export default function POSView({
             </div>
             {billingMode?epson.selector(isSubmitting||checkoutUncertain||savedBusy):<span className="text-xs text-slate-600">Using item prices</span>}
           </div>
+          {selectedCustomer.billingMode&&selectedCustomer.billingMode!=='retail'&&!billingMode&&
+            <p role="alert" className="mb-2 rounded-lg bg-amber-50 p-2 text-sm font-semibold text-amber-900">This customer uses {selectedCustomer.billingMode} prices. {isAdminSeller?'Choose the pricing above before checkout.':'Ask a manager to apply trade pricing.'}</p>}
           {selectedCustomer.id&&selectedCustomer.billingMode&&billingMode&&<p className="mb-2 text-xs text-slate-700">
             {selectedCustomer.billingMode===billingMode?'Customer pricing · '+modeLabel:
               'Invoice override · '+modeLabel+' (customer default is '+selectedCustomer.billingMode+')'}

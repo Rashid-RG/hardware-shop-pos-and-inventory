@@ -1,3 +1,4 @@
+import {validPrice} from './productPricing.ts';
 import {openingSharedQuantity, validateSharedStock, type SharedStockUnits} from './unitConversion.ts';
 
 export const stockUnits = ['Piece','Pair','Box','Dozen','Carton'] as const;
@@ -94,9 +95,10 @@ export function openingStock(base:StockUnit,quantity:number,packs:PackDraft[]) {
 export function newStockConfig(base:StockUnit,retail:number,wholesale:string,dealer:string,packs:PackDraft[]):SharedStockUnits {
   openingStock(base,0,packs);
   function unit(label:StockUnit,baseUnits:number,sellingPrice:number,wholesale:string,dealer:string) {
-    if(!(sellingPrice>0))throw Error('Enter the retail price for '+label+'.');
+    if(!validPrice(Number(wholesale)))throw Error('Enter the wholesale price for '+label+'.');
+    if(!validPrice(sellingPrice))throw Error('Enter the retail price for '+label+'.');
     return {id:crypto.randomUUID(),label,baseUnits,sellingPrice,
-      ...(wholesale.trim()?{wholesalePrice:Number(wholesale)}:{}),
+      wholesalePrice:Number(wholesale),
       ...(dealer.trim()?{dealerPrice:Number(dealer)}:{})};
   }
   const config = {baseUnit:base,units:[

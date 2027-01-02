@@ -1,3 +1,4 @@
+import {registrationPriceIssue} from '../../src/utils/productPricing.ts';
 import { Router } from 'express';
 import { requireRole, getActiveShopContext, AppRequest } from '../middleware';
 import { pool, insertProduct, updateProduct, deleteProduct } from '../db';
@@ -276,6 +277,8 @@ router.post('/', requireRole(['Super Admin', 'Store Manager', 'Inventory Staff']
   const authUser = (req as AppRequest).authUser;
   const { activeShopId } = getActiveShopContext(req);
   const normalizedPayload = normalizeIncomingProduct(req.body);
+  const priceIssue=registrationPriceIssue(req.body);
+  if(priceIssue)return res.status(400).json({error:priceIssue});
   const payloadError = validateProductPayload(normalizedPayload);
   if (payloadError) {
     return res.status(400).json({ error: payloadError });

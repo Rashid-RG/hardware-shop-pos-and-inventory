@@ -51,75 +51,135 @@ async function fixture(){
    if(method!=='GET'||/\/pdf|\/email|\/print($|\?)/.test(url))unexpected.push(method+' '+url);
    return Response.json([]);
  };
- // A simple item needs no pack or optional price. Required fields must remain reachable.
+ const fields=prefix=>[...document.querySelectorAll('label')].find(el=>el.textContent.startsWith(prefix))?.querySelector('input');
+ const fit=el=>check(el.scrollWidth<=el.clientWidth+1,'Too wide '+el.className);
+ const next=async()=>{const b=await get('#btn-submit-prod');check(b.getBoundingClientRect().bottom<=innerHeight,'Footer visible');b.click();await delay()};
+ const back=async()=>{(await button('Back')).click();await delay()};
+ const progress=()=>document.querySelector('[aria-label="Add product progress"]');
+ const start=async name=>{
+   await delay();(await get('#btn-add-product')).click();
+   await input(await get('#input-prod-name'),name);
+   await input(await get('#input-prod-category'),'Hardware');
+ };
+ // Simple items combine stock with entry and show the summary next to prices.
  let simple;
  root.render(React.createElement(Product,{...props,key:'single',onAddProduct:async p=>simple=p}));
- (await get('#btn-add-product')).click();
- await input(await get('#input-prod-name'),'Cable tie');
- await input(await get('#input-prod-category'),'Hardware');
+ await start('Cable tie');
+ check(progress().children.length===2,'Two steps for a simple item');
  const sku=await get('#input-prod-sku');
  const codes=sku.closest('details');
  check(!codes.open&&codes.querySelector('summary').innerText.includes(sku.value),'Generated codes visible');
  await input(await get('#input-prod-qty'),6);
- await input(await get('#input-prod-sell'),10);
- const single=await get('#ars-product-editor');
+ await input(await get('#input-prod-cost'),7);
  const autoCode=sku.value;
- await input(sku,'');
- single.requestSubmit();await delay();
+ await input(sku,'');await next();
  check(!simple&&codes.open,'Missing code revealed before saving');
- await input(sku,autoCode);
- single.requestSubmit();
+ await input(sku,autoCode);await next();
+ const first=await get('.ars-price-table input[data-price]');
+ check(first.dataset.price==='wholesale'&&first.required&&!document.querySelector('[data-price=dealer]'),'Wholesale first');
+ await input(await get('#input-prod-sell'),10);await next();
+ check(!simple&&!first.checkValidity(),'Wholesale required');
+ await input(first,5);
+ check(document.body.innerText.includes('Wholesale below cost'),'Cost warning');
+ await input(first,12);
+ check(document.body.innerText.includes('Wholesale is higher than retail'),'Tier warning');
+ await input(first,8);await back();
+ check((await get('#input-prod-qty')).value==='6','Back preserves stock');
+ await next();
+ check(!simple&&(await get('[data-price=wholesale]')).value==='8','Back preserves prices');
+ await next();
  await wait(()=>simple&&!document.querySelector('#ars-product-editor'),'saved simple product');
- check(simple.quantity===6&&simple.sellingPrice===10&&!simple.sharedStockUnits,'Single unit changed');
- root.render(React.createElement(Product,{...props,key:'packs',onAddProduct:async p=>product={...p,id:'p',shopId:'shop'}}));
- await delay();
- (await get('#btn-add-product')).click();
- await input(await get('#input-prod-name'),'Steel bolts');
- await input(await get('#input-prod-category'),'Hardware');
- const selector=[...document.querySelectorAll('#ars-product-tab-quick select')].find(e=>e.textContent.includes('Carton'));
- check(selector,'Stock units');
- selector.value='Pair';selector.dispatchEvent(new Event('change',{bubbles:true}));
- (await button('Dozen')).click();await delay();
- check(document.body.innerText.includes('12 pairs'),'Dozen of pairs');
- (await button('Dozen')).click();await delay();
- selector.value='Piece';selector.dispatchEvent(new Event('change',{bubbles:true}));
- for(const label of ['Pair','Box','Dozen','Carton']){(await button(label)).click();await delay()}
- const fields=prefix=>[...document.querySelectorAll('label')].find(el=>el.textContent.startsWith(prefix))?.querySelector('input');
- const prices=await get('#ars-product-tab-quick .ars-price-table');
- const row=unit=>prices.querySelector('[aria-label="'+unit+' retail price"]').closest('.ars-price-row');
- const toggler=prices.querySelector('[aria-expanded]');
- const fit=el=>check(el.scrollWidth<=el.clientWidth+1,'Too wide '+el.className);
- check(selector.value==='Piece'&&document.querySelectorAll('.ars-stock-setup button[aria-pressed=true] svg').length===4,'Selected selling units');
- check(!prices.querySelector('[data-price=dealer]')&&toggler.getAttribute('aria-expanded')==='false','Extra rates initially hidden');
- for(const [label,value] of [['Pair',2],['Dozen',12]]){
-   check(row(label).innerText.includes(value+' pieces')&&row(label).innerText.includes('Automatic'),'Automatic '+label);
-   check(row(label).querySelectorAll('input').length===2,'Automatic size cannot be edited');
+ check(simple.quantity===6&&simple.sellingPrice===10&&simple.wholesalePrice===8&&!simple.sharedStockUnits,'Single unit changed');
+ // Review a legacy gap without copying retail into wholesale or writing anything.
+ const legacy={...simple,id:'legacy',shopId:'shop',wholesalePrice:0};
+ root.render(React.createElement(Product,{...props,key:'legacy',products:[legacy],onEditProduct:()=>unexpected.push('edit')}));
+ const legacyRow=await get('#catalog-row-legacy');
+ check(legacyRow.innerText.includes('Check wholesale price'),'Flag a missing wholesale price');
+ (await get('#btn-edit-prod-legacy')).click();
+ check((await get('[data-price=wholesale]')).value===''&&!progress(),'Edit existing product directly');
+ check((await get('[data-price=retail]')).value==='10','Keep legacy retail unchanged');
+ (await button('Cancel')).click();await delay();
+ // Variant prices must be associated with the right size, including after a review.
+ let sizes;
+ root.render(React.createElement(Product,{...props,key:'variants',onAddProduct:async p=>sizes=p}));
+ await start('Gloves');
+ (await button('+ Separate sizes or colours')).click();await delay();await next();
+ const variants=await get('#ars-product-tab-variants:not([hidden])');
+ (await button('Add Variant')).click();await delay();
+ for(const [i,name] of ['Small','Large'].entries()){
+   await input(variants.querySelectorAll('[placeholder^="Variant name"]')[i],name);
+   await input(variants.querySelectorAll('[placeholder="Stock"]')[i],i+2);
  }
+ await next();
+ for(const [i,name] of ['Small','Large'].entries()){
+   await input(await get('[aria-label="'+name+' wholesale price"]'),60+i);
+   await input(await get('[aria-label="'+name+' retail price"]'),80+i);
+ }
+ await next();
+ check(!sizes&&document.querySelectorAll('.ars-product-review').length===2,'Review sizes before saving');
+ await next();await wait(()=>sizes,'saved sizes');
+ check(sizes.variants.length===2&&sizes.variants[1].wholesalePrice===61&&sizes.variants[0].quantity===2,'Size-specific prices');
+ const {ResumeContext}=require('./src/components/WorkspaceResume.tsx');
+ let draft;
+ const journal={save:async(tab,value)=>{if(value)draft=structuredClone(value)},invalidate(){}};
+ const mountPacks=(key,initial)=>root.render(React.createElement(ResumeContext.Provider,{value:{journal,tab:'products',initial}},
+   React.createElement(Product,{...props,key,onAddProduct:async p=>product={...p,id:'p',shopId:'shop'}})));
+ mountPacks('packs',null);
+ await start('Steel bolts');
+ const stockSelector=()=>[...document.querySelectorAll('#ars-product-tab-quick select')].find(e=>e.textContent.includes('Carton'));
+ const choose=async value=>{const sel=stockSelector();sel.value=value;sel.dispatchEvent(new Event('change',{bubbles:true}));await delay()};
+ await choose('Pair');
+ (await button('Dozen')).click();await delay();await next();
+ check(document.body.innerText.includes('12 pairs'),'Dozen of pairs');
+ await back();(await button('Dozen')).click();await delay();
+ await choose('Piece');
+ for(const label of ['Pair','Box','Dozen','Carton']){(await button(label)).click();await delay()}
+ check(progress().children.length===4&&stockSelector().value==='Piece'&&document.querySelectorAll('.ars-stock-setup button[aria-pressed=true] svg').length===4,'Selected selling units');
+ await next();
+ const stock=await get('[aria-label="Opening stock by unit"]');
+ fit(stock);
+ for(const [label,value] of [['Pair',2],['Dozen',12]]){
+   const row=fields('Opening stock ('+label+')').closest('.ars-stock-guide');
+   check(row.innerText.includes(value+' pieces')&&row.innerText.includes('Automatic'),'Automatic '+label);
+   check(row.querySelectorAll('input').length===1,'Automatic size cannot be edited');
+ }
+ await next();
  check(!fields('Pieces per box').checkValidity()&&!fields('pieces per carton').checkValidity(),'Explicit pack sizes');
  await input(fields('Pieces per box'),8);await input(fields('pieces per carton'),96);
- toggler.click();await delay();
- check(toggler.getAttribute('aria-expanded')==='true','Optional prices expanded');
- await input(await get('[aria-label="Carton dealer price"]'),7450);
- for(const el of [prices,...prices.querySelectorAll('.ars-price-row')])fit(el);
- for(const label of prices.querySelectorAll('label'))for(const part of label.querySelectorAll('.whitespace-nowrap'))
-   check(part.getBoundingClientRect().height<=20,'Unit word split');
- toggler.click();await delay();
- check(!prices.querySelector('[data-price=dealer]'),'Optional prices collapse');
- toggler.click();await delay();
- check(prices.querySelector('[aria-label="Carton dealer price"]').value==='7450','Restore typed price');
- toggler.click();await delay();
  await input(fields('Opening stock (Carton)'),2);await input(await get('#input-prod-qty'),3);
  await input(await get('#input-prod-cost'),50);
- for(const [label,rate] of Object.entries({Piece:100,Pair:180,Box:700,Dozen:950,Carton:8000}))
-   await input(await get('[aria-label="'+label+' retail price"]'),rate);
  check(document.body.innerText.includes('195 pieces'),'Opening stock summary');
+ await next();
+ const prices=await get('#ars-product-tab-quick .ars-price-table');
+ const toggler=prices.querySelector('[aria-expanded]');
+ check(!prices.querySelector('[data-price=dealer]')&&toggler.getAttribute('aria-expanded')==='false','Dealer initially hidden');
+ toggler.click();await delay();
+ await input(await get('[aria-label="Carton dealer price"]'),7450);
  for(const el of [prices,...prices.querySelectorAll('.ars-price-row')])fit(el);
- for(const label of prices.querySelectorAll('label'))for(const part of label.querySelectorAll('.whitespace-nowrap'))
-   check(part.getBoundingClientRect().height<=20,'Unit word split');
- document.querySelector('#ars-product-editor').requestSubmit();
+ toggler.click();await delay();
+ check(!prices.querySelector('[data-price=dealer]'),'Optional prices collapse');
+ for(const [label,rate] of Object.entries({Piece:100,Pair:180,Box:700,Dozen:950,Carton:8000})){
+   await input(await get('[aria-label="'+label+' wholesale price"]'),rate*0.9);
+   await input(await get('[aria-label="'+label+' retail price"]'),rate);
+ }
+ for(const el of [prices,...prices.querySelectorAll('.ars-price-row')])fit(el);
+ check(draft.guideStep==='prices','Journal remembers the current step');
+ mountPacks('resume',draft);await delay();
+ check((await get('[aria-label="Carton dealer price"]')).value==='7450','Resume restores collapsed dealer rate');
+ (await button('Cancel')).click();
+ (await button('Keep editing')).click();await delay();
+ check(!product&&document.querySelector('[aria-label="Carton dealer price"]'),'A resumed draft is still unsaved');
+ await next();
+ const review=await get('[aria-label="Product review"]');
+ fit(review);
+ check(!product&&review.innerText.includes('195 pieces')&&review.innerText.includes('9,750.00')&&review.innerText.includes('7,200.00'),'Review prices and opening stock value');
+ (await button('Edit stock')).click();await delay();
+ check(fields('Opening stock (Carton)').value==='2','Edit stock');
+ await next();await next();await next();
  await wait(()=>product,'product');
  check(product.quantity===195&&product.sharedStockUnits.units.length===5,'Opening stock');
- check(product.sharedStockUnits.units.find(u=>u.label==='Carton').dealerPrice===7450,'Collapsed price kept on save');
+ const carton=product.sharedStockUnits.units.find(u=>u.label==='Carton');
+ check(carton.dealerPrice===7450&&carton.wholesalePrice===7200,'Trade prices kept on save');
  sessionStorage.setItem('ars:invoice-draft:v1:counter:shop',JSON.stringify({cart:[],customer,repId:'rep',paymentMethod:'Credit Account',wholesaleMeta:{billingMode:'retail',receiptFormat:'a4'}}));
  root.render(React.createElement(POS,{...props,products:[product],customers:[customer],employees:[{id:'rep',name:'Desk',shopId:'shop'}],
    cashierName:'Sample',draftOwner:'counter',onRefreshDb:async()=>{}}));

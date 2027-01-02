@@ -30,7 +30,7 @@ async function scalar(sql,args){
 try{
   token=(await request('/api/auth/login','POST',{email,password,shopId})).token;
   assert.ok(token);
-  const product=await request('/api/products','POST',{name:'Update test product '+suffix,sku:'UT-'+suffix,barcode:'UT-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,quantity:10,reorderLevel:2,description:'Synthetic update test'});
+  const product=await request('/api/products','POST',{name:'Update test product '+suffix,sku:'UT-'+suffix,barcode:'UT-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,wholesalePrice:80,quantity:10,reorderLevel:2,description:'Synthetic update test'});
   const customer=await request('/api/customers','POST',{name:'Update test customer '+suffix,creditLimit:100000});
   const rep=await request('/api/employees','POST',{name:'Update test representative '+suffix,role:'Cashier',salary:0},201);
   const account=await request('/api/financial-accounts','POST',{name:'Update test cash '+suffix,kind:'Office Cash'},201);

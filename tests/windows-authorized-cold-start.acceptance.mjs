@@ -313,7 +313,7 @@ try{
  assert.equal(confirmed.processId,child.pid);
  token=(await request('/api/auth/login','POST',credentials)).token;assert.ok(token);
  const suffix=randomUUID();
- const product=await request('/api/products','POST',{name:'Recovery CI product '+suffix,sku:'RC-'+suffix,barcode:'RC-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,quantity:10,reorderLevel:2,description:'Synthetic recovery fixture'});
+ const product=await request('/api/products','POST',{name:'Recovery CI product '+suffix,sku:'RC-'+suffix,barcode:'RC-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,wholesalePrice:80,quantity:10,reorderLevel:2,description:'Synthetic recovery fixture'});
  const customer=await request('/api/customers','POST',{name:'Recovery CI customer '+suffix,creditLimit:100000});
  const rep=await request('/api/employees','POST',{name:'Recovery CI representative '+suffix,role:'Cashier',salary:0},201);
  const invoice={requestId:randomUUID(),cartItems:[{product:{id:product.id,name:product.name},quantity:2,discount:0}],customerId:customer.id,salesRepId:rep.id,paymentMethod:'Credit Account',discountAmount:0};
