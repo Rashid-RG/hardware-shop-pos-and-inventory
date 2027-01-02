@@ -1,6 +1,6 @@
 // Local fixtures only. Exercise the real calculator, quotation and reporting screens.
-const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const {execFileSync}=require('node:child_process');
+const fs=require('node:fs'),path=require('node:path');
+const {runRecoveryBrowser}=require('./run-recovery-browser.cjs');
 async function fixture(){
  const React=require('react'),{createRoot}=require('react-dom/client');
  const Calc=require('./src/components/CalculatorsView.tsx').default;
@@ -111,18 +111,34 @@ async function fixture(){
    }
  }
  check(!unexpected.length,'Unexpected writes');
- document.body.dataset.result='passed';
+ window.parent.document.body.dataset.result='passed';
+}
+// Wait for a real result. Dumping the DOM on a virtual clock can finish
+// before Blob.text() resolves. The frame also avoids Chrome's minimum window width.
+function viewport(width,height,css,code){
+ const frame=document.createElement('iframe');
+ frame.width=String(width);frame.height=String(height);frame.style.border='none';
+ document.body.append(frame);
+ const doc=frame.contentDocument;
+ doc.open();doc.write('<!doctype html><meta charset="utf-8"><main></main>');doc.close();
+ const style=doc.createElement('style');style.textContent=css;doc.head.append(style);
+ const result=document.body.dataset;
+ if(frame.contentWindow.innerWidth!==width||frame.contentWindow.innerHeight!==height){
+   result.error='Wrong estimate viewport';return;
+ }
+ frame.contentWindow.addEventListener('error',event=>{result.error=event.message||'Frame error';});
+ const script=doc.createElement('script');script.textContent=code;doc.head.append(script);
 }
 const dir=fs.mkdtempSync(path.resolve(".ars-estimate-"));
-try{
- const code=require('esbuild').buildSync({stdin:{contents:'('+fixture.toString()+')().catch(e=>document.body.dataset.error=e.message)',resolveDir:process.cwd()},loader:{'.svg':'dataurl'},jsx:'automatic',bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text;
- const file=path.join(dir,'index.html');
- fs.writeFileSync(path.join(dir,'app.js'),code);
+async function run(){
+ const code=require('esbuild').buildSync({stdin:{contents:'('+fixture.toString()+')().catch(e=>window.parent.document.body.dataset.error=e.message)',resolveDir:process.cwd()},loader:{'.svg':'dataurl'},jsx:'automatic',bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text;
  const css=fs.readdirSync('dist/assets').filter(f=>f.endsWith('.css')).map(f=>fs.readFileSync(path.join('dist/assets',f),'utf8')).join(' ');
- fs.writeFileSync(file,'<!doctype html><meta charset="utf-8"><style>'+css+'</style><main></main><script src="app.js"></script>');
- for(const size of ['1366,768','1024,640','390,844']){
-  const html=execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--window-size='+size,'--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=12000','--dump-dom',require('node:url').pathToFileURL(file).href],{timeout:60000,encoding:'utf8',stdio:['ignore','pipe','pipe']});
-  assert.ok(html.includes('data-result="passed"'),html.match(/data-error="[^"]*"/)?.[0]||'Estimate and report failed');
+ for(const [width,height] of [[1366,768],[1024,640],[390,844]]){
+  const args=JSON.stringify([width,height,css,code]);
+  const size=width+'x'+height;
+  try{await runRecoveryBrowser('('+viewport.toString()+')(...'+args+')',dir);}
+  catch(error){throw Error('Estimate and report at '+size+' - '+error.message,{cause:error});}
   console.log('Estimate and report passed at '+size);
  }
-}finally{fs.rmSync(dir,{recursive:true,force:true})}
+}
+run().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fs.rmSync(dir,{recursive:true,force:true}));
