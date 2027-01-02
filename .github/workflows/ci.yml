@@ -138,7 +138,7 @@ jobs:
       - name: Verify short-window invoice review and payment safeguards
         run: |
           node --import tsx --test tests/ars-release-readiness.test.mjs tests/ars-server-entrypoints.integration.mjs
-          node --test tests/ars-product-packs.test.mjs tests/ars-unit-conversion.test.mjs
+          node --test tests/ars-product-packs.test.mjs tests/ars-unit-conversion.test.mjs tests/ars-product-pricing.test.mjs
           node tests/ui/check-saved-invoice.cjs
           node tests/ui/check-invoice-review.cjs
           node tests/ui/check-invoice-paper.cjs
