@@ -1,3 +1,4 @@
+# Check confirmed and uncertain receipt outcomes with the 1.1.22 wholesale reset.
 # ARS TEST: verify a9de3c9 with explicit wholesale and retail prices in the Windows practice shop.
 # Dell TEST 1.1.22 includes 1.1.21 TEST and the shared 1.1.19 source in the upgrade rehearsal.
 # Dell TEST 1.1.16 — validate payment, cheque and receivables changes.

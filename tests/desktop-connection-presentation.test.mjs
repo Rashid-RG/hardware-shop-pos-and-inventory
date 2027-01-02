@@ -220,7 +220,10 @@ test('a buffered sale reply after a long sleep cannot trigger late printing befo
 test('receipt failures never retry checkout, repeat printing or report a saved invoice as failed',async()=>{
  const src=readFileSync(new URL('../src/components/POSView.tsx',import.meta.url),'utf8');
  const section=src.slice(src.indexOf('const submitCheckout=async'),src.indexOf('// Shortcuts share the ordinary UI controls'));
- const body=stripTypeScriptTypes(section)+'\nsubmitCheckout';
+ // Include the real next-invoice helper when executing checkout outside React.
+ const defaults=src.slice(src.indexOf('const emptyInvoiceMeta ='),src.indexOf('const [wholesaleMetaDraft,'));
+ assert.ok(defaults.includes('const newInvoiceMeta ='));
+ const body=stripTypeScriptTypes(defaults+section)+'\nsubmitCheckout';
  const request=JSON.stringify({requestId:'7cdc7b81-2420-4782-83ef-ce407cb09561'});
  const invoice={id:'tx-'+JSON.parse(request).requestId,invoiceNumber:'INV-1',total:100};
  for(const scenario of ['blocked','popup-error','print-error','audit-error','epson','qr','refresh','unconfirmed','buffered','late-headers','late-json','other-sale','normal','save-only','retry-save','retry-print']){
@@ -232,7 +235,10 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
   let previews=0;
   const warnings=[],errors=[],sales=[],checkoutLock={current:false};
   let submitting=false,uncertain=false,receipt,prints=0,audits=0,removed=0;
+  const resets=[];
   const deps={
+   isAdminSeller:true,printerScope:'counter',preferredReceipt:(_scope,mode)=>mode==='retail'?'thermal':'a4',
+   setWholesaleMetaDraft:meta=>resets.push(meta),
    readCheckoutReply:(pending,body)=>readCheckoutReply(pending,body,delayed?5:45000),
    defaultPrintFormat:'a4',pauseGeneration:{current:0},AbortSignal,checkoutLock,pendingPrint,billingPaused:false,epson:{target:scenario==='epson'},activeShopName:'TEST',draftKey:'draft',
    setCheckoutUncertain:v=>{uncertain=v;},setIsSubmitting:v=>{submitting=v;},setReceiptModel:v=>{receipt=v;},
@@ -282,6 +288,12 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
   assert.equal(uncertain,needsCheck,scenario);
   assert.equal(removed,uncertain?0:1,scenario);
   assert.equal(receipt?.invoiceNumber,uncertain?undefined:'INV-1',scenario);
+  assert.equal(resets.length,needsCheck?0:1,scenario);
+  if(!needsCheck){
+   assert.equal(resets[0].billingMode,'wholesale',scenario);
+   assert.equal(resets[0].receiptFormat,'a4',scenario);
+   assert.equal(resets[0].transportCharges,'',scenario);
+  }
   assert.equal(errors.length,0,scenario);
   assert.equal(audits,!pendingPrint||needsCheck||['blocked','popup-error'].includes(scenario)?0:1,scenario);
   assert.equal(prints,['normal','qr','refresh','print-error','retry-print'].includes(scenario)?1:0,scenario);
